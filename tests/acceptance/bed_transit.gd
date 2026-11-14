@@ -1,53 +1,66 @@
 extends RefCounted
-# Declared upper-floor ward and bedside patient input. The group actually
-# assembles, boards, rides and alights before/after the new bed claim.
+
+# Actual commands keep the lift's complete public port outside the ward.
+# The convoy's formal egress extends beyond that port into the ward.
 func run(content: HospitalContent) -> Dictionary:
-	var h: RefCounted=load("res://tests/acceptance/space.gd").new();h.content=content
-	var checks: Dictionary={};var observations: Dictionary={}
-	for variant: String in ["safe_landing","terminal","short_tail","single_terminal"]:
-		var terminal: bool=variant!="safe_landing"
-		var single: bool=variant=="single_terminal"
-		var sim: HospitalSimulation=h._transit_fixture();var w: WorldState=sim.world;var s: HospitalSpace=sim.space
-		var id: String=h._connection(sim);var b: BuildService=BuildService.new(content,s);b._deferred_checks=true
-		for r: Dictionary in content.catalog.research:
-			if r.id not in w.facts.research:w.facts.research.append(r.id)
-		HospitalSpace.materialize_layout(w,2)
-		var origin: Array=[32,76] if single else ([34,76] if terminal else [34,78])
-		var bed: Array=[34,77] if single else ([37,77] if terminal else [39,79])
-		b._add_room(w,{"id":"ward","room_type_id":"ward","floor_id":2,"origin":origin,"size":[30 if single else 28,92-int(origin[1])],"doors":[{"definition_id":"DR06","edge":"north","offset":4 if single else 2},{"definition_id":"DR06","edge":"south","offset":14}]})
-		b._add_facility(w,{"id":"bed","definition_id":"EQ05","floor_id":2,"cell":bed,"rotation":0,"room_id":"ward"})
-		h._add_actor(sim,"p","S49",[int(bed[0]),int(bed[1])+3],2)
-		h._add_actor(sim,"n","S49",[57,88],2);h._add_actor(sim,"d","S49",[59,88],2)
-		h._add_actor(sim,"leader","S49",[44,80])
-		if not single:h._add_actor(sim,"follower","S49",[42,80])
-		var validation: String=w.validate(content)
-		var goal: Array=[36,76] if single else ([35,78] if variant=="short_tail" else ([36,78] if terminal else [38,81]))
-		var request: String=s.request_move(w,"leader",2,goal) if single else s.request_group_move(w,"leader",["leader","follower"],{},2,goal)
-		var boarded: bool=h._wait(sim,func()->bool:return w.facts.connectors[id].phase=="riding",350,h._movement_tick.bind(sim))
-		var reserved: String=s.reserve_facility(w,"bed","p","p",["n","d"])
-		if reserved.is_empty():sim.clinic._support(w,{"actor_id":"p"},s.facility_layout(w,"bed"),"lying")
-		var sequence: int=w.facts.moves.get("leader",{}).get("request_sequence",-1)
-		var gate_seen: bool=false;var safe: bool=true;var errors: Array=[]
-		for i: int in 400:
-			h._movement_tick(sim)
-			var e: String=w.validate(content)
-			if not e.is_empty():errors.append(e);safe=false;break
-			if not w.facts.moves.get("leader",{}).get("waiting_reason","").is_empty() and "护理床岗位" in str(w.facts.moves.leader.waiting_reason):gate_seen=true
-			if gate_seen and (terminal or w.facts.connectors[id].phase=="idle"):break
-		var c: Dictionary=w.facts.connectors[id];var m: Dictionary=w.facts.moves.get("leader",{})
-		var prefix: String=variant
-		checks[prefix+"_legal_input"]=validation.is_empty()
-		checks[prefix+"_actual_boarding"]=request.is_empty() and boarded and reserved.is_empty()
-		checks[prefix+"_held_without_reissue"]=gate_seen and int(m.get("request_sequence",-2))==sequence and ConvoyTrail.point(m.get("target_cell",[0,0]))==ConvoyTrail.point(goal)
-		checks[prefix+"_safe_ownership"]=c.phase=="alighting" and w.facts.actors.leader.location.kind=="transit" if terminal else c.phase=="idle" and s.at(w,"leader",2,[36,78])
-		observations[prefix]={"validation":validation,"request":request,"boarded":boarded,"reservation":reserved,"connection_phase":c.phase,"leader":w.facts.actors.leader.location.duplicate(true),"move":m.duplicate(true),"errors":errors}
-		var release_request: String=s.request_move(w,"p",2,[52,88])
-		var departed: bool=h._wait(sim,func()->bool:return not w.facts.adaptations.has("bed") and not w.facts.moves.has("p"),250,h._movement_tick.bind(sim))
-		var arrived: bool=h._wait(sim,func()->bool:return not w.facts.moves.has("leader") and s.at(w,"leader",2,goal),400,h._movement_tick.bind(sim))
-		checks[prefix+"_real_release_and_resume"]=release_request.is_empty() and departed and arrived
-		checks[prefix+"_valid_movement"]=safe and w.validate(content).is_empty()
+	var suite: RefCounted=load("res://tests/acceptance/space.gd").new()
+	suite.content=content
+	var checks: Dictionary={}
+	var observations: Dictionary={}
+	for variant: String in ["safe_landing","claimed_egress","single_safe_landing"]:
+		var single: bool=variant=="single_safe_landing"
+		var blocked_exit: bool=variant=="claimed_egress"
+		var sim: HospitalSimulation=suite._transit_fixture()
+		var world: WorldState=sim.world
+		var space: HospitalSpace=sim.space
+		var id: String=suite._connection(sim)
+		for research: Dictionary in content.catalog.research:
+			if not research.id in world.facts.research: world.facts.research.append(research.id)
+		var room: CommandResult=suite._command(sim,"build_room",{"id":"ward","room_type_id":"core:ward","floor_id":2,"origin":[32,78],"size":[30,14],"doors":[{"definition_id":"core:DR06","edge":"north","offset":4},{"definition_id":"core:DR06","edge":"south","offset":16}]})
+		var bed_cell: Array=[34,79] if blocked_exit else [46,80]
+		var bed: CommandResult=suite._command(sim,"build_facility",{"id":"bed","definition_id":"core:EQ05","floor_id":2,"cell":bed_cell,"rotation":0,"room_id":"ward"}) if room.accepted else room
+		checks[variant+"_legal_construction"]=room.accepted and bed.accepted
+		if not room.accepted or not bed.accepted:
+			observations[variant]={"room":room.to_record(),"bed":bed.to_record()}
+			sim.dispose()
+			continue
+		var layout: Dictionary=space.facility_layout(world,"bed")
+		# Already at the bedside is the input boundary. The later support
+		# handoff must keep that actual position rather than fabricate arrival.
+		suite._add_actor(sim,"p","core:S49",layout.patient_cell,2)
+		suite._add_actor(sim,"n","core:S49",[57,88],2)
+		suite._add_actor(sim,"d","core:S49",[59,88],2)
+		suite._add_actor(sim,"leader","core:S49",[44,80])
+		if not single: suite._add_actor(sim,"follower","core:S49",[42,80])
+		var fit: Dictionary=space.facility_geometry_quote(world,"bed","p",["n","d"])
+		var goal: Array=[50,88] if blocked_exit else fit.get("operator_cells",layout.operator_cells)[0].duplicate()
+		var validation: String=world.validate(content)
+		var request: String=space.request_move(world,"leader",2,goal) if single else space.request_group_move(world,"leader",["leader","follower"],2,goal)
+		var boarded: bool=suite._wait(sim,func() -> bool: return world.facts.connectors[id].phase=="riding",350,suite._movement_tick.bind(sim))
+		var movement: Dictionary=world.facts.moves.get("leader",{})
+		var landing: Array=world.facts.connectors[id].anchor.duplicate()
+		if movement.has("convoy"):
+			var portal: Dictionary = ConvoyPortal.plan(space,world,world.facts.connectors[id],"leader",movement.members,movement.convoy)
+			landing=portal.exit.duplicate()
+		var reserved: String=space.reserve_facility(world,"bed","p","p",["n","d"])
+		var bedside: Dictionary=space.facility_layout(world,"bed")
+		var at_bedside: bool=reserved.is_empty() and space.at(world,"p",2,bedside.patient_cell) and not world.facts.moves.has("p")
+		var supported: Dictionary=space.support_location(world,world.facts.actors.p,bedside)
+		if at_bedside: sim.clinic._support(world,{"actor_id":"p"},bedside,"lying")
+		checks[variant+"_support_handoff_from_actual_bedside"]=at_bedside and world.facts.actors.p.location==supported and world.facts.actors.p.posture=="lying" and world.facts.actors.p.support_facility_id=="bed"
+		checks[variant+"_legal_input"]=validation.is_empty() and fit.get("ok",false)
+		checks[variant+"_actual_boarding"]=request.is_empty() and boarded and reserved.is_empty()
+		var frozen: Dictionary=world.freeze()
+		var restored: HospitalSimulation=HospitalSimulation.new(WorldState.new(frozen.duplicate(true)),content)
+		var arrived: bool=suite._wait(sim,func() -> bool: return not world.facts.moves.has("leader") and space.at(world,"leader",2,goal),700,suite._movement_tick.bind(sim))
+		var resumed: bool=suite._wait(restored,func() -> bool: return not restored.world.facts.moves.has("leader") and restored.space.at(restored.world,"leader",2,goal),700,suite._movement_tick.bind(restored))
+		checks[variant+"_arrival_while_bed_reserved"]=arrived and world.facts.adaptations.has("bed") and world.facts.actors.p.posture=="lying"
+		checks[variant+"_cold_restore_arrives"]=resumed and restored.world.facts.adaptations.has("bed") and restored.world.validate(content).is_empty()
+		checks[variant+"_valid_movement"]=world.validate(content).is_empty()
+		observations[variant]={"boarded":boarded,"reservation":reserved,"landing":landing,"arrived":arrived,"restored_arrived":resumed,"leader":world.facts.actors.leader.location.duplicate(true),"move":world.facts.moves.get("leader",{}).duplicate(true)}
+		restored.dispose()
 		sim.dispose()
 	var failed: Array=[]
 	for key: String in checks:
-		if not checks[key]:failed.append(key)
+		if not checks[key]: failed.append(key)
 	return {"ok":failed.is_empty(),"checks":checks,"failed":failed,"observations":observations}

@@ -21,7 +21,6 @@ def resource_path(raw):
 def forbidden_resource(path):
     """Allow only this project's explicitly identified runtime resource classes."""
     exact={'project.binary','.godot/global_script_class_cache.cfg','.godot/extension_list.cfg','.godot/uid_cache.bin',
-           'docs/data/content-catalog.json','docs/data/balance.json','docs/data/clinical-layouts.json','docs/data/starter-layout.json',
            'assets/fonts/OFL.txt','assets/models/stage01-production.json','assets/gags/stage01-gags.json',
            'assets/models/import_vertex_colours.gdc','assets/models/import_vertex_colours.gd.remap',
            'game/content/schema100.json','game/platform/windows/oddly_good_platform.gdextension'}

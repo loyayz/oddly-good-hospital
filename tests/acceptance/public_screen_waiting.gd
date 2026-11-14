@@ -11,7 +11,7 @@ func run_cases(content: HospitalContent) -> Dictionary:
 
 func _screens(x:Dictionary)->void:
  for y:int in range(81,88):
-  for xx:int in range(42,49):_facility(x,"panel_%d_%d"%[xx,y],"FUR23",[xx,y])
+  for xx:int in range(42,49):_facility(x,"panel_%d_%d"%[xx,y],"core:FUR23",[xx,y])
  x.world.touch()
 
 func _portable(restore:bool)->Dictionary:
@@ -22,11 +22,11 @@ func _portable(restore:bool)->Dictionary:
  var ticket_id:String=visit.ticket_id
  var waited:int=x.world.facts.tickets[ticket_id].waited_ticks
  var anger:float=visit.anger
- var definition:Dictionary=_content.facility_definition("FUR23")
- var no_work:bool=not definition.blocks_movement and definition.environment_function=="noise_barrier" and not definition.has("fit_profile_id") and not "FUR23" in _content.balance.equipment.maintained_definition_ids
+ var definition:Dictionary=_content.facility_definition("core:FUR23")
+ var no_work:bool=not definition.blocks_movement and definition.environment_function=="noise_barrier" and not definition.has("fit_profile_id") and not "core:FUR23" in _content.balance.equipment.maintained_definition_ids
  var safe:bool=x.space.public_areas.safe_wait(x.world,actor.id,1,actor.location.cell)
  var before_fields:int=int(x.space.query_counts.get("native_field_requests",0))
- x.l._begin_need(x.world,visit)
+ x.l._begin_need(x.world,visit,"toilet")
  var need:Dictionary=x.world.facts.waiting_life.needs[visit.id]
  var started:int=need.started_tick
  var start_ok:bool=need.phase=="fallback" and need.remaining_ticks==80 and not x.world.facts.moves.has(actor.id)
@@ -44,7 +44,7 @@ func _portable(restore:bool)->Dictionary:
   var reason:String=x.world.validate(_content)
   if not reason.is_empty():errors.append(reason)
  var complete:bool=not x.world.facts.waiting_life.needs.has(visit.id)
- var unique:bool=visit.anger==anger+5.0 and x.world.facts.waiting_life.clocks[visit.id].next_purpose=="water"
+ var unique:bool=visit.anger==anger+5.0
  var resumed:bool=visit.ticket_id==ticket_id and x.world.facts.tickets[ticket_id].waited_ticks==waited and x.world.facts.tickets[ticket_id].pause_reasons.is_empty()
  var no_search:bool=before_restore_no_search and int(x.space.query_counts.get("native_field_requests",0))==before_fields and int(x.space.query_counts.get("entry_order_builds",0))==0
  var row:Dictionary={"case":"portable_restore" if restore else "portable_current_position","ok":initial.is_empty() and no_work and safe and start_ok and complete and unique and resumed and restored and not premature and errors.is_empty() and no_search and actor.location.cell==[45,85],"initial_validation":initial,"safe_current":safe,"started_without_move":start_ok,"actual_work_ticks":80,"no_early_completion":not premature,"completed":complete,"unique_effect":unique,"ticket_resumed":resumed,"restored_progress":restored,"no_standing_search":no_search,"errors":errors}
@@ -55,18 +55,18 @@ func _portable(restore:bool)->Dictionary:
 
 func _safety()->Dictionary:
  var x:Dictionary=_fixture()
- HospitalFactory._add_room(x.world,{"id":"waiting","type":"waiting","anchor":[34,66],"size":[10,12],"door":{"definition_id":"DR04","offset":3}},_content)
- _facility(x,"desk","FUR02",[38,80])
- _facility(x,"screen","FUR23",[45,85])
+ HospitalFactory._add_room(x.world,{"id":"waiting","type":"waiting","anchor":[34,66],"size":[10,12],"door":{"definition_id":"core:DR04","offset":3}},_content)
+ _facility(x,"desk","core:FUR02",[38,80])
+ _facility(x,"screen","core:FUR23",[45,85])
  var visit:Dictionary=_visit(x,"safety",[45,90])
- x.world.facts.actors.blocker={"id":"blocker","name":"blocker","species_id":"S49","facing":0.0,"posture":"standing","location":{"kind":"floor","floor_id":1,"cell":[46,86],"height_m":0.0}}
+ x.world.facts.actors.blocker={"id":"blocker","name":"blocker","species_id":"core:S49","facing":0.0,"posture":"standing","location":{"kind":"floor","floor_id":1,"cell":[46,86],"height_m":0.0}}
  x.world.touch()
  var without:WorldState=WorldState.new(x.world.freeze());without.facts.facilities.erase("screen");without.touch()
  var other:HospitalSpace=HospitalSpace.new(_content)
  var actor:Dictionary=x.world.facts.actors[visit.actor_id]
  var rows:Array=[];var equal:bool=true
  var points:Array=[[45,86],[46,85],[44,85],[45.25,86.125],[46,86],[39,81],[38,79],[40,80],[37,78],[37,77],[37,79],[34,65],[33,67],[48,95],[48,94],[32,64]]
- for species:String in ["S49","S02","S01"]:
+ for species:String in ["core:S49","core:S02","core:S01"]:
   for facing:float in [0.0,PI*0.25,-0.62]:
    actor.species_id=species;actor.erase("body_binding_id");actor.facing=facing
    without.facts.actors[actor.id]=actor.duplicate(true)
@@ -76,7 +76,7 @@ func _safety()->Dictionary:
     var a:bool=x.space.public_areas.safe_wait(x.world,actor.id,1,point)
     var b:bool=other.public_areas.safe_wait(without,actor.id,1,point)
     equal=equal and a==b;rows.append({"species":species,"facing":facing,"point":point,"with_screen":a,"without_screen":b})
- actor.species_id="S49";actor.facing=0.0;x.space.sync_actor(x.world,actor.id);x.world.touch(false)
+ actor.species_id="core:S49";actor.facing=0.0;x.space.sync_actor(x.world,actor.id);x.world.touch(false)
  var protected:Dictionary={}
  for label:String in {"body":[46,86],"patient":[39,81],"operator":[38,79],"repair":[40,80],"door":[37,78],"wall":[34,65]}:
   var point:Array={"body":[46,86],"patient":[39,81],"operator":[38,79],"repair":[40,80],"door":[37,78],"wall":[34,65]}[label]

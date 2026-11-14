@@ -22,12 +22,10 @@ func _full(space: HospitalSpace, world: WorldState, floor_id: int, rect: Rect2, 
 	return false
 
 func _entry_full(space: HospitalSpace, world: WorldState, candidate: Dictionary) -> Dictionary:
-	var entry: Dictionary = world.facts.get("entry",{"anchor":[47,93],"size":[3,3]})
-	var anchor: Array = entry.get("cell",entry.get("anchor",[47,93]))
-	var size: Array = entry.get("size",[3,3])
+	var anchor: Array = world.facts.entry.cell
 	var actor: Dictionary = space_suite._actor("candidate_preview",candidate.species_id,anchor)
-	for y: int in range(int(anchor[1]),int(anchor[1])+int(size[1])):
-		for x: int in range(int(anchor[0]),int(anchor[0])+int(size[0])):
+	for y: int in range(int(anchor[1]),int(anchor[1])+3):
+		for x: int in range(int(anchor[0]),int(anchor[0])+3):
 			if not space.static_reason(world,actor,1,Vector2i(x,y)).is_empty(): continue
 			actor.location.cell = [x,y]
 			if not _full(space,world,1,space.body_rectangle(actor)): return {"ok":true,"floor_id":1,"cell":[x,y]}
@@ -39,9 +37,9 @@ func _same(space: HospitalSpace, world: WorldState, floor_id: int, rect: Rect2, 
 func _boundaries() -> void:
 	var sim: HospitalSimulation = space_suite._transit_fixture()
 	var w: WorldState = sim.world
-	space_suite._add_actor(sim,"subject","S49",[48,90])
-	space_suite._add_actor(sim,"other_floor","S49",[48,90],2)
-	space_suite._add_actor(sim,"outside","S49",[48,90])
+	space_suite._add_actor(sim,"subject","core:S49",[48,90])
+	space_suite._add_actor(sim,"other_floor","core:S49",[48,90],2)
+	space_suite._add_actor(sim,"outside","core:S49",[48,90])
 	w.facts.actors.outside.location = {"kind":"outside"}
 	sim.space.sync_actor(w,"outside")
 	checks.boundary_input_valid = w.validate(content).is_empty()
@@ -53,9 +51,9 @@ func _boundaries() -> void:
 	checks.subcell_overlap_blocks = sim.space.intersects_actor_body(w,1,edge)
 	checks.own_body_ignored = not sim.space.intersects_actor_body(w,1,rect,"subject")
 	checks.other_floor_distinct = sim.space.intersects_actor_body(w,2,rect) and not sim.space.intersects_actor_body(w,3,rect)
-	space_suite._add_actor(sim,"candidate_preview","S49",[47,93])
+	space_suite._add_actor(sim,"candidate_preview","core:S49",[47,93])
 	var recruitment: RecruitmentService = RecruitmentService.new(content,sim.space)
-	checks.recruitment_does_not_ignore_preview_id = recruitment._entry(w,{"species_id":"S49"})=={"ok":true,"floor_id":1,"cell":[48,93]}
+	checks.recruitment_does_not_ignore_preview_id = recruitment._entry(w,{"species_id":"core:S49"})=={"ok":true,"floor_id":1,"cell":[48,93]}
 	w.facts.actors.candidate_preview.location = {"kind":"outside"}
 	sim.space.sync_actor(w,"candidate_preview")
 	var initial: Dictionary = w.freeze()
@@ -157,9 +155,9 @@ func _recruitment() -> void:
 func _convoys() -> void:
 	var sim: HospitalSimulation = space_suite._transit_fixture()
 	var w: WorldState = sim.world
-	space_suite._add_actor(sim,"leader","S49",[36,84])
-	space_suite._add_actor(sim,"follower","S49",[36,86])
-	var reason: String = sim.space.request_group_move(w,"leader",["leader","follower"],{},2,[44,82])
+	space_suite._add_actor(sim,"leader","core:S49",[36,84])
+	space_suite._add_actor(sim,"follower","core:S49",[36,86])
+	var reason: String = sim.space.request_group_move(w,"leader",["leader","follower"],2,[44,82])
 	checks.convoy_requested = reason.is_empty()
 	checks.convoy_input_valid = w.validate(content).is_empty()
 	var gap: Rect2 = Rect2(36.4,85.4,0.2,0.2)
@@ -230,14 +228,16 @@ func _returners() -> void:
 func _non_body_occupancy() -> void:
 	var x: Dictionary = staff_suite._fixture({"owner":"nurse"})
 	var room: String = staff_suite._room(x)
-	staff_suite._facility(x,"bed","SE04",[40,70],room)
+	staff_suite._facility(x,"bed","core:SE04",[40,70],room)
 	var reason: String = x.space.reserve_facility(x.world,"bed","owner","owner")
 	var regions: Array = x.world.facts.adaptations.get("bed",{}).get("regions",[])
 	var valid: bool = reason.is_empty() and not regions.is_empty() and x.world.validate(content).is_empty()
 	var all_clear: bool = valid
 	for raw: Array in regions:
 		var rect: Rect2 = Rect2(float(raw[0]),float(raw[1]),float(raw[2]),float(raw[3]))
-		x.space.movement._sweep_index.update("sweeper",1,rect)
+		var sweep := BodyIndex.Record.new()
+		sweep.id = "sweeper"; sweep.sweep_from = rect; sweep.sweep_to = rect
+		x.space._actor_index.commit_sweep(sweep,1)
 		all_clear = not x.space.intersects_actor_body(x.world,1,rect) and _same(x.space,x.world,1,rect) and all_clear
 	checks.reservations_and_sweeps_not_bodies = all_clear
 	x.a.dispose()
@@ -248,12 +248,12 @@ func _guidance_publication() -> void:
 	var x: Dictionary = suite._base()
 	var visit: Dictionary = suite._visit(x,"oriented_queue",[40,88])
 	var actor: Dictionary = x.world.facts.actors[visit.actor_id]
-	var binding: Dictionary = content.definition("treatment_bindings","B_S03_D23_M23")
+	var binding: Dictionary = content.definition("treatment_bindings","core:B_S03_D23_M23")
 	actor.species_id = binding.species_id
 	actor.body_binding_id = binding.id
 	visit.binding_id = binding.id
 	visit.disease_id = binding.disease_id
-	visit.requested_plan_id = "P_"+str(binding.disease_id)+"_COMMON"
+	visit.requested_plan_id = "core:P_"+str(binding.disease_id).get_slice(":",1)+"_COMMON"
 	x.space.sync_actor(x.world,actor.id)
 	var valid: bool = x.world.validate(content).is_empty()
 	var changed_at_arrival: bool = false
@@ -264,6 +264,7 @@ func _guidance_publication() -> void:
 		x.space._ensure_actor_index(x.world)
 		var old: Rect2 = x.space._actor_index.rectangle(actor.id)
 		var heading: float = actor.facing
+		var already_queued: bool = x.g.state(x.world,visit.id).has("queue_seq")
 		x.g.dispatch(x.world)
 		x.l.dispatch(x.world)
 		x.c.dispatch(x.world)
@@ -271,7 +272,7 @@ func _guidance_publication() -> void:
 		if heading!=float(actor.facing):
 			var rect: Rect2 = x.space.body_rectangle(actor)
 			var row: Dictionary = x.g.state(x.world,visit.id)
-			changed_at_arrival = old!=rect and row.has("queue_seq") and int(row.queue_arrived_tick)==x.world.sim_tick and row.queue_cell==actor.location.cell
+			changed_at_arrival = old!=rect and not already_queued and row.has("queue_seq") and row.queue_cell==actor.location.cell
 			probes_match = x.space._actor_index.rectangle(actor.id)==rect
 			# Test the rotation's newly occupied strips before any later movement,
 			# revision change or cold rebuild can hide a missed publication.
@@ -297,10 +298,10 @@ func _work_count() -> void:
 	var w: WorldState = HospitalFactory.create("entry-body-fixed-load","入口固定工作量",false,content)
 	for n: int in 320:
 		var id: String = "remote_%03d"%n
-		w.facts.actors[id] = space_suite._actor(id,"S49",[34+(n%20)*1.2,66+(n/20)*1.2])
+		w.facts.actors[id] = space_suite._actor(id,"core:S49",[34+(n%20)*1.2,66+(n/20)*1.2])
 	var space: CountingSpace = CountingSpace.new(content)
 	var recruitment: RecruitmentService = RecruitmentService.new(content,space)
-	var candidate: Dictionary = {"species_id":"S49"}
+	var candidate: Dictionary = {"species_id":"core:S49"}
 	var cold: Dictionary = recruitment._entry(w,candidate)
 	var visits: int = space.query_counts.actor_index_actor_visits
 	var before: Dictionary = w.freeze()

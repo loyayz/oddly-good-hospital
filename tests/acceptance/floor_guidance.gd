@@ -14,7 +14,7 @@ func run_cases(database: HospitalContent, selected: Array = []) -> Dictionary:
 
 func _guide_bind(world: WorldState) -> Dictionary:
 	var x: Dictionary = _bind(world)
-	x.g = HospitalFloorGuidance.new(_content,x.space)
+	x.g = HospitalVisitQueues.new(_content,x.space)
 	x.g.clinic = x.c; x.g.waiting = x.l
 	x.c.floor_guidance = x.g; x.c.waiting_life = x.l; x.c.experience = x.p
 	x.l.floor_guidance = x.g; x.p.clinic = x.c
@@ -24,27 +24,27 @@ func _guide_bind(world: WorldState) -> Dictionary:
 func _base(doctor: bool = false, upper: bool = false) -> Dictionary:
 	var old: Dictionary = _fixture({"guide_nurse":"nurse","upper_nurse":"nurse"} if upper else {"guide_nurse":"nurse"})
 	var world: WorldState = old.world
+	AmenityInput.set_misses(world.facts,_content,144)
 	_dispose(old)
 	var x: Dictionary = _guide_bind(world)
-	HospitalFactory._add_room(world,{"id":"clinic","type":"gp","anchor":[34,66],"size":[10,12],"door":{"definition_id":"DR04","offset":3}},_content)
-	_facility(x,"diagnosis","FUR02",[39,69],"clinic")
-	_facility(x,"guide","SE01",[47,83])
+	HospitalFactory._add_room(world,{"id":"clinic","type":"core:gp","anchor":[34,66],"size":[10,12],"door":{"definition_id":"core:DR04","offset":3}},_content)
+	_facility(x,"diagnosis","core:FUR02",[39,69],"clinic")
+	_facility(x,"guide","core:SE01",[47,83])
 	if doctor:
 		HospitalFactory._add_staff(world,"doctor","医生","doctor",[43,87],_content)
 		x.d.ensure(world);x.s.ensure(world);x.w.ensure(world);x.r.ensure(world);x.f.ensure(world)
-		world.facts.staff.doctor.base_prepared = true
 	if upper:
 		var plots: Array = HospitalSpace.floor_plots(world,1).duplicate(true)
 		world.facts.floors.completed_top_floor = {}
 		for plot: Array in plots: world.facts.floors.completed_top_floor[HospitalSpace.plot_key(plot)] = 2
-		world.facts.floors.height_intervals = [{"first":1,"last":2,"height_m":float(_content.balance.floors.clear_height_m)}]
+
 		world.facts.floors.overrides["2"] = {"plots":plots,"blocked":world.facts.floors.overrides["1"].blocked.duplicate(true),"wall_edges":world.facts.floors.overrides["1"].get("wall_edges",[]).duplicate(true),"doors":world.facts.floors.overrides["1"].doors.duplicate(true),"paths":[]}
 		world.facts.floors.overrides["1"].blocked = [];world.facts.floors.overrides["1"].wall_edges = [];world.facts.floors.overrides["1"].doors = []
 		world.facts.rooms.clinic.floor_id = 2
 		world.facts.facilities.diagnosis.floor_id = 2
-		_facility(x,"upper_guide","SE01",[47,83]);world.facts.facilities.upper_guide.floor_id = 2
+		_facility(x,"upper_guide","core:SE01",[47,83]);world.facts.facilities.upper_guide.floor_id = 2
 		world.facts.actors.upper_nurse.location = {"kind":"floor","floor_id":2,"cell":[52,90],"height_m":0.0}
-		world.facts.connectors["lift"] = {"id":"lift","definition_id":"VC02","stops":[1,2],"cell":[58,84],"footprint":[4,4],"rotation":0,"anchor":[59,88],"repair_cell":[57,85],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"ticket_next":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
+		_add_lift_fixture(world)
 		x.m.ensure(world)
 	world.touch()
 	return x
@@ -78,6 +78,7 @@ func _single(json_restore: bool) -> Dictionary:
 	var visit: Dictionary = _known_gp_visit(x,"single",[40,88])
 	var ticket: String = visit.ticket_id
 	var no_clinical_hold: bool = true
+	var assignment_order: bool = true
 	var work_ticks: int = 0
 	var actual_work: bool = true
 	var restored: bool = not json_restore
@@ -99,11 +100,12 @@ func _single(json_restore: bool) -> Dictionary:
 				visit = x.world.facts.visits.single
 				restored = bool(x.restore_ok)
 		if state.get("phase","")!="ready":
-			no_clinical_hold = no_clinical_hold and not x.world.facts.adaptations.has("diagnosis") and x.world.facts.sessions.is_empty() and int(state.get("arrived_seq",-1))<0
-		else: break
+			no_clinical_hold = no_clinical_hold and not x.world.facts.adaptations.has("diagnosis") and x.world.facts.sessions.is_empty()
+		assignment_order = assignment_order and (int(state.get("arrived_seq",-1))<0 if state.get("receipts",[]).is_empty() else int(state.get("arrived_seq",-1))>0)
+		if state.get("phase","")=="ready": break
 	var state: Dictionary = x.g.state(x.world,visit.id)
 	var complete: bool = state.get("phase","")=="ready" and state.receipts.size()==1 and int(state.receipts[0].completed_tick)-started+1==60
-	var result: Dictionary = {"case":"GUIDE-JSON" if json_restore else "GUIDE-REAL-ARRIVAL","ok":complete and moved and actual_work and restored and no_clinical_hold and visit.ticket_id==ticket and x.world.validate(_content).is_empty(),"actual_guidance_complete":complete,"new_world_json_restored":restored,"patient_walked":moved,"real_patient_nurse_work":actual_work,"no_remote_destination_claim":no_clinical_hold,"state":state.duplicate(true),"validation":x.world.validate(_content)}
+	var result: Dictionary = {"case":"GUIDE-JSON" if json_restore else "GUIDE-REAL-ARRIVAL","ok":complete and moved and actual_work and restored and no_clinical_hold and assignment_order and visit.ticket_id==ticket and x.world.validate(_content).is_empty(),"actual_guidance_complete":complete,"new_world_json_restored":restored,"patient_walked":moved,"real_patient_nurse_work":actual_work,"no_remote_destination_claim":no_clinical_hold,"sequence_at_arrangement":assignment_order,"state":state.duplicate(true),"validation":x.world.validate(_content)}
 	_dispose(x);return result
 
 func _cross_floor() -> Dictionary:
@@ -139,8 +141,8 @@ func _cross_floor() -> Dictionary:
 func _same_floor_new_request() -> Dictionary:
 	var x: Dictionary = _base(true)
 	# A legal next treatment demand replaces the retired extra GP consult.
-	HospitalFactory._add_room(x.world,{"id":"stage_treatment_room","type":"treatment","anchor":[45,66],"size":[10,12],"door":{"definition_id":"DR04","offset":3}},_content)
-	_facility(x,"stage_treatment_machine","M37",[49,69],"stage_treatment_room")
+	HospitalFactory._add_room(x.world,{"id":"stage_treatment_room","type":"core:treatment","anchor":[45,66],"size":[10,12],"door":{"definition_id":"core:DR04","offset":3}},_content)
+	_facility(x,"stage_treatment_machine","core:M37",[49,69],"stage_treatment_room")
 	HospitalFactory._add_staff(x.world,"treatment_doctor","治疗医生","doctor",[55,88],_content)
 	x.d.ensure(x.world);x.s.ensure(x.world);x.w.ensure(x.world);x.r.ensure(x.world);x.f.ensure(x.world)
 	x.c.scheduler=x.s
@@ -195,7 +197,7 @@ func _admit_then_pause(x: Dictionary, visit: Dictionary, additional: Array = [])
 	var nurse_start: Dictionary = x.world.facts.actors.guide_nurse.location.duplicate(true)
 	for tick: int in 600:
 		x.g.dispatch(x.world)
-		x.g.prepare(x.world,first,x.world.facts.tickets[first.ticket_id])
+		x.g.advance_waiting(x.world,first,x.world.facts.tickets[first.ticket_id])
 		x.space.advance(x.world)
 		x.g.advance(x.world)
 		x.world.facts.sim_tick += 1
@@ -226,7 +228,7 @@ func _admit_then_pause(x: Dictionary, visit: Dictionary, additional: Array = [])
 # approach in the same dispatch. Observe the facts production wrote; never
 # manufacture a queue number, arrival, location or service completion.
 func _actual_queue_admission(x: Dictionary, visit: Dictionary, row: Dictionary) -> bool:
-	if int(row.get("queue_seq",-1))<0 or int(row.get("queue_arrived_tick",-1))<0 or int(row.queue_arrived_tick)>int(x.world.sim_tick):return false
+	if int(row.get("queue_seq",-1))<0:return false
 	if row.get("queue_cell",[]).size()!=2 or row.get("queue_desk_id","")!=row.get("desk_id",""):return false
 	if row.get("phase","")=="to_counter":return true
 	return row.get("phase","")=="desk_queue" and x.space.at(x.world,visit.actor_id,int(row.guide_floor),row.queue_cell) and not x.world.facts.moves.has(visit.actor_id)
@@ -240,7 +242,7 @@ func _restaff_only(x: Dictionary) -> bool:
 	return false
 
 func _staffed_queue_pause() -> Dictionary:
-	var x: Dictionary = _base()
+	var x: Dictionary = _base(true)
 	var visit: Dictionary = _visit(x,"pause_queue",[49,86])
 	var admission: Dictionary = _admit_then_pause(x,visit)
 	var number: int = int(x.g.state(x.world,visit.id).get("queue_seq",-1))
@@ -256,15 +258,21 @@ func _staffed_queue_pause() -> Dictionary:
 	_dispose(x);return row
 
 func _missing_nurse() -> Dictionary:
-	var x: Dictionary = _base()
+	var x: Dictionary = _base(true)
 	x.world.facts.staff.guide_nurse.on_shift = false
 	var visit: Dictionary = _visit(x,"missing",[40,88])
 	var ticket: String = visit.ticket_id
-	var preserved: bool = true
+	_step(x)
+	var request: Dictionary = x.g.state(x.world,visit.id)
+	var initially_waiting: bool = request.get("phase","")=="wait_desk"
+	# A valid unqueued approach can still name a desk that lost its operator.
+	x.g._change_desk(x.world,visit,request,"guide")
+	var approach_validation: String = x.world.validate(_content)
+	var preserved: bool = initially_waiting and approach_validation.is_empty()
 	for tick: int in 150:
 		_step(x)
 		var pending: Dictionary = x.g.state(x.world,visit.id)
-		preserved = preserved and pending.get("desk_id","").is_empty() and not pending.has("queue_seq") and pending.receipts.is_empty() and x.world.facts.tickets.has(ticket) and visit.ticket_id==ticket and not x.world.facts.moves.has(visit.actor_id)
+		preserved = preserved and pending.get("phase","")=="wait_desk" and pending.get("desk_id","").is_empty() and not pending.has("queue_seq") and pending.receipts.is_empty() and x.world.facts.tickets.has(ticket) and visit.ticket_id==ticket and not x.world.facts.moves.has(visit.actor_id)
 	var blocked: bool = preserved and not x.world.facts.adaptations.has("diagnosis")
 	x.world.facts.staff.guide_nurse.on_shift = true
 	var observed_nurse_travel: bool = false
@@ -297,11 +305,11 @@ func _departure() -> Dictionary:
 func _dispose(x: Dictionary) -> void:
 	if x.has("g"): x.g.clinic = null; x.g.waiting = null
 	if x.has("c"): x.c.floor_guidance = null; x.c.waiting_life = null; x.c.experience = null
-	if x.has("l"): x.l.floor_guidance = null; x.l.visitors = null
+	if x.has("l"): x.l.floor_guidance = null
 	if x.has("p"): x.p.waiting_life = null; x.p.clinic = null
 
 func _simultaneous() -> Dictionary:
-	var x: Dictionary = _base()
+	var x: Dictionary = _base(true)
 	var far: Dictionary = _visit(x,"far",[35,92])
 	var near: Dictionary = _visit(x,"near",[46,86])
 	for tick: int in 1000:
@@ -314,13 +322,14 @@ func _simultaneous() -> Dictionary:
 	_dispose(x);return row
 
 func _missing_desk() -> Dictionary:
-	var x: Dictionary = _base()
+	var x: Dictionary = _base(true)
 	x.world.facts.facilities.erase("guide");x.world.touch()
 	var visit: Dictionary = _visit(x,"desk_missing",[40,88])
 	for tick: int in 80: _step(x)
-	var blocked: bool = x.g.state(x.world,visit.id).receipts.is_empty() and visit.waiting_reason.contains("导诊台") and x.world.facts.preparations.is_empty()
+	var waiting: Dictionary = x.g.state(x.world,visit.id)
+	var blocked: bool = waiting.phase=="wait_desk" and waiting.receipts.is_empty() and visit.waiting_reason.contains("导诊台") and x.world.facts.preparations.is_empty()
 	var build: BuildService = BuildService.new(_content,x.space)
-	var command: CommandResult = build.execute(x.world,"build_facility",{"id":"guide","definition_id":"SE01","floor_id":1,"cell":[47,83]})
+	var command: CommandResult = build.execute(x.world,"build_facility",{"id":"guide","definition_id":"core:SE01","floor_id":1,"cell":[47,83]})
 	visit = x.world.facts.visits.desk_missing
 	for tick: int in 700:
 		_step(x)
@@ -329,7 +338,7 @@ func _missing_desk() -> Dictionary:
 	_dispose(x);return row
 
 func _nurse_handoff() -> Dictionary:
-	var x: Dictionary = _base()
+	var x: Dictionary = _base(true)
 	HospitalFactory._add_staff(x.world,"replacement","接班护士","nurse",[53,90],_content)
 	for key: String in ["d","s","w","r","f"]: x[key].ensure(x.world)
 	var visit: Dictionary = _visit(x,"handoff_first",[40,88])
@@ -354,17 +363,24 @@ func _nurse_handoff() -> Dictionary:
 	_dispose(x);return row
 
 func _local_seats() -> Dictionary:
-	var x: Dictionary = _base()
-	_facility(x,"near_chair","FUR09",[41,79])
-	_facility(x,"far_chair","FUR09",[55,92])
-	_facility(x,"up_chair","FUR09",[41,79]);x.world.facts.facilities.up_chair.floor_id = 2
+	var x: Dictionary = _base(true)
+	_facility(x,"near_chair","core:FUR09",[41,79])
+	_facility(x,"far_chair","core:FUR09",[55,92])
+	_facility(x,"up_chair","core:FUR09",[41,79]);x.world.facts.facilities.up_chair.floor_id = 2
 	var plots: Array = HospitalSpace.floor_plots(x.world,1).duplicate(true)
 	x.world.facts.floors.completed_top_floor = {}
 	for plot: Array in plots: x.world.facts.floors.completed_top_floor[HospitalSpace.plot_key(plot)] = 2
-	x.world.facts.floors.height_intervals = [{"first":1,"last":2,"height_m":float(_content.balance.floors.clear_height_m)}]
+
 	x.world.facts.floors.overrides["2"] = {"plots":plots,"blocked":[],"doors":[],"paths":[]}
 	x.world.touch()
-	var visit: Dictionary = _visit(x,"seats",[40,88])
+	var incumbent: Dictionary = _known_gp_visit(x,"seated_queue_incumbent",[39,85])
+	var occupied: bool = false
+	for tick: int in 900:
+		_step(x,true)
+		if incumbent.phase=="gp":
+			occupied = true
+			break
+	var visit: Dictionary = _known_gp_visit(x,"seats",[40,88])
 	for tick: int in 800:
 		_step(x)
 		if x.world.facts.actors[visit.actor_id].get("support_facility_id","")=="near_chair": break
@@ -374,7 +390,7 @@ func _local_seats() -> Dictionary:
 	var up: CommandResult = x.l.execute(x.world,"waiting_select_seat",{"visit_id":visit.id,"facility_id":"up_chair"})
 	var atomic: bool = before==x.world.freeze()
 	var wall: bool = not x.g.scope.allows(x.world,visit.actor_id,"diagnosis",1,[35,69])
-	var row: Dictionary = {"case":"GUIDE-LOCAL-SEATS","ok":seated and not far.accepted and not up.accepted and atomic and wall and x.world.validate(_content).is_empty(),"actual_near_chair":seated,"far_rejected":far.to_record(),"upper_rejected":up.to_record(),"rejections_unchanged":atomic,"inside_wall_not_waiting":wall,"validation":x.world.validate(_content),"reason":visit.waiting_reason}
+	var row: Dictionary = {"case":"GUIDE-LOCAL-SEATS","ok":occupied and seated and not far.accepted and not up.accepted and atomic and wall and x.world.validate(_content).is_empty(),"clinic_actually_busy":occupied,"actual_near_chair":seated,"far_rejected":far.to_record(),"upper_rejected":up.to_record(),"rejections_unchanged":atomic,"inside_wall_not_waiting":wall,"validation":x.world.validate(_content),"reason":visit.waiting_reason}
 	_dispose(x);return row
 
 func _desk_removal() -> Dictionary:
@@ -408,15 +424,40 @@ func _move_ownership() -> Dictionary:
 	_dispose(x);return row
 
 func _save_guards() -> Dictionary:
-	var x: Dictionary = _base()
-	var visit: Dictionary = _visit(x,"guards",[40,88])
+	var x: Dictionary = _base(true)
+	var visit: Dictionary = _known_gp_visit(x,"guards",[40,88])
 	for tick: int in 700:
 		_step(x)
 		if x.g.state(x.world,visit.id).phase=="ready": break
 	var checks: Dictionary = {"real_ready_input":x.g.state(x.world,visit.id).phase=="ready" and x.world.validate(_content).is_empty()}
-	for field: String in ["next_recheck","route_at_desk","destination_cell"]:
+	# Current-format room identity is persisted, including a valid empty
+	# identity before destination selection. Binding never invents this fact.
+	var valid_input: Dictionary = x.world.freeze()
+	var current_restore: WorldState = WorldState.new(valid_input.duplicate(true))
+	var cold_space: HospitalSpace = HospitalSpace.new(_content)
+	var cold_guidance: HospitalVisitQueues = HospitalVisitQueues.new(_content,cold_space)
+	checks.current_room_identity = x.g.state(x.world,visit.id).get("target_room_id")=="clinic"
+	checks.current_restore_valid_before_binding = current_restore.validate(_content).is_empty()
+	cold_guidance.ensure(current_restore)
+	checks.current_binding_keeps_facts = current_restore.freeze()==valid_input and current_restore.validate(_content).is_empty()
+	checks.current_binding_keeps_room = cold_guidance.target_room(current_restore,visit.id)=="clinic"
+	checks.absent_state_has_no_room = cold_guidance.target_room(current_restore,"missing_visit").is_empty()
+	var missing_room: WorldState = WorldState.new(valid_input.duplicate(true))
+	missing_room.facts.floor_guidance.visits[visit.id].erase("target_room_id")
+	var missing_before: Dictionary = missing_room.freeze()
+	checks.missing_room_rejected_read_only = missing_room.validate(_content)=="楼层导诊原房间身份无效" and missing_room.freeze()==missing_before
+	cold_guidance.ensure(missing_room)
+	checks.binding_does_not_migrate_room = missing_room.freeze()==missing_before and missing_room.validate(_content)=="楼层导诊原房间身份无效"
+	var invalid_rooms: Array = [null,0,[],{}]
+	for index: int in invalid_rooms.size():
+		var invalid_room: WorldState = WorldState.new(valid_input.duplicate(true))
+		invalid_room.facts.floor_guidance.visits[visit.id].target_room_id = invalid_rooms[index]
+		var invalid_before: Dictionary = invalid_room.freeze()
+		checks["room_identity_type_"+str(index)] = invalid_room.validate(_content)=="楼层导诊原房间身份无效" and invalid_room.freeze()==invalid_before
+	var unused_values: Dictionary = {"next_recheck":0,"route_at_desk":true,"destination_cell":"invalid"}
+	for field: String in unused_values:
 		var candidate: WorldState = WorldState.new(x.world.freeze())
-		candidate.facts.floor_guidance.visits.guards[field] = "invalid"
+		candidate.facts.floor_guidance.visits.guards[field] = unused_values[field]
 		var before: Dictionary = candidate.freeze()
 		checks[field] = not candidate.validate(_content).is_empty() and candidate.freeze()==before
 	x.world.facts.staff.guide_nurse.on_shift = false
@@ -438,7 +479,7 @@ func _dynamic_admission_retry()->Dictionary:
 		x.g.dispatch(x.world);x.c.dispatch(x.world);x.space.advance(x.world)
 		var s:Dictionary=x.g.state(x.world,v.id)
 		if not s.is_empty() and not s.has("queue_seq"):
-			var p:Dictionary=x.g._queue_point(x.world,v.actor_id,"guide",v.id)
+			var p:Dictionary=x.g._queue_point(x.world,v.actor_id,"guide")
 			if not p.is_empty() and x.space.at(x.world,v.actor_id,1,p.cell) and not x.world.facts.moves.has(v.actor_id):reached=true;break
 		x.g.advance(x.world);x.world.facts.sim_tick+=1;x.world.touch(false)
 	var s:Dictionary=x.g.state(x.world,v.id)
@@ -448,26 +489,25 @@ func _dynamic_admission_retry()->Dictionary:
 	# admission query or path result is replaced. This is not a reservation creator test.
 	x.world.facts.adaptations.dynamic_retry={"kind":"facility","floor_id":1,"actor_id":"other","staff_ids":[],"facility_id":"probe","regions":[[body.position.x,body.position.y,body.size.x,body.size.y]]}
 	x.space.reservation_changed(x.world,"dynamic_retry");x.world.touch(false)
-	x.g.prepare(x.world,v,x.world.facts.tickets[v.ticket_id])
+	x.g.advance_waiting(x.world,v,x.world.facts.tickets[v.ticket_id])
 	var rejected:bool=not s.has("queue_seq")
-	var revision:int=int(x.world.facts.floor_guidance.desks.guide.get("queue_revision",0))
 	x.world.facts.adaptations.erase("dynamic_retry")
 	x.space.reservation_changed(x.world,"dynamic_retry");x.world.touch(false)
 	var released:bool=x.g._queue_admission_clear(x.world,v.actor_id,1,a.location.cell)
 	var admitted:bool=false
 	for tick:int in 20:
-		x.g.prepare(x.world,v,x.world.facts.tickets[v.ticket_id])
+		x.g.advance_waiting(x.world,v,x.world.facts.tickets[v.ticket_id])
 		if s.has("queue_seq"):admitted=true;break
 		x.world.facts.sim_tick+=1;x.world.touch(false)
-	var result:Dictionary={"ok":reached and rejected and released and admitted,"reached_by_actual_movement":reached,"blocked_without_number":rejected,"released_body_check_clear":released,"admitted_without_other_queue_changes":admitted,"revision_before_release":revision,"state":s.duplicate(true)}
+	var result:Dictionary={"ok":reached and rejected and released and admitted,"reached_by_actual_movement":reached,"blocked_without_number":rejected,"released_body_check_clear":released,"admitted_without_other_queue_changes":admitted,"state":s.duplicate(true)}
 	_dispose(x);return result
 
 func _known_gp_visit(x: Dictionary, id: String, cell: Array) -> Dictionary:
 	var visit: Dictionary=_visit(x,id,cell)
-	var binding: Dictionary=_content.definition("treatment_bindings","B_S49_D37_M37")
+	var binding: Dictionary=_content.definition("treatment_bindings","core:B_S49_D37_M37")
 	visit.binding_id=binding.id
 	visit.disease_id=binding.disease_id
-	visit.requested_plan_id="P_D37_COMMON"
+	visit.requested_plan_id="core:P_D37_COMMON"
 	x.world.facts.actors[visit.actor_id].body_binding_id=binding.id
 	x.world.touch()
 	return visit

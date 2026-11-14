@@ -8,17 +8,30 @@ const CLOCK_VERSION: String = "hospital-time-v1"
 var facts: Dictionary:
 	set(value):
 		facts = value
+		body_refresh_revision = int(value.get("world_revision",0))
+		_layout_plans.clear()
 		_facility_definitions.clear()
 		_facility_count = -1
+		_facility_source = {}
+		_facility_floor_view = {}
 		_ordered_ids.clear()
 		_active_visits.clear()
+		_active_visit_by_actor.clear()
 		_active_visit_count = -1
 		_active_visit_order.clear()
 		_active_visit_order_dirty = true
-		_layout_projection.clear()
 		_pending_ledger = null
 		_ledger_owners.clear()
 		_pending_sources.clear()
+		_source_observers.clear()
+		_staff_roles.clear()
+		_staff_role_source = {}
+		_present_actors = null
+		_present_actor_source = {}
+		_actor_support.clear()
+		_support_users.clear()
+		_finished_visits.clear()
+		_clinical_busy_cache.clear()
 		_operation_sets.clear()
 		_remodel_members = null
 		_remodel_records = {}
@@ -29,15 +42,23 @@ var facts: Dictionary:
 
 # Rebuildable observation identities; none of these values enter freeze().
 var geometry_revision: int = 0
+var body_refresh_revision: int = 0
+var safety_revision: int = 0
+var _layout_plans: Dictionary = {}
 var _facility_definitions: Dictionary = {}
 var _facility_count: int = -1
+var _facility_source: Dictionary = {}
+var _facility_floor_view: Dictionary = {}
 var _ordered_ids: Dictionary = {}
+var _fact_revisions: Dictionary = {}
+var _ward_source: Dictionary = {}
+var _ward_revision: int = -1
+var _ward_by_visit: Dictionary = {}
 var _active_visits: Dictionary = {}
+var _active_visit_by_actor: Dictionary = {}
 var _active_visit_count: int = -1
 var _active_visit_order: Array = []
 var _active_visit_order_dirty: bool = true
-var _layout_projection: Dictionary = {}
-var _layout_revision: int = -1
 var _pending_ledger: Variant = null
 var _ledger_entries: Dictionary = {}
 var _ledger_entry_count: int = -1
@@ -45,6 +66,18 @@ var _settled_ledger_amount: int = 0
 var _pending_ledger_debits: int = 0
 var _ledger_owners: Dictionary = {}
 var _pending_sources: Dictionary = {}
+var _source_observers: Dictionary = {}
+var _staff_roles: Dictionary = {}
+var _staff_role_source: Dictionary = {}
+var _staff_role_revision: int = -1
+var _staff_role_count: int = -1
+var _present_actors: Variant = null
+var _present_actor_source: Dictionary = {}
+var _present_actor_count: int = -1
+var _actor_support: Dictionary = {}
+var _support_users: Dictionary = {}
+var _finished_visits: Dictionary = {}
+var _clinical_busy_cache: Dictionary = {}
 var _operation_sets: Dictionary = {}
 var _remodel_members: Variant = null
 var _remodel_records: Dictionary = {}
@@ -122,10 +155,12 @@ func ledger_owner_ids(owners: Array) -> Array:
 func _prune_fact_observers() -> void:
 	for key: String in _pending_sources.keys():
 		var state: Dictionary = _pending_sources[key]
-		if state.has("owner") and state.owner.get_ref()==null: _pending_sources.erase(key)
+		if state.has("owner") and state.owner.get_ref()==null:
+			_pending_sources.erase(key)
+			_source_observers[state.source].erase(key)
+			if _source_observers[state.source].is_empty(): _source_observers.erase(state.source)
 
 func pending_fact_ids(observer: String, source: String, records: Dictionary, owner: Object = null) -> Array:
-	_prune_fact_observers()
 	var key: String = observer+":"+source
 	var state: Dictionary = _pending_sources.get(key,{})
 	if state.is_empty() or not is_same(state.records,records) or int(state.count)!=records.size():
@@ -133,26 +168,77 @@ func pending_fact_ids(observer: String, source: String, records: Dictionary, own
 		if owner!=null: state.owner = weakref(owner)
 		for id: String in records: state.pending[id] = true
 		_pending_sources[key] = state
+		_source_observers.get_or_add(source,{})[key] = state
 	var result: Array = state.pending.keys()
 	state.pending = {}
 	return result
 
 func fact_record_changed(source: String, id: String) -> void:
-	_prune_fact_observers()
-	for state: Dictionary in _pending_sources.values():
-		if state.source!=source: continue
+	_fact_revisions[source] = fact_revision(source)+1
+	var observers: Variant = _source_observers.get(source)
+	if observers==null: return
+	for state: Dictionary in observers.values():
+		if state.has("owner") and state.owner.get_ref()==null: continue
 		var count: int = state.records.size()
-		if count!=int(state.count) and count!=int(state.count)+1:
+		if absi(count-int(state.count))>1:
 			state.count = -1
 			continue
 		state.count = count
 		state.pending[id] = true
+
+func fact_revision(source: String) -> int:
+	return int(_fact_revisions.get(source,0))
+
+func set_visit_phase(visit: Dictionary, phase: String) -> void:
+	if visit.phase==phase: return
+	visit.phase = phase
+	fact_record_changed("visit_phases",visit.id)
+
+func collection_changed(collection: String) -> void:
+	_ordered_ids.erase(collection)
+	if collection=="facilities":
+		_facility_source = {}
+		_facility_floor_view = {}
+	_fact_revisions[collection] = fact_revision(collection)+1
+
+func put(collection: String, id: String, record: Dictionary) -> void:
+	facts[collection][id] = record
+	collection_changed(collection)
+	fact_record_changed(collection,id)
+	if collection=="visits": fact_record_changed("visit_phases",id)
+	if collection=="staff":
+		fact_record_changed("staff_availability",id)
+		fact_record_changed("staff_growth",id)
+	if collection=="facilities": fact_record_changed("facility_availability",id)
+	if collection=="actors": actor_location_changed(id)
+
+func erase(collection: String, id: String) -> bool:
+	if not facts[collection].erase(id): return false
+	collection_changed(collection)
+	fact_record_changed(collection,id)
+	if collection=="actors": actor_location_changed(id)
+	return true
 
 func completion_receipt_ids(source: String, observer: String = "staff_jobs") -> Array:
 	return pending_fact_ids(observer,source+".receipts",facts.get(source,{}).get("receipts",{}))
 
 func completion_receipt_added(source: String, id: String) -> void:
 	fact_record_changed(source+".receipts",id)
+
+func clinical_busy_view() -> Dictionary:
+	var handoffs: Dictionary = facts.staff_schedule.handoffs
+	var basis: Array = [fact_revision("sessions"),fact_revision("preparations"),fact_revision("ward_stays"),fact_revision("staff_schedule")]
+	if not _clinical_busy_cache.is_empty() and _clinical_busy_cache.basis==basis and is_same(_clinical_busy_cache.sessions,facts.sessions) and is_same(_clinical_busy_cache.preparations,facts.preparations) and is_same(_clinical_busy_cache.stays,facts.ward_stays) and is_same(_clinical_busy_cache.handoffs,handoffs): return _clinical_busy_cache.view
+	var view: Dictionary = {"world_id":get_instance_id(),"staff":{}}
+	for session: Dictionary in facts.sessions.values():
+		for id: String in session.staff_ids: view.staff[id] = true
+	for preparation: Dictionary in facts.preparations.values():
+		for id: String in preparation.staff_ids: view.staff[id] = true
+	for stay: Dictionary in facts.ward_stays.values():
+		if stay.get("phase","")=="transfer": view.staff[str(stay.get("escort_id",""))] = true
+	for handoff: Dictionary in handoffs.values(): view.staff[str(handoff.get("new_id",""))] = true
+	_clinical_busy_cache = {"basis":basis,"sessions":facts.sessions,"preparations":facts.preparations,"stays":facts.ward_stays,"handoffs":handoffs,"view":view}
+	return view
 
 # Only terminal history is omitted. Inventory/paused tasks remain eligible to
 # resume. Owners invalidate on commands which can revive or replace a record.
@@ -166,17 +252,15 @@ func active_operation_ids(domain: String, collection: String, terminal: Array, o
 			if not records[id].get(field,"") in terminal: active.append(id)
 		state = {"records":records,"count":records.size(),"ids":active}
 		_operation_sets[key] = state
-	var result: Array = []
-	for id: String in state.ids:
-		if records.has(id) and not records[id].get(field,"") in terminal: result.append(id)
-	state.ids = result
 	if ordered:
-		result = result.duplicate()
-		result.sort()
-		return result
-	return result.duplicate()
+		if not state.has("ordered"):
+			state.ordered = state.ids.duplicate()
+			state.ordered.sort()
+		return state.ordered.duplicate()
+	return state.ids.duplicate()
 
 func operation_records_changed(domain: String, collection: String = "") -> void:
+	_fact_revisions[domain] = fact_revision(domain)+1
 	for key: String in _operation_sets.keys():
 		if key.begins_with(domain+":"+collection+":"): _operation_sets.erase(key)
 	if domain=="remodels": _remodel_members = null
@@ -212,53 +296,139 @@ func new_id(prefix: String) -> String:
 	return "%s_%08d" % [prefix, int(facts.entity_next)]
 
 func touch(geometry_changed: bool = true) -> void:
-	facts.world_revision += 1
+	touch_without_body_change()
+	body_refresh_revision = revision
 	if geometry_changed: invalidate_geometry()
 
+# A ledger entry or a dirt observation publishes a fact without moving a body.
+func touch_without_body_change() -> void:
+	_layout_plans.clear()
+	facts.world_revision += 1
+
+func safety_changed() -> void:
+	safety_revision += 1
+	_layout_plans.clear()
+
 func invalidate_geometry() -> void:
+	_layout_plans.clear()
 	geometry_revision += 1
-	_facility_count = -1
+
+func remember_layout_plan(kind: String, payload: Dictionary, plan: Dictionary) -> void:
+	if plan.get("ok",false) and plan.has("candidate"):
+		_layout_plans[kind] = {"intent":_layout_intent(payload),"plan":plan}
+
+func take_layout_plan(kind: String, payload: Dictionary) -> Dictionary:
+	var saved: Dictionary = _layout_plans.get(kind,{})
+	_layout_plans.erase(kind)
+	return saved.plan if not saved.is_empty() and saved.intent==_layout_intent(payload) else {}
+
+func _layout_intent(payload: Dictionary) -> Dictionary:
+	var intent: Dictionary = payload.duplicate(true)
+	for field: String in ["kind","quote","expected_revision","record_key","command_id"]: intent.erase(field)
+	return intent
 
 func facility_ids(definition_id: String) -> Array:
-	if _facility_count!=facts.facilities.size():
+	var rebuild: bool = not is_same(_facility_source,facts.facilities) or _facility_count!=facts.facilities.size()
+	if rebuild:
 		_facility_definitions.clear()
 		for id: String in ids("facilities"):
 			var definition: String = str(facts.facilities[id].definition_id)
 			if not _facility_definitions.has(definition): _facility_definitions[definition] = []
 			_facility_definitions[definition].append(id)
 		_facility_count = facts.facilities.size()
-	return _facility_definitions.get(definition_id,[])
+		_facility_source = facts.facilities
+	var bucket: Variant = _facility_definitions.get(definition_id)
+	return bucket if bucket!=null else []
+
+func facility_ids_on_floor(floor_id: int) -> Array:
+	var records: Dictionary = facts.facilities
+	if (_facility_floor_view.is_empty() or _facility_floor_view.revision!=geometry_revision
+			or not is_same(_facility_floor_view.records,records) or _facility_floor_view.count!=records.size()):
+		var floors: Dictionary = {}
+		for id: String in records:
+			var facility: Dictionary = records[id]
+			floors.get_or_add(int(facility.get("floor_id",-1)),[]).append(id)
+		for ids_on_floor: Array in floors.values():
+			ids_on_floor.sort()
+			ids_on_floor.make_read_only()
+		_facility_floor_view = {"records":records,"count":records.size(),"revision":geometry_revision,"floors":floors}
+	return _facility_floor_view.floors.get(floor_id,[])
 
 func freeze() -> Dictionary:
 	return facts.duplicate(true)
 
+func ward_stay_for_visit(visit_id: String) -> Dictionary:
+	var records: Dictionary = facts.ward_stays
+	var version: int = fact_revision("ward_stays")
+	if not is_same(_ward_source,records) or _ward_revision!=version:
+		_ward_source = records
+		_ward_revision = version
+		_ward_by_visit.clear()
+		for id: String in records:
+			var owner: String = str(records[id].visit_id)
+			if not _ward_by_visit.has(owner): _ward_by_visit[owner] = id
+	return records.get(str(_ward_by_visit.get(visit_id,"")),{})
+
+# Local transactions own their edited branches. Keep the world's root and all
+# untouched fact owners, so unrelated derived indexes retain their identities.
+func commit_local(candidate: WorldState, geometry_changed: bool = true) -> void:
+	for collection: String in ["staff","facilities","adaptations","connectors","inventory"]:
+		if is_same(facts[collection],candidate.facts[collection]): continue
+		_fact_revisions[collection] = fact_revision(collection)+1
+		var source: String = "staff_availability" if collection=="staff" else "facility_availability" if collection=="facilities" else collection
+		_fact_revisions[source] = fact_revision(source)+1
+	facts.merge(candidate.facts,true)
+	_layout_plans.clear()
+	if geometry_changed: invalidate_geometry()
+	safety_changed()
+
 func ids(collection: String) -> Array:
-	var keys: Array = facts[collection].keys()
 	var cached: Dictionary = _ordered_ids.get(collection,{})
-	# Direct writes still exist in legacy owners. Compare membership rather
-	# than trusting count/revision (a remove+add may keep both unchanged).
-	if cached.is_empty() or cached.members!=keys:
-		var ordered: Array = keys.duplicate()
+	if cached.is_empty() or not is_same(cached.source,facts[collection]) or int(cached.count)!=facts[collection].size():
+		var ordered: Array = facts[collection].keys()
 		ordered.sort()
-		cached = {"members":keys,"ordered":ordered}
+		cached = {"source":facts[collection],"count":facts[collection].size(),"ordered":ordered}
 		_ordered_ids[collection] = cached
 	return cached.ordered.duplicate()
+
+# Role is an employee identity, changed by hiring/replacement rather than work.
+# Store identities only; callers still read live availability from staff facts.
+func staff_ids(role: String) -> Array:
+	if not is_same(_staff_role_source,facts.staff) or _staff_role_count!=facts.staff.size() or _staff_role_revision!=fact_revision("staff"):
+		_staff_role_source = facts.staff
+		_staff_role_count = facts.staff.size()
+		_staff_role_revision = fact_revision("staff")
+		_staff_roles.clear()
+		for id: String in ids("staff"):
+			_staff_roles.get_or_add(str(facts.staff[id].role),[]).append(id)
+	return _staff_roles.get(role,[]).duplicate()
 
 func register_visit(id: String) -> void:
 	if _active_visit_count<0: return
 	if not _active_visits.has(id): _active_visit_order_dirty = true
 	_active_visits[id] = true
+	_active_visit_by_actor[facts.visits[id].actor_id] = id
 	_active_visit_count = facts.visits.size()
 	_ordered_ids.erase("visits")
 
+func _ensure_active_visits() -> void:
+	if _active_visit_count==facts.visits.size(): return
+	_active_visits.clear()
+	_active_visit_by_actor.clear()
+	for id: String in facts.visits:
+		var visit: Dictionary = facts.visits[id]
+		if visit.phase=="departed" and visit.get("departure_recorded",false): continue
+		_active_visits[id] = true
+		_active_visit_by_actor[visit.actor_id] = id
+	_active_visit_count = facts.visits.size()
+	_active_visit_order_dirty = true
+
+func active_visit_for_actor(actor_id: String) -> Dictionary:
+	_ensure_active_visits()
+	return facts.visits.get(_active_visit_by_actor.get(actor_id,""),{})
+
 func active_visit_ids(ordered: bool = true) -> Array:
-	if _active_visit_count!=facts.visits.size():
-		_active_visits.clear()
-		for id: String in facts.visits:
-			var visit: Dictionary = facts.visits[id]
-			if visit.phase!="departed" or not visit.get("departure_recorded",false): _active_visits[id] = true
-		_active_visit_count = facts.visits.size()
-		_active_visit_order_dirty = true
+	_ensure_active_visits()
 	if not ordered: return _active_visits.keys()
 	if _active_visit_order_dirty:
 		_active_visit_order = _active_visits.keys()
@@ -270,20 +440,15 @@ func active_visit_ids(ordered: bool = true) -> Array:
 func finish_visits() -> void:
 	# All clinical, department and resident settlements have consumed departure
 	# before this complete-step boundary. History itself remains untouched.
-	for id: String in _active_visits.keys():
-		if not facts.visits.has(id) or facts.visits[id].phase=="departed" and facts.visits[id].get("departure_recorded",false):
-			_active_visits.erase(id)
-			_active_visit_order_dirty = true
+	for id: String in _finished_visits:
+		_active_visits.erase(id)
+		_active_visit_by_actor.erase(facts.visits[id].actor_id)
+		_active_visit_order_dirty = true
+	_finished_visits.clear()
+	_prune_fact_observers()
 
-func capacity_layout() -> Dictionary:
-	# Layout writes commit through facts replacement or geometry invalidation.
-	# Values here are owned immutable input, never aliases of player facts.
-	if _layout_projection.is_empty() or _layout_revision!=geometry_revision:
-		_layout_projection = {}
-		for field: String in ["rooms","floors","entry"]:
-			if facts.has(field): _layout_projection[field] = facts[field].duplicate(true)
-		_layout_revision = geometry_revision
-	return _layout_projection
+func departure_settled(id: String) -> void:
+	_finished_visits[id] = true
 
 func draw(stream: String, modulus: int) -> int:
 	var record: Dictionary = facts.rng[stream]
@@ -300,18 +465,50 @@ func clock_text() -> String:
 	return "第%d日 · %02d:%02d" % [tick / TICKS_PER_DAY + 1, minute / 60, minute % 60]
 
 func present_actor_count() -> int:
-	var count: int = 0
-	for actor: Dictionary in facts.actors.values():
-		if actor.location.kind != "outside":
-			count += 1
-	return count
+	if _present_actors==null or not is_same(_present_actor_source,facts.actors) or _present_actor_count!=facts.actors.size():
+		_present_actors = {}
+		_actor_support.clear()
+		_support_users.clear()
+		_present_actor_source = facts.actors
+		_present_actor_count = facts.actors.size()
+		for actor: Dictionary in facts.actors.values():
+			if actor.location.kind!="outside": _present_actors[str(actor.id)] = true
+			var support: String = str(actor.get("support_facility_id",""))
+			if not support.is_empty():
+				_actor_support[str(actor.id)] = support
+				_support_users.get_or_add(support,{})[str(actor.id)] = true
+	return _present_actors.size()
 
-# Entry is a persisted location, never a request to relocate people. Legacy
-# worlds without it retain the first-floor default until the app upgrades them.
-# Validate explicit locations before admission and when restoring snapshots.
+func support_actor_ids(facility_id: String) -> Array:
+	present_actor_count()
+	return _support_users.get(facility_id,{}).keys()
+
+func support_facility_ids() -> Array:
+	present_actor_count()
+	return _support_users.keys()
+
+func actor_location_changed(id: String, actor: Dictionary = {}) -> void:
+	var actors: Dictionary = facts.actors
+	if _present_actors==null or not is_same(_present_actor_source,actors): return
+	if actor.is_empty(): actor = actors.get(id,{})
+	var old_support: String = str(_actor_support.get(id,""))
+	var support: String = str(actor.get("support_facility_id",""))
+	if old_support!=support:
+		fact_record_changed("support_users",id)
+		if not old_support.is_empty():
+			_support_users[old_support].erase(id)
+			if _support_users[old_support].is_empty(): _support_users.erase(old_support)
+		_actor_support.erase(id)
+		if not support.is_empty():
+			_actor_support[id] = support
+			_support_users.get_or_add(support,{})[id] = true
+	if actor.is_empty() or actor.location.kind=="outside": _present_actors.erase(id)
+	else: _present_actors[id] = true
+	_present_actor_count = actors.size()
+
+# Entry is a required persisted location. Validate it before admission and
+# when restoring a current-format snapshot; never relocate people on load.
 func entry_validation_error() -> String:
-	if not facts.has("entry") and facts.get("gameplay_version",0)==0:
-		return ""
 	var entry: Variant = facts.get("entry")
 	if not entry is Dictionary:
 		return "医院入口结构无效"
@@ -321,53 +518,9 @@ func entry_validation_error() -> String:
 		return "医院入口坐标无效"
 	return ""
 
-# Restore only: obsolete dispatch identities never enter the new runtime.
-# Validate the original first, then convert a private copy atomically. This
-# does not move bodies, complete work, change RNG or rewrite old snapshots.
-func migrate_legacy_transit(content: HospitalContent) -> String:
-	var legacy: bool = false
-	if not facts.get("connectors") is Dictionary or not facts.get("moves") is Dictionary:
-		return validate(content)
-	for raw: Variant in facts.connectors.values():
-		if raw is Dictionary and (raw.has("ticket_next") or raw.has("trip_sequence") or raw.has("assigned_actor_id")): legacy = true
-	for raw: Variant in facts.moves.values():
-		if raw is Dictionary and (raw.has("transit_ticket") or raw.has("transit_wait")): legacy = true
-		if raw is Dictionary and raw.get("route_waypoint") is Dictionary and raw.route_waypoint.get("binding") is Dictionary:
-			for field: String in ["trip_sequence","selected_id","selected_ticket","waiting_ticket"]:
-				if raw.route_waypoint.binding.has(field): legacy = true
-	if not legacy: return ""
-	var reason: String = validate(content,true)
-	if not reason.is_empty(): return reason
-	var converted: Dictionary = freeze()
-	for connection: Dictionary in converted.connectors.values():
-		if connection.phase in ["boarding","riding","alighting"] and not connection.has("trip_receipt"):
-			connection.trip_receipt = "transit:"+str(int(connection.get("trip_sequence",connection.get("ticket_next",0))))
-		for field: String in ["ticket_next","trip_sequence","assigned_actor_id"]: connection.erase(field)
-	for movement: Dictionary in converted.moves.values():
-		movement.erase("transit_ticket")
-		movement.erase("transit_wait")
-		var waypoint: Dictionary = movement.get("route_waypoint",{})
-		if waypoint.has("prefix"):
-			var binding: Dictionary = waypoint.binding
-			var retired_owner: bool = false
-			for field: String in ["trip_sequence","selected_id","selected_ticket","waiting_ticket"]:
-				if binding.has(field): retired_owner = true
-			if retired_owner:
-				# The unexecuted prefix had an authority which no longer exists.
-				# Replan the existing business target from the actual body position.
-				movement.erase("route_waypoint")
-				movement.path = []
-				movement.cursor = 0
-				movement.route_pending = true
-				for field: String in ["route_retry_tick","live_floor_route","rejoin_origin"]: movement.erase(field)
-	var candidate: WorldState = WorldState.new(converted)
-	reason = candidate.validate(content)
-	if not reason.is_empty(): return reason
-	facts = converted
-	return ""
-
-func validate(content: HospitalContent, legacy_transit: bool = false) -> String:
-	var required: Array = ["schema_version","hospital_id", "display_name", "mode", "sim_tick", "world_revision",
+# Validate current facts before persistence and service binding.
+func validate(content: HospitalContent) -> String:
+	var required: Array = ["schema_version","gameplay_version","entry","hospital_id", "display_name", "mode", "sim_tick", "world_revision",
 		"clock_version", "entity_next", "actors", "staff", "visits", "tickets", "sessions",
 		"attempts", "preparations", "ward_stays", "facilities", "floors", "connectors", "moves",
 		"ledger", "inventory", "rng", "research", "command_receipts","rooms","adaptations"]
@@ -384,7 +537,7 @@ func validate(content: HospitalContent, legacy_transit: bool = false) -> String:
 		for id: Variant in facts[collection]:
 			if not id is String or not facts[collection][id] is Dictionary:
 				return "实体记录类型无效："+collection
-	var shape_error: String = _validate_shapes(legacy_transit)
+	var shape_error: String = _validate_shapes()
 	if not shape_error.is_empty():
 		return shape_error
 	for staff: Dictionary in facts.staff.values():
@@ -392,6 +545,12 @@ func validate(content: HospitalContent, legacy_transit: bool = false) -> String:
 			var release: Variant = staff.clinical_release
 			if not release is Dictionary or not release.get("facility_id") is String or not release.get("visit_id") is String or not release.get("reason") is String or not release.get("phase") in ["seek","walking","blocked"] or not facts.facilities.has(release.facility_id) or not facts.visits.has(release.visit_id):
 				return "临床安全离位义务无效"
+			if release.has("ward") and not release.ward is bool: return "临床安全离位类型无效"
+			var ward_release: bool = release.get("ward",false)
+			if ward_release and facts.facilities[release.facility_id].definition_id!="core:EQ05": return "病房安全离位引用无效"
+			if release.has("target_floor") or release.has("target_cell"):
+				if not ward_release or not _natural(release.get("target_floor",-1)) or int(release.get("target_floor",0))<1 or not _point(release.get("target_cell")): return "病房安全离位目标无效"
+			if release.has("retry_tick") and (not ward_release or not _natural(release.retry_tick)): return "病房安全离位重试时间无效"
 	if facts.has("visitors"):
 		if not facts.visitors is Dictionary:
 			return "经营状态结构无效：visitors"
@@ -428,8 +587,11 @@ func validate(content: HospitalContent, legacy_transit: bool = false) -> String:
 			return "经营状态集合无效：waiting_life.seats"
 		if not facts.waiting_life.get("needs") is Dictionary:
 			return "经营状态集合无效：waiting_life.needs"
-		if not facts.waiting_life.get("clocks") is Dictionary:
-			return "经营状态集合无效：waiting_life.clocks"
+		if facts.waiting_life.has("vacated_seats"):
+			var vacancies: Variant = facts.waiting_life.vacated_seats
+			if not vacancies is Dictionary: return "座椅腾空通知无效"
+			for id: Variant in vacancies:
+				if not id is String or id.is_empty() or vacancies[id]!=true: return "座椅腾空通知无效"
 	if facts.has("environment"):
 		if not facts.environment is Dictionary:
 			return "经营状态结构无效：environment"
@@ -524,23 +686,20 @@ func validate(content: HospitalContent, legacy_transit: bool = false) -> String:
 		var definition_id: String = facility.definition_id
 		if content.facility_definition(definition_id).is_empty():
 			return "缺少核心设施定义："+definition_id
-	if facts.schema_version!=1 or facts.clock_version != CLOCK_VERSION or not _natural(facts.sim_tick) or not _natural(facts.world_revision):
+	if facts.schema_version!=1 or facts.get("gameplay_version")!=1 or facts.clock_version != CLOCK_VERSION or not _natural(facts.sim_tick) or not _natural(facts.world_revision):
 		return "医院时钟或版本无效"
 	for command_id: Variant in facts.command_receipts:
 		var receipt: Variant = facts.command_receipts[command_id]
-		if not command_id is String or str(command_id).is_empty() or not receipt is Dictionary or not _fields(receipt,{"accepted":TYPE_BOOL,"reason":TYPE_STRING,"tick":TYPE_INT}).is_empty() or not _natural(receipt.tick):
+		if not command_id is String or str(command_id).is_empty() or not receipt is Dictionary or not _fields(receipt,{"accepted":TYPE_BOOL,"reason":TYPE_STRING,"tick":TYPE_INT,"code":TYPE_STRING,"changed_ids":TYPE_ARRAY,"new_revision":TYPE_INT,"command":TYPE_DICTIONARY}).is_empty() or not _natural(receipt.tick):
 			return "命令回执身份或结构无效"
-		if receipt.has("new_revision") and (not _natural(receipt.new_revision) or int(receipt.new_revision)>revision):
+		if not _natural(receipt.new_revision) or int(receipt.new_revision)>revision:
 			return "命令回执修订号无效"
-		if receipt.has("code") and not receipt.code is String:
-			return "命令回执结果类型无效"
-		if receipt.has("changed_ids"):
-			if not receipt.changed_ids is Array:
-				return "命令回执对象集合无效"
-			for changed_id: Variant in receipt.changed_ids:
-				if not changed_id is String:
-					return "命令回执对象身份无效"
-		if receipt.has("command") and (not receipt.command is Dictionary or receipt.command.get("hospital_id")!=hospital_id):
+		for changed_id: Variant in receipt.changed_ids:
+			if not changed_id is String:
+				return "命令回执对象身份无效"
+		if not _fields(receipt.command,{"hospital_id":TYPE_STRING,"kind":TYPE_STRING,"typed_payload":TYPE_DICTIONARY}).is_empty():
+			return "命令回执确认内容无效"
+		if receipt.command.hospital_id!=hospital_id:
 			return "命令回执属于另一座医院"
 	if HospitalLedger.balance(self) < 0 or not _natural(facts.inventory.units):
 		return "资金或治疗包无效"
@@ -548,7 +707,7 @@ func validate(content: HospitalContent, legacy_transit: bool = false) -> String:
 		var record: Variant = facts.rng[stream]
 		if not record is Dictionary or not _signed_decimal(record.get("state_decimal")) or not _signed_decimal(record.get("seed_decimal")) or record.get("algorithm","")!="godot-pcg32-4.7.2":
 			return "随机流无效：" + stream
-	for stream: String in ["arrival","treatment","incident","personality","equipment","task_board","guidance","communication","gratitude","patience","recruitment","community_activity","registration"]:
+	for stream: String in ["arrival","treatment","incident","personality","equipment","task_board","guidance","communication","gratitude","patience","recruitment","community_activity","registration","amenity","lift"]:
 		if not facts.rng.has(stream):
 			return "必要随机流缺失："+stream
 	for id: String in facts.actors:
@@ -565,7 +724,7 @@ func validate(content: HospitalContent, legacy_transit: bool = false) -> String:
 		if not facts.actors.has(id):
 			return "员工身体缺失：" + id
 		var staff: Dictionary = facts.staff[id]
-		if content.definition("staff_role_profiles","ROLE_"+str(staff.role).to_upper()).is_empty() or (staff.role=="doctor" and content.definition("doctor_titles",staff.title_id).is_empty()):
+		if content.definition("staff_role_profiles","core:ROLE_"+str(staff.role).to_upper()).is_empty() or (staff.role=="doctor" and content.definition("doctor_titles",staff.title_id).is_empty()):
 			return "员工角色或职称定义无效："+id
 	var visited_actors: Dictionary = {}
 	for id: String in facts.visits:
@@ -589,7 +748,7 @@ func validate(content: HospitalContent, legacy_transit: bool = false) -> String:
 		for attempt_id: String in visit.attempt_ids:
 			if not facts.attempts.has(attempt_id) or facts.attempts[attempt_id].visit_id != id:
 				return "治疗尝试引用无效：" + id
-	var guidance_error: String = HospitalFloorGuidance.validate_state(self)
+	var guidance_error: String = HospitalVisitQueues.validate_state(self)
 	if not guidance_error.is_empty(): return guidance_error
 	var locks: Dictionary = {}
 	for id: String in facts.sessions:
@@ -648,16 +807,6 @@ func validate(content: HospitalContent, legacy_transit: bool = false) -> String:
 		var movement: Dictionary = facts.moves[id]
 		if not facts.actors.has(id) or movement.actor_id!=id:
 			return "移动角色引用无效："+id
-		if movement.has("lift_pending_boarding"):
-			var binding: Variant=movement.lift_pending_boarding
-			if not binding is Dictionary or not _fields(binding,{"connector_id":TYPE_STRING,"group_leader":TYPE_STRING}).is_empty() or binding.size()!=2: return "待登舱移动绑定结构无效"
-			var lift: Dictionary=facts.connectors.get(binding.connector_id,{})
-			var matches: int=0
-			for group: Dictionary in lift.get("passenger_groups",[]):
-				if group.actor_id!=binding.group_leader: continue
-				for pending: Dictionary in group.get("pending_boarding",[]):
-					if pending.actor_id==id: matches+=1
-			if matches!=1: return "待登舱移动绑定没有唯一实际交接组"
 		var leader: Dictionary = facts.actors[id]
 		if leader.location.kind=="outside":
 			return "院外身体不能保留院内移动"
@@ -674,10 +823,9 @@ func validate(content: HospitalContent, legacy_transit: bool = false) -> String:
 		if movement.has("convoy"):
 			var convoy_error: String = ConvoyTrail.validate(geometry,self,movement)
 			if not convoy_error.is_empty(): return convoy_error
-		var prefix_waypoint: Dictionary=movement.get("route_waypoint",{})
-		if prefix_waypoint.has("prefix"):
-			if not HospitalTransit._release_prefix_shape(ConvoyTrail.point(prefix_waypoint.binding.origin),prefix_waypoint.prefix,float(geometry.clearance(leader))): return "有限让位前缀局部长度或转角无效"
-		var segments: Array = movement.path+movement.get("route_waypoint",{}).get("continuation",[])+movement.get("detour",{}).get("original_path",[])+movement.get("detour",{}).get("backtrack",[])
+		var segments: Array = movement.path+movement.get("route_waypoint",{}).get("continuation",[])
+		var pending_ride: Dictionary = movement.get("detour",{}).get("ride",{})
+		if not pending_ride.is_empty(): segments.append(pending_ride)
 		if movement.has("local_move"): segments.append(movement.local_move.target)
 		for segment: Dictionary in segments:
 			if segment.kind=="connector" and not facts.connectors.has(segment.connector_id):
@@ -685,11 +833,12 @@ func validate(content: HospitalContent, legacy_transit: bool = false) -> String:
 	for id: String in facts.connectors:
 		var connector: Dictionary = facts.connectors[id]
 		var definition: Dictionary = content.definition("vertical_connectors",connector.definition_id)
+		if definition.get("kind","")=="lift" and connector.get("lift_control_version")!=1: return "电梯结构版本不受支持"
 		if definition.is_empty():
 			return "竖向连接定义不存在："+id
 		var footprint: Array = definition.footprint.duplicate()
 		if int(connector.get("rotation",0))%2==1: footprint.reverse()
-		if int(connector.footprint[0])!=int(footprint[0]) or int(connector.footprint[1])!=int(footprint[1]) or (not connector.has("lift_control_version") and connector.riders.size()>int(definition.max_group_size)):
+		if int(connector.footprint[0])!=int(footprint[0]) or int(connector.footprint[1])!=int(footprint[1]) or (definition.kind=="stairs" and connector.riders.size()>1):
 			return "竖向结构占地或乘员数量与源定义不符"
 		var ends: Array = HospitalTransit.endpoints(connector)
 		if definition.kind=="stairs" and (ends.size()!=2 or absi(int(ends[1])-int(ends[0]))!=1):
@@ -706,7 +855,7 @@ func validate(content: HospitalContent, legacy_transit: bool = false) -> String:
 			if location.kind!="transit" or location.connector_id!=id or connector.phase=="empty_riding" or (connector.phase=="idle" and not connector.has("lift_control_version")):
 				return "乘员与轿厢状态不一致"
 		if connector.has("lift_control_version"):
-			var manifest_error: String = _validate_lift_manifest(connector,definition,geometry)
+			var manifest_error: String = _validate_lift_manifest(connector,definition)
 			if not manifest_error.is_empty(): return manifest_error
 		elif not connector.riders.is_empty():
 			var primary: String = connector.get("primary_actor_id",connector.riders[0])
@@ -732,37 +881,8 @@ func validate(content: HospitalContent, legacy_transit: bool = false) -> String:
 		var reservation: Dictionary = facts.adaptations[id]
 		if not facts.actors.has(reservation.actor_id):
 			return "展开预约身体不存在"
-		if reservation.kind=="facility" and (not facts.facilities.has(reservation.facility_id) or not _reservation_owner_exists(reservation.owner_id) and not HospitalFloorGuidance.owns_reservation(self,reservation)):
+		if reservation.kind=="facility" and (not facts.facilities.has(reservation.facility_id) or not _reservation_owner_exists(reservation.owner_id) and not HospitalVisitQueues.owns_reservation(self,reservation)):
 			return "设施展开预约的所有者或主体不存在"
-		if reservation.kind=="door":
-			if not doors.has(id) or reservation.owner_id!=reservation.actor_id:
-				return "门展开的实际墙段或所有者缺失"
-			# Owner identity is already explicit. Historical staff lists may
-			# omit that repeated identity or repeat another authorized body.
-			var participants: Dictionary = {reservation.actor_id:true}
-			for participant_id: Variant in reservation.staff_ids:
-				if not participant_id is String or not facts.actors.has(participant_id): return "门展开参与身体不存在"
-				participants[participant_id] = true
-			var physical: Rect2 = geometry._door_rect(doors[id],int(reservation.span))
-			var expected_region: Array = [physical.position.x,physical.position.y,physical.size.x,physical.size.y]
-			if reservation.regions.size()!=1: return "门展开区域与实际墙段不一致"
-			for axis: int in 4:
-				# Numeric storage types do not change the exact physical region.
-				if float(reservation.regions[0][axis])!=float(expected_region[axis]): return "门展开区域与实际墙段不一致"
-			var subject: Dictionary = facts.actors[reservation.actor_id]
-			if reservation.has("convoy_envelope"):
-				var envelope: Dictionary = reservation.convoy_envelope
-				for participant_id: String in participants:
-					var dimensions: Dictionary = geometry.body(facts.actors[participant_id])
-					if ceili(Vector2(float(dimensions.width_m),float(dimensions.depth_m)).length()/HospitalSpace.CELL_METERS)>int(envelope.size) or float(dimensions.height_m)>float(envelope.height): return "门展开队列包络不能容纳原参与身体"
-				# A door retains the original queue envelope until its physical
-				# reservation is released, even after the queue dissolves.
-				subject = subject.duplicate(true)
-				subject._convoy_size = int(envelope.size)
-				subject._convoy_body = {"width_m":float(envelope.size)*HospitalSpace.CELL_METERS,"depth_m":float(envelope.size)*HospitalSpace.CELL_METERS,"height_m":float(envelope.height)}
-			var quote: Dictionary = geometry.door_quote(self,subject,int(reservation.floor_id),doors[id])
-			if not quote.ok or int(reservation.span)!=int(quote.span) or absf(float(reservation.clear_height_m)-float(quote.clear_height_m))>0.000001 or absf(float(reservation.clear_width_m)-float(quote.clear_width_m))>0.000001:
-				return "门展开与真实身体、净高或连续墙段不一致"
 		for staff_id: Variant in reservation.staff_ids:
 			if not staff_id is String or not facts.actors.has(staff_id):
 				return "展开岗位身体不存在"
@@ -808,7 +928,7 @@ func validate(content: HospitalContent, legacy_transit: bool = false) -> String:
 		if not error.is_empty():
 			return error
 	if facts.has("patient_experience"):
-		var error: String = HospitalExperience.new(content,geometry).validate(self)
+		var error: String = HospitalExperience.new(content).validate(self)
 		if not error.is_empty():
 			return error
 	if facts.has("economy"):
@@ -846,8 +966,7 @@ func _validate_convoy_ground(geometry: HospitalSpace) -> String:
 		if not movement.has("convoy"): continue
 		var convoy: Dictionary = movement.convoy
 		var leader: Dictionary = facts.actors[movement.actor_id]
-		var regions: Array[Rect2] = ConvoyTrail.regions(convoy)
-		if leader.location.kind=="transit": regions = ConvoyPortal.ground_regions(convoy,facts.connectors[leader.location.connector_id])
+		var regions: Array[Rect2] = ConvoyTrail.ground_regions(self,leader,convoy)
 		if regions.is_empty(): continue
 		var floor_id: int = int(convoy.floor_id)
 		var proxy: Dictionary = ConvoyTrail.proxy(self,movement)
@@ -857,14 +976,6 @@ func _validate_convoy_ground(geometry: HospitalSpace) -> String:
 		var query: RouteClearance = RouteClearance.new(geometry,self,proxy,floor_id,[],{},false)
 		query._size = 1
 		query._indexed_static = false
-		query._doors.clear()
-		for door: Dictionary in query.source.layout.doors:
-			var opening: Dictionary = facts.adaptations.get(door.id,{})
-			var definition: Dictionary = geometry.content.definition("doors",door.definition_id)
-			var span: int = int(opening.get("span",door.span))
-			var rectangle: Rect2 = geometry._door_rect(door,span)
-			var fits: bool = float(opening.get("clear_height_m",definition.clear_height_m))+0.00001>=float(convoy.height)+0.1 and float(opening.get("clear_width_m",definition.clear_width_m))+0.00001>=float(convoy.size)*HospitalSpace.CELL_METERS+0.1
-			query._doors.append({"original":rectangle,"opening":rectangle,"ok":fits,"reason":"保存队列穿过尚未实际展开的门","room_id":door.room_id,"axis":door.axis})
 		query._plain = query._plain_geometry()
 		for region: Rect2 in regions:
 			if not geometry._dynamic_clear(self,movement.actor_id,floor_id,region,movement.members,false,true): return "保存队列尾迹与外部身体或预约重叠："+str(movement.actor_id)
@@ -907,7 +1018,7 @@ func _ledger_owner_exists(id: String, unit_owners: Dictionary) -> bool:
 		return true
 	return unit_owners.has(id)
 
-func _validate_shapes(legacy_transit: bool = false) -> String:
+func _validate_shapes() -> String:
 	if not _natural(facts.get("move_request_next",0)):
 		return "移动请求序号无效"
 	if not facts.hospital_id is String or not facts.display_name is String or not facts.mode is String or not _natural(facts.entity_next):
@@ -919,7 +1030,7 @@ func _validate_shapes(legacy_transit: bool = false) -> String:
 	for value: Variant in facts.research:
 		if not value is String:
 			return "研究引用类型无效"
-	if not facts.floors.get("height_intervals") is Array or not facts.floors.get("overrides") is Dictionary:
+	if not facts.floors.get("overrides") is Dictionary:
 		return "稀疏楼层结构无效"
 	if not facts.floors.overrides.get("1") is Dictionary or not facts.floors.overrides["1"].get("plots") is Array: return "医院缺少真实地面产权"
 	var ground_plots: Dictionary = {}
@@ -932,14 +1043,9 @@ func _validate_shapes(legacy_transit: bool = false) -> String:
 		if not facts.floors.completed_top_floor is Dictionary: return "实完高度结构无效"
 		for key: Variant in facts.floors.completed_top_floor:
 			if not key is String or not _natural(facts.floors.completed_top_floor[key]) or int(facts.floors.completed_top_floor[key])<1: return "实完高度值无效"
-	var last_floor: int = 0
-	for interval: Variant in facts.floors.height_intervals:
-		if not interval is Dictionary or not _natural(interval.get("first",-1)) or not _natural(interval.get("last",-1)) or not (interval.get("height_m") is float or interval.get("height_m") is int) or int(interval.first)<=last_floor or int(interval.last)<int(interval.first) or not is_finite(float(interval.height_m)) or float(interval.height_m)<=0:
-			return "结构高度区间无效"
-		last_floor = int(interval.last)
 	for floor_key: String in facts.floors.overrides:
-		if not floor_key.is_valid_int() or int(floor_key)<1 or (not facts.floors.has("completed_top_floor") and int(floor_key)>last_floor):
-			return "实际楼层不在结构高度区间内"
+		if not floor_key.is_valid_int() or int(floor_key)<1:
+			return "实际楼层编号无效"
 		var layout: Variant = facts.floors.overrides[floor_key]
 		if not layout is Dictionary or (not facts.floors.has("completed_top_floor") or floor_key=="1") and not layout.get("plots") is Array or not layout.get("blocked") is Array or not layout.get("doors") is Array:
 			return "实际楼层布局无效"
@@ -951,7 +1057,7 @@ func _validate_shapes(legacy_transit: bool = false) -> String:
 			if not door is Dictionary or not door.get("id") is String or not door.get("definition_id") is String or not _grid_point(door.get("cell")) or not _natural(door.get("span",-1)) or int(door.span)<1 or not door.get("axis") in ["x","y"] or not door.get("room_id","") is String or not str(door.room_id).is_empty() and not facts.rooms.has(door.room_id):
 				return "门与原墙段的引用无效"
 	var schemas: Dictionary = {
-		"staff":{"id":TYPE_STRING,"role":TYPE_STRING,"title_id":TYPE_STRING,"abilities":TYPE_DICTIONARY,"energy":TYPE_FLOAT,"fatigue":TYPE_FLOAT,"stress_milli":TYPE_INT,"on_shift":TYPE_BOOL,"certificates":TYPE_ARRAY,"practice":TYPE_DICTIONARY,"completed_jobs":TYPE_DICTIONARY},
+		"staff":{"id":TYPE_STRING,"role":TYPE_STRING,"title_id":TYPE_STRING,"abilities":TYPE_DICTIONARY,"energy":TYPE_FLOAT,"fatigue":TYPE_FLOAT,"stress_milli":TYPE_INT,"on_shift":TYPE_BOOL,"certificates":TYPE_ARRAY,"practice":TYPE_DICTIONARY,"completed_jobs":TYPE_DICTIONARY,"hired_tick":TYPE_INT},
 		"tickets":{"id":TYPE_STRING,"visit_id":TYPE_STRING,"kind":TYPE_STRING,"enqueued_tick":TYPE_INT},
 		"attempts":{"id":TYPE_STRING,"visit_id":TYPE_STRING,"plan_id":TYPE_STRING,"result":TYPE_BOOL,"start_tick":TYPE_INT,"probability_bp":TYPE_INT,"work_ticks":TYPE_INT,"recovery_ticks":TYPE_INT,"supply_units":TYPE_INT,"cure_fee":TYPE_INT,"facility_fee":TYPE_INT,"staff_ids":TYPE_ARRAY,"effective_level":TYPE_FLOAT},
 		"preparations":{"id":TYPE_STRING,"visit_id":TYPE_STRING,"bed_id":TYPE_STRING,"facility_id":TYPE_STRING,"staff_ids":TYPE_ARRAY,"deadline_tick":TYPE_INT,"setup_remaining_ticks":TYPE_INT},
@@ -986,10 +1092,8 @@ func _validate_shapes(legacy_transit: bool = false) -> String:
 			return "身体位置结构无效"
 		if actor.location.get("kind")=="transit" and (not actor.location.get("connector_id") is String or actor.location.has("floor_id") or actor.location.has("cell")):
 			return "地面与乘梯位置不能同时存在"
-		var multi_lift: bool=facts.connectors.get(actor.location.get("connector_id",""),{}).has("lift_control_version")
-		var valid_cabin_cell: bool=_point(actor.location.get("cabin_cell")) if multi_lift else _grid_point(actor.location.get("cabin_cell"))
-		if actor.location.has("cabin_cell") and (actor.location.kind!="transit" or not valid_cabin_cell or ((float(actor.location.cabin_cell[0])<0 or float(actor.location.cabin_cell[1])<0) and _articulated_member_plan(actor.id).is_empty())):
-			return "轿厢内实际位置无效"
+		if actor.location.has("crossing_cell") and (actor.location.kind!="transit" or not _point(actor.location.crossing_cell)):
+			return "上下梯实际位置无效"
 		if actor.location.get("kind")=="floor" and actor.location.has("connector_id"):
 			return "地面身体携带了乘梯身份"
 		if not actor.get("facing") is float and not actor.get("facing") is int:
@@ -999,12 +1103,17 @@ func _validate_shapes(legacy_transit: bool = false) -> String:
 		if actor.location.has("height_m") and (not actor.location.height_m is float and not actor.location.height_m is int or not is_finite(float(actor.location.height_m))):
 			return "身体承托高度无效"
 	for staff: Dictionary in facts.staff.values():
+		if not staff.hired_tick is int or int(staff.hired_tick)<0 or int(staff.hired_tick)>sim_tick:
+			return "员工聘用时刻无效"
+		if staff.has("cleaning_floor") and (staff.role!="cleaner" or not staff.cleaning_floor is int or staff.cleaning_floor<=1 or HospitalSpace.floor_plots(self,staff.cleaning_floor).is_empty()):
+			return "保洁责任层无效"
 		if float(staff.energy)<0 or float(staff.energy)>100 or float(staff.fatigue)<0 or float(staff.fatigue)>100 or not _natural(staff.stress_milli) or int(staff.stress_milli)>100000:
 			return "职员生理数值超出范围"
 		for track: String in ["diagnosis","treatment","care","surgery"]:
 			if not _natural(staff.abilities.get(track,-1)) or int(staff.abilities[track])>5 or not _natural(staff.practice.get(track,-1)) or int(staff.practice[track])>180:
 				return "临床能力或实践无效"
 	for visit: Dictionary in facts.visits.values():
+		if visit.has("arrival_tick"): return "就诊包含废弃到院时刻字段"
 		var reason: String = _fields(visit,{"ticket_id":TYPE_STRING,"requested_plan_id":TYPE_STRING,"expression":TYPE_STRING,"personality_id":TYPE_STRING,"anger":TYPE_FLOAT,"final_result":TYPE_STRING,"waiting_reason":TYPE_STRING,"doctor_fee_quote":TYPE_INT})
 		if not reason.is_empty():
 			return "就诊："+reason
@@ -1064,49 +1173,41 @@ func _validate_shapes(legacy_transit: bool = false) -> String:
 		if facility.has("room_id") and not facts.rooms.has(facility.room_id):
 			return "设施所在房间不存在"
 	for room: Dictionary in facts.rooms.values():
+		if room.has("type") or room.has("room_type_id") or room.has("open"):
+			return "房间包含废弃用途或开放字段"
 		if not _grid_point(room.origin) or not _extent(room.size) or not facts.floors.overrides.has(str(int(room.floor_id))):
 			return "房间实际坐标、范围或楼层无效"
 	for connector: Dictionary in facts.connectors.values():
+		if connector.has("stops") or not _natural(connector.get("first_floor")) or not _natural(connector.get("last_floor")) or int(connector.first_floor)<1 or int(connector.last_floor)<int(connector.first_floor):
+			return "竖向连接连续区间无效"
 		if connector.has("lift_control_version"):
 			var lift_shape_error: String = _validate_lift_shape(connector)
 			if not lift_shape_error.is_empty(): return lift_shape_error
-		if connector.has("first_floor"):
-			if not _natural(connector.first_floor) or not _natural(connector.get("last_floor")) or int(connector.first_floor)<1 or int(connector.last_floor)<int(connector.first_floor): return "竖向连接连续区间无效"
-		elif not connector.get("stops") is Array: return "竖向连接站点结构无效"
 		if not _grid_point(connector.anchor) or not _grid_point(connector.cell) or not _extent(connector.footprint) or not _natural(connector.remaining_ticks) or not connector.phase in ["idle","empty_riding","boarding","riding","alighting"]:
 			return "竖向连接状态或锚点无效"
 		if not connector.phase=="idle" and (not _natural(connector.get("from",-1)) or not _natural(connector.get("to",-1)) or not HospitalTransit.has_stop(connector,int(connector.from)) or not HospitalTransit.has_stop(connector,int(connector.to))):
 			return "竖向连接起止楼层不在真实停靠点中"
-		if HospitalTransit.endpoints(connector).is_empty() or not HospitalTransit.has_stop(connector,int(connector.floor_id)) or ((connector.phase=="empty_riding" or (connector.phase=="idle" and not connector.has("lift_control_version"))) and not connector.riders.is_empty()):
+		if not HospitalTransit.has_stop(connector,int(connector.floor_id)) or ((connector.phase=="empty_riding" or (connector.phase=="idle" and not connector.has("lift_control_version"))) and not connector.riders.is_empty()):
 			return "竖向连接停靠点或实际乘员无效"
 		if connector.phase in ["boarding","riding","alighting"] and connector.riders.is_empty():
 			return "载客阶段缺少真实通行组"
-		for field: String in ["primary_actor_id","assigned_actor_id"]:
+		for field: String in ["primary_actor_id"]:
 			if connector.has(field) and (not connector[field] is String or not facts.actors.has(connector[field])):
 				return "交通拥有者身份无效"
 		if connector.has("primary_actor_id") and not connector.primary_actor_id in connector.riders:
 			return "通行组领队不是实际乘员"
-		if (legacy_transit and (not _natural(connector.get("ticket_next",0)) or (connector.has("trip_sequence") and not _natural(connector.trip_sequence)))) or (connector.has("trip_travel_ticks") and not _natural(connector.trip_travel_ticks)):
+		if connector.has("trip_travel_ticks") and not _natural(connector.trip_travel_ticks):
 			return "交通身份或已承诺通行时间无效"
 		if connector.has("trip_receipt") and (not connector.trip_receipt is String or connector.trip_receipt.is_empty()): return "交通行程收据无效"
-		if legacy_transit and connector.has("trip_sequence") and connector.has("trip_receipt") and connector.trip_receipt!="transit:"+str(int(connector.trip_sequence)):
-			return "新旧交通行程身份冲突"
 		if connector.phase in ["boarding","riding","alighting"] and not connector.has("lift_control_version"):
 			var receipt: String = str(connector.get("trip_receipt",""))
-			if legacy_transit and not connector.has("trip_receipt"):
-				# Keep the legacy fallback used by its original completion path.
-				var old_sequence: Variant = connector.get("trip_sequence",connector.get("ticket_next",0))
-				if not _natural(old_sequence): return "旧交通行程身份无效"
-				receipt = "transit:"+str(int(old_sequence))
-			if legacy_transit and connector.has("trip_sequence") and connector.has("ticket_next") and int(connector.trip_sequence)>int(connector.ticket_next): return "旧交通行程身份超出原序列"
 			if not connector.get("use_receipts",{}) is Dictionary: return "交通使用收据结构无效"
 			# Both completion paths settle wear and return to idle within one
 			# atomic movement boundary. A loaded trip cannot already be settled.
 			if connector.get("use_receipts",{}).has(receipt): return "实际交通行程已经结算"
-		if not legacy_transit:
-			for retired: String in ["ticket_next","trip_sequence","assigned_actor_id"]:
-				if connector.has(retired): return "旧交通状态尚未迁移"
-			if connector.phase in ["boarding","riding","alighting"] and not connector.has("lift_control_version") and not connector.has("trip_receipt"): return "实际行程缺少收据身份"
+		for retired: String in ["ticket_next","trip_sequence","assigned_actor_id"]:
+			if connector.has(retired): return "不支持的交通结构"
+		if connector.phase in ["boarding","riding","alighting"] and not connector.has("lift_control_version") and not connector.has("trip_receipt"): return "实际行程缺少收据身份"
 		for field: String in ["failed","pending_failure"]:
 			if connector.has(field) and not connector[field] is bool:
 				return "交通运行模式无效"
@@ -1114,7 +1215,6 @@ func _validate_shapes(legacy_transit: bool = false) -> String:
 			if not _natural(stop) or HospitalSpace.floor_plots(self,int(stop)).is_empty():
 				return "竖向连接停靠点没有实际楼层"
 	var request_sequences: Dictionary = {}
-	var transit_sequences: Dictionary = {}
 	for movement: Dictionary in facts.moves.values():
 		# Saved groups have one authoritative ordered trail. Fixed offsets are
 		# deliberately unsupported; accepting both creates conflicting poses.
@@ -1125,17 +1225,20 @@ func _validate_shapes(legacy_transit: bool = false) -> String:
 			if not member_id is String: return "队列成员身份类型无效"
 		if not _point(movement.target_cell) or not _natural(movement.cursor) or int(movement.cursor)>movement.path.size():
 			return "移动游标或目标无效"
-		if movement.has("yielding") and (not movement.yielding is bool or movement.yielding) or movement.has("yield_partner"):
+		if movement.has("yielding") or movement.has("yield_partner"):
 			return "旧优先级让行状态不受支持"
+		if movement.has("sensed_peer") and (not movement.sensed_peer is String or movement.sensed_peer.is_empty() or movement.sensed_peer==movement.actor_id):
+			return "错身感知对象无效"
+		for key: String in ["lift_queue_target","lift_queue_standby","lift_queue_wait_basis","transit_wait","transit_ticket"]:
+			if movement.has(key): return "电梯移动含已废弃的候梯状态"
 		if movement.has("local_move"):
 			var local: Variant = movement.local_move
 			if not local is Dictionary or not local.get("target") is Dictionary: return "局部移动目标结构无效"
 			if movement.has("detour") or movement.has("convoy") or movement.has("members") or movement.get("route_pending",false) or movement.has("route_waypoint"): return "局部移动不能与其他路线拥有者并存"
 			for key: Variant in local:
-				if not key in ["target","origin","rejoin","retreat","corners"]: return "局部移动含未知状态"
+				if not key in ["target","origin","rejoin","retreat","corridor"]: return "局部移动含未知状态"
 			if not _point(local.get("origin")): return "局部移动缺少原路线离开点"
 			if local.has("retreat") and (typeof(local.retreat)!=TYPE_BOOL or not local.retreat): return "局部后退标记无效"
-			if local.has("corners") and (not local.corners is Array or local.corners.is_empty() or local.corners.size()>2 or not local.has("rejoin")): return "局部连续转角必须属于短回接路线"
 			var local_actor: Dictionary = facts.actors.get(movement.actor_id,{})
 			var local_target: Dictionary = local.target
 			if local_actor.get("location",{}).get("kind")!="floor" or local_target.get("kind")!="floor" or not _point(local_target.get("cell")) or not _natural(local_target.get("floor_id",-1)) or local_target.floor_id!=local_actor.location.floor_id: return "局部移动必须保持同层有限坐标"
@@ -1143,6 +1246,22 @@ func _validate_shapes(legacy_transit: bool = false) -> String:
 			var local_endpoint: Vector2 = ConvoyTrail.point(local_target.cell)
 			if local_origin.x!=local_endpoint.x and local_origin.y!=local_endpoint.y: return "局部移动不能斜穿格子"
 			if int(movement.cursor)>=movement.path.size(): return "局部移动缺少尚未完成的原路线"
+			if local.has("corridor"):
+				var corridor: Variant = local.corridor
+				var retreating: bool = local.get("retreat",false)
+				if local.has("rejoin") or not corridor is Dictionary or corridor.size()!=(1 if retreating else 2) or not _point(corridor.get("forward")): return "窄走廊退让方向无效"
+				var forward: Vector2 = ConvoyTrail.point(corridor.forward)
+				if not forward in [Vector2.LEFT,Vector2.RIGHT,Vector2.UP,Vector2.DOWN]: return "窄走廊退让方向无效"
+				var start: Vector2 = ConvoyTrail.point(local.origin)
+				if retreating:
+					var back: Vector2 = local_endpoint-start
+					if back.dot(forward)>=0.0 or back.cross(forward)!=0.0 or local_origin.distance_to(local_endpoint)>1.0001: return "窄走廊本次后退必须沿原方向退一格"
+				else:
+					if not _point(corridor.get("exit")): return "窄走廊靠边缺少实际退让位置"
+					var exit: Vector2 = ConvoyTrail.point(corridor.exit)
+					var back: Vector2 = exit-start
+					var side: Vector2 = local_endpoint-exit
+					if back.dot(forward)>=0.0 or back.cross(forward)!=0.0 or side==Vector2.ZERO or side.dot(forward)!=0.0: return "窄走廊退出必须先退让再靠边"
 			if local.has("rejoin"):
 				var link: Variant = local.rejoin
 				if not link is Dictionary or link.size()!=2 or not _point(link.get("cell")) or not link.get("index") is int: return "局部移动接回结构无效"
@@ -1156,54 +1275,31 @@ func _validate_shapes(legacy_transit: bool = false) -> String:
 				var end: Vector2 = ConvoyTrail.point(movement.path[local_index].cell)
 				var rejoin: Vector2 = ConvoyTrail.point(link.cell)
 				if (end-start).cross(rejoin-start)!=0.0 or (rejoin-start).dot(rejoin-end)>0.0: return "局部移动接点不在原路线段"
-				if local.has("corners"):
-					var corner_from: Vector2=local_origin
-					var corner: Vector2=local_endpoint
-					var suffix: Array=local.corners.duplicate()
-					suffix.append({"kind":"floor","floor_id":local_actor.location.floor_id,"cell":link.cell})
-					for next: Variant in suffix:
-						if not next is Dictionary or next.get("kind")!="floor" or next.get("floor_id")!=local_actor.location.floor_id or not _point(next.get("cell")): return "局部连续转角必须保持同层有限坐标"
-						var after: Vector2=ConvoyTrail.point(next.cell)
-						if corner==after: return "局部连续转角不能重复坐标"
-						if corner.x!=after.x and corner.y!=after.y: return "局部移动中间转角不能斜接原路线"
-						if corner!=after and corner_from!=corner and (corner-corner_from).dot(after-corner)!=0.0: return "局部移动中间点必须是正交转角"
-						corner_from=corner;corner=after
 			else:
 				var original: Variant = movement.path[int(movement.cursor)]
 				if not original is Dictionary or original.get("kind")!="floor" or original.get("floor_id")!=local_actor.location.floor_id: return "局部移动原路线不在当前楼层"
 
 		if movement.has("detour"):
-			if not movement.has("convoy") and movement.get("members",[movement.actor_id]).size()==1: return "旧单人detour绕行状态不受支持"
+			if not movement.has("convoy"): return "同行绕行缺少队列状态"
 			var detour: Variant = movement.detour
-			if not detour is Dictionary or not _fields(detour,{"phase":TYPE_STRING,"original_path":TYPE_ARRAY,"direction":TYPE_ARRAY,"backtrack":TYPE_ARRAY,"back_cursor":TYPE_INT,"prefix_size":TYPE_INT,"resume_index":TYPE_INT}).is_empty(): return "局部绕行状态结构无效"
-			if not detour.phase in ["aside","back","rejoin"] or detour.original_path.is_empty() or not _point(detour.direction): return "局部绕行阶段或原路线无效"
+			if not detour is Dictionary or not _fields(detour,{"phase":TYPE_STRING,"ride":TYPE_DICTIONARY,"direction":TYPE_ARRAY,"backtrack":TYPE_ARRAY,"back_cursor":TYPE_INT}).is_empty(): return "局部绕行状态结构无效"
+			if not detour.phase in ["aside","back"] or not _point(detour.direction): return "局部绕行阶段无效"
 			if not ((absf(float(detour.direction[0]))==1.0 and float(detour.direction[1])==0.0) or (float(detour.direction[0])==0.0 and absf(float(detour.direction[1]))==1.0)): return "局部绕行方向无效"
-			if not _natural(detour.back_cursor+1) or int(detour.back_cursor)>=detour.backtrack.size() or not _natural(detour.resume_index+1) or not _natural(detour.prefix_size) or int(detour.prefix_size)>movement.path.size() or int(movement.cursor)>int(detour.prefix_size): return "局部绕行游标无效"
-			if detour.phase=="rejoin":
-				if not _natural(detour.resume_index) or int(detour.resume_index)>=detour.original_path.size() or int(detour.prefix_size)<1 or movement.path.slice(int(detour.prefix_size))!=detour.original_path.slice(int(detour.resume_index)+1): return "局部绕行未接回原路线"
-			elif int(detour.resume_index)!=-1 or int(detour.prefix_size)!=movement.path.size(): return "局部绕行临时前缀无效"
+			if not _natural(detour.back_cursor+1) or int(detour.back_cursor)>=detour.backtrack.size() or movement.path.size()>1: return "局部绕行游标或临时步无效"
 			if movement.get("route_pending",false) or movement.has("route_waypoint"): return "局部绕行不能重发原路线请求"
 			var actor: Dictionary = facts.actors.get(movement.actor_id,{})
-			var original: Variant = detour.original_path[0]
-			if actor.get("location",{}).get("kind","")!="floor" or not original is Dictionary or original.get("kind")!="floor" or original.get("floor_id")!=actor.location.floor_id: return "局部绕行必须保持原受阻楼层"
-			for segment: Variant in movement.path.slice(0,int(detour.prefix_size)):
-				if not segment is Dictionary or segment.get("kind")!="floor" or not _point(segment.get("cell")) or segment.get("floor_id")!=actor.location.floor_id: return "局部绕行前缀必须是同层真实路径"
-			if detour.phase=="rejoin":
-				var endpoint: Dictionary = movement.path[int(detour.prefix_size)-1]
-				var resume: Variant = detour.original_path[int(detour.resume_index)]
-				if not resume is Dictionary or resume.get("kind")!="floor" or not _point(resume.get("cell")) or resume.get("floor_id")!=endpoint.floor_id or ConvoyTrail.point(endpoint.cell).distance_to(ConvoyTrail.point(resume.cell))>0.00001: return "局部重接前缀未到原路线格"
-			if int(detour.prefix_size)>0 and int(movement.cursor)==int(detour.prefix_size) and ConvoyTrail.point(actor.location.cell).distance_to(ConvoyTrail.point(movement.path[int(detour.prefix_size)-1].cell))>0.001: return "局部绕行游标未实际到达前缀终点"
+			if actor.get("location",{}).get("kind","")!="floor": return "局部绕行必须保持原受阻楼层"
+			var ride: Dictionary = detour.ride
+			if not ride.is_empty() and (ride.get("kind")!="connector" or not ride.get("connector_id") is String or ride.connector_id.is_empty() or ride.get("from")!=actor.location.floor_id or not _natural(ride.get("to",-1)) or int(ride.to)<1 or ride.to==ride.from): return "局部绕行乘梯段无效"
+			for segment: Variant in movement.path:
+				if not segment is Dictionary or segment.get("kind")!="floor" or not _point(segment.get("cell")) or segment.get("floor_id")!=actor.location.floor_id: return "局部绕行临时步必须是同层真实路径"
+			if not movement.path.is_empty() and int(movement.cursor)==movement.path.size() and ConvoyTrail.point(actor.location.cell).distance_to(ConvoyTrail.point(movement.path[-1].cell))>0.001: return "局部绕行游标未实际到达终点"
 			for past: Variant in detour.backtrack:
 				if not past is Dictionary or past.get("kind")!="floor" or not _point(past.get("cell")) or not _natural(past.get("floor_id",-1)) or past.floor_id!=actor.location.floor_id: return "局部后退历史无效"
 		if not movement.get("route_pending",false) is bool:
 			return "移动请求状态无效"
-		if movement.has("live_floor_route"):
-			if not movement.live_floor_route is bool or movement.live_floor_route!=true or not movement.get("route_pending",false) or movement.has("local_move") or movement.has("convoy") or movement.has("route_waypoint") or facts.actors[movement.actor_id].location.kind!="floor" or int(facts.actors[movement.actor_id].location.floor_id)!=int(movement.target_floor):return "实际同层重派状态无效"
-		if movement.has("route_rejoin"):return "不支持旧原路线失败游标"
-		if movement.has("rejoin_origin"):
-			if not movement.get("live_floor_route",false) or not _point(movement.rejoin_origin) or int(movement.cursor)>=movement.path.size():return "原路线回接起点无效"
-			var first: Dictionary=movement.path[int(movement.cursor)]
-			if first.get("kind")!="floor" or int(first.get("floor_id",-1))!=int(facts.actors[movement.actor_id].location.floor_id):return "原路线回接不得接管连接段"
+		if movement.has("live_floor_route") or movement.has("rejoin_origin") or movement.has("route_rejoin"):
+			return "移动记录含不支持的回接状态"
 		if movement.has("request_sequence"):
 			var sequence: Variant = movement.request_sequence
 			if not _natural(sequence) or int(sequence)<1 or int(sequence)>int(facts.get("move_request_next",0)) or request_sequences.has(sequence):
@@ -1213,86 +1309,51 @@ func _validate_shapes(legacy_transit: bool = false) -> String:
 			return "待处理移动缺少原请求序号"
 		if movement.has("route_retry_tick") and not _natural(movement.route_retry_tick):
 			return "移动重查边界无效"
+		if movement.has("lift_pick") and not _natural(movement.lift_pick): return "电梯随机选择无效"
+		if movement.has("route_filter"):
+			if not movement.route_filter is Dictionary: return "交通筛选条件无效"
+			if movement.route_filter.has("ride"):
+				var ride: Variant = movement.route_filter.ride
+				if not ride is Dictionary or not _fields(ride,{"kind":TYPE_STRING,"connector_id":TYPE_STRING,"from":TYPE_INT,"to":TYPE_INT}).is_empty(): return "同行乘梯段无效"
+				if ride.kind!="connector" or ride.connector_id.is_empty() or mini(ride.from,ride.to)<1 or ride.from==ride.to: return "同行乘梯段无效"
+		if movement.has("route_failure"):
+			var failed: Variant=movement.route_failure
+			if not failed is Dictionary or not _fields(failed,{"sequence":TYPE_INT,"basis":TYPE_ARRAY,"connectors":TYPE_ARRAY,"floors":TYPE_ARRAY,"reason":TYPE_STRING}).is_empty():return "移动失败结果结构无效"
+			# Six request fields followed by one observed body per mover.
+			var body_count: int = movement.members.size() if movement.has("members") else 1
+			if not _natural(failed.sequence) or int(failed.sequence)!=int(movement.get("request_sequence",-1)) or failed.basis.size()!=6+body_count or failed.floors.is_empty():return "移动失败结果请求绑定无效"
+			for floor: Variant in failed.floors:
+				if not floor is Dictionary or not _fields(floor,{"floor_id":TYPE_INT,"static_version":TYPE_STRING}).is_empty() or not _natural(floor.floor_id) or int(floor.floor_id)<1 or floor.static_version.length()!=64 or not floor.static_version.is_valid_hex_number(false):return "移动失败结果楼层输入无效"
 		if movement.has("route_waypoint"):
 			var waypoint: Variant = movement.route_waypoint
-			if not waypoint is Dictionary or not _natural(waypoint.get("floor_id",-1)) or not _point(waypoint.get("cell")) or not waypoint.get("continuation") is Array:
+			if not waypoint is Dictionary or waypoint.size()!=3 or not _natural(waypoint.get("floor_id",-1)) or not _point(waypoint.get("cell")) or not waypoint.get("continuation") is Array:
 				return "临时让位路线无效"
-			if waypoint.has("prefix"):
-				if not movement.get("route_pending",false) or movement.has("local_move") or movement.has("detour") or movement.has("convoy"): return "有限让位前缀拥有者无效"
-				if not waypoint.prefix is Array or waypoint.prefix.is_empty() or waypoint.prefix.size()>2 or not waypoint.get("binding") is Dictionary: return "有限让位前缀结构无效"
-				var binding: Dictionary=waypoint.binding
-				if not _point(binding.get("origin")) or not _natural(binding.get("sequence",-1)) or not _natural(binding.get("target_floor",-1)) or not _point(binding.get("target_cell")) or not binding.get("connector_id") is String: return "有限让位前缀绑定无效"
-				if legacy_transit:
-					if binding.has("retreat_actor"):
-						if not binding.has("waiting_ticket") or not binding.retreat_actor is String or not _natural(binding.get("retreat_request",-1)) or not _point(binding.get("retreat_target")) or binding.has("trip_sequence") or binding.has("selected_id") or binding.has("selected_request") or binding.has("selected_ticket"): return "实际退行候位绑定无效"
-					elif binding.has("retreat_request") or binding.has("retreat_target"): return "实际退行候位绑定字段无效"
-					elif binding.has("selected_id"):
-						if not binding.has("waiting_ticket") or binding.has("trip_sequence") or not binding.selected_id is String or not _natural(binding.get("selected_request",-1)) or not _natural(binding.get("selected_ticket",-1)): return "召入让位绑定无效"
-					elif binding.has("selected_request") or binding.has("selected_ticket") or not _natural(binding.get("trip_sequence",-1)): return "下客让位绑定无效"
-					if binding.has("waiting_ticket"):
-						if not _natural(binding.waiting_ticket): return "候位让行票绑定无效"
-					elif movement.has("transit_ticket"): return "候位让行缺少票绑定"
-				else:
-					for retired: String in ["trip_sequence","selected_id","selected_request","selected_ticket","waiting_ticket"]:
-						if binding.has(retired): return "旧交通让位授权尚未迁移"
-					if binding.has("retreat_actor"):
-						if not binding.retreat_actor is String or not _natural(binding.get("retreat_request",-1)) or not _point(binding.get("retreat_target")) or binding.has("trip_receipt"): return "实际退行绑定无效"
-					elif binding.has("retreat_request") or binding.has("retreat_target") or not binding.get("trip_receipt") is String or binding.trip_receipt.is_empty(): return "下客让位绑定无效"
-				for point: Variant in waypoint.prefix:
-					if not point is Dictionary or point.get("kind")!="floor" or point.get("floor_id")!=waypoint.floor_id or not _point(point.get("cell")): return "有限让位前缀角点无效"
-				if waypoint.prefix[-1].cell!=waypoint.cell: return "有限让位前缀终点无效"
 
-		if legacy_transit:
-			if movement.has("transit_wait"):
-				var waiting: Variant=movement.transit_wait
-				if not waiting is Dictionary or not _point(waiting.get("cell")) or waiting.get("sequence")!=movement.get("request_sequence",-1) or not movement.has("transit_ticket"): return "实际候位绑定无效"
-			if movement.has("transit_ticket"):
-				var ticket: Variant = movement.transit_ticket
-				if not ticket is Dictionary or not _fields(ticket,{"connector_id":TYPE_STRING,"sequence":TYPE_INT,"from":TYPE_INT,"to":TYPE_INT}).is_empty() or not facts.connectors.has(ticket.get("connector_id","")):
-					return "到站通行票结构或连接引用无效"
-				var connection: Dictionary = facts.connectors[ticket.connector_id]
-				var key: String = ticket.connector_id+":"+str(ticket.sequence)
-				if not _natural(ticket.sequence) or int(ticket.sequence)<1 or int(ticket.sequence)>int(connection.get("ticket_next",0)) or transit_sequences.has(key) or not HospitalTransit.has_stop(connection,int(ticket.from)) or not HospitalTransit.has_stop(connection,int(ticket.to)):
-					return "到站票序、起止站或连接身份无效"
-				transit_sequences[key] = true
-				for id: String in movement.get("members",[movement.actor_id]):
-					var actor: Dictionary = facts.actors.get(id,{})
-					if actor.is_empty() or actor.location.get("kind")!="floor" or not _natural(actor.location.get("floor_id",-1)) or int(actor.location.floor_id)!=int(ticket.from):
-						return "到站通行组没有实际位于起点层"
-		elif movement.has("transit_wait") or movement.has("transit_ticket"):
-			return "旧候梯状态尚未迁移"
-		var segments: Array = movement.path+movement.get("route_waypoint",{}).get("continuation",[])+movement.get("detour",{}).get("original_path",[])+movement.get("detour",{}).get("backtrack",[])
-		if movement.has("local_move"): segments.append(movement.local_move.target)
-		for segment: Variant in segments:
-			if not segment is Dictionary or not segment.get("kind") in ["floor","support_exit","connector"]:
-				return "实际路线段类型无效"
-			if segment.kind in ["floor","support_exit"] and (not _point(segment.get("cell")) or not _natural(segment.get("floor_id",-1))):
-				return "实际层内路线段坐标无效"
-			if segment.kind=="connector" and not segment.get("connector_id") is String:
-				return "实际跨层路线段引用无效"
-			if segment.kind=="connector" and (not _natural(segment.get("from",-1)) or not _natural(segment.get("to",-1))):
-				return "实际跨层路线段楼层无效"
+		var legs: Array = [movement.path,movement.get("route_waypoint",{}).get("continuation",[])]
+		for leg: Array in legs:
+			for index: int in leg.size():
+				var segment: Variant = leg[index]
+				if not segment is Dictionary or not segment.get("kind") in ["floor","support_exit","connector"]: return "实际路线段类型无效"
+				if segment.kind=="connector":
+					if index!=leg.size()-1: return "乘梯段后须在实际落脚楼层接续"
+					if not segment.get("connector_id") is String: return "实际跨层路线段引用无效"
+					if not _natural(segment.get("from",-1)) or not _natural(segment.get("to",-1)): return "实际跨层路线段楼层无效"
+				elif not _point(segment.get("cell")) or not _natural(segment.get("floor_id",-1)): return "实际层内路线段坐标无效"
 		for segment: Variant in movement.travelled:
 			if not segment is Dictionary or segment.get("kind")!="floor" or not _point(segment.get("cell")) or not _natural(segment.get("floor_id",-1)):
 				return "实际已行路线段无效"
 	for reservation: Dictionary in facts.adaptations.values():
-		if not reservation.kind in ["facility","door"]:
+		if reservation.kind!="facility":
 			return "实际展开类型无效"
 		if not facts.floors.overrides.has(str(int(reservation.floor_id))):
 			return "实际展开楼层不存在"
-		if reservation.kind=="door" and (not _natural(reservation.get("span",-1)) or int(reservation.span)<1 or not (reservation.get("clear_height_m") is float or reservation.get("clear_height_m") is int) or not is_finite(float(reservation.clear_height_m)) or float(reservation.clear_height_m)<=0 or not (reservation.get("clear_width_m") is float or reservation.get("clear_width_m") is int) or not is_finite(float(reservation.clear_width_m)) or float(reservation.clear_width_m)<=0):
-			return "门展开净宽净高无效"
-		if reservation.has("convoy_envelope"):
-			var envelope: Variant = reservation.convoy_envelope
-			if reservation.kind!="door" or not envelope is Dictionary or envelope.size()!=2 or not _natural(envelope.get("size",0)) or int(envelope.get("size",0))<1 or not (envelope.get("height") is int or envelope.get("height") is float) or not is_finite(float(envelope.height)) or float(envelope.height)<=0:
-				return "门展开队列包络无效"
 		if reservation.kind=="facility" and (not reservation.get("facility_id") is String or not _point(reservation.get("footprint")) or not _point(reservation.get("patient_cell")) or not reservation.get("operator_cells") is Array or not _point(reservation.get("repair_cell"))):
 			return "实际设施展开几何无效"
 		for ordinal: int in reservation.regions.size():
 			var area: Variant=reservation.regions[ordinal]
 			if not area is Array or area.size()!=4:
 				return "实际预约区域无效"
-			var continuous_patient: bool=reservation.kind=="facility" and ordinal==1 and facts.facilities.get(str(reservation.get("facility_id","")),{}).get("definition_id","")=="SE01"
+			var continuous_patient: bool=reservation.kind=="facility" and ordinal==1 and facts.facilities.get(str(reservation.get("facility_id","")),{}).get("definition_id","")=="core:SE01"
 			if continuous_patient:
 				for number: Variant in area:
 					if not (number is int or number is float) or not is_finite(float(number)) or float(number)<0.0 or float(number)>1000000000000: return "导诊患者预约矩形数值无效"
@@ -1336,211 +1397,97 @@ static func _natural(value: Variant) -> bool:
 	return (value is int or value is float) and is_finite(float(value)) and float(value) >= 0 and float(value)<=1000000000000 and float(value) == floor(float(value))
 
 # Multi-stop lift records are actual arrived queues and actual cabin bodies,
-# never advance reservations. Legacy in-flight single-group records remain
-# valid until their original safe trip finishes; the controller then upgrades.
+# never advance reservations. Current-format records require the complete car state.
 func _validate_lift_shape(connection: Dictionary) -> String:
+	if connection.has("empty_pickup"): return "电梯记录含不支持的空车预留状态"
 	if not connection.get("lift_control_version") is int or connection.lift_control_version!=1 or not connection.get("direction") is int or not int(connection.direction) in [-1,0,1]: return "电梯控制版本或方向无效"
 	if not connection.get("landing_queues") is Dictionary or not connection.get("passenger_groups") is Array: return "电梯实际队列或乘员组结构无效"
 	if connection.has("active_group") and not connection.active_group is String: return "电梯上下客组身份无效"
 	var seen: Dictionary={}
-	for key: Variant in connection.landing_queues:
-		if not key is String or not connection.landing_queues[key] is Array: return "电梯楼层方向队列结构无效"
+	var lines: Dictionary = connection.landing_queues
+	if connection.has("door_approach"):
+		var walking: Variant = connection.door_approach
+		if not walking is Dictionary or connection.phase!="idle" or walking.get("floor_id")!=connection.floor_id or walking.get("direction")!=connection.direction: return "登梯步行与停层方向不一致"
+		if not walking.get("entry_cells") is Dictionary or not walking.get("leader_ids") is Array or walking.entry_cells.size()!=walking.leader_ids.size(): return "登梯步行入口无效"
+		for id: Variant in walking.leader_ids:
+			var call: Dictionary = facts.moves.get(id,{}).get("lift_boarding_call",{})
+			if not _point(walking.entry_cells.get(id)) or call.get("entry_cell")!=walking.entry_cells[id] or call.get("connector_id")!=connection.id or call.get("group_leader")!=walking.get("actor_id"): return "登梯步行与实际移动指令不一致"
+		var key := "%d:%d"%[connection.floor_id,connection.direction]
+		if not lines.get(key) is Array: return "登梯步行缺少原方向队列"
+		lines=lines.duplicate()
+		lines[key]=[walking]+lines[key]
+	for key: Variant in lines:
+		if not key is String or not lines[key] is Array: return "电梯楼层方向队列结构无效"
 		var parts: PackedStringArray=str(key).split(":")
 		if parts.size()!=2 or not parts[0].is_valid_int() or not parts[1].is_valid_int() or not int(parts[1]) in [-1,1] or not HospitalTransit.has_stop(connection,int(parts[0])): return "电梯楼层方向队列键无效"
 		var previous: int=-1
-		for item: Variant in connection.landing_queues[key]:
-			if not item is Dictionary or not _fields(item,{"actor_id":TYPE_STRING,"members":TYPE_ARRAY,"destination":TYPE_INT,"arrived_tick":TYPE_INT}).is_empty(): return "电梯到场队列记录无效"
-			if item.has("layout_blocked"):
-				if not item.layout_blocked is bool: return "电梯候梯布局阻挡状态无效"
-				if item.layout_blocked:
-					if item.has("owner_cells") or item.has("entry_cells") or item.has("cell"): return "阻挡候梯组仍持有旧站位"
-					for owner: String in item.get("leader_ids",[item.actor_id]):
-						if facts.moves.get(owner,{}).has("lift_boarding_call"): return "阻挡候梯组仍持有登梯邀请"
+		for item: Variant in lines[key]:
+			if not item is Dictionary or not _fields(item,{"actor_id":TYPE_STRING,"leader_ids":TYPE_ARRAY,"members":TYPE_ARRAY,"destination":TYPE_INT,"floor_id":TYPE_INT,"direction":TYPE_INT,"arrived_tick":TYPE_INT,"request_identity":TYPE_ARRAY}).is_empty(): return "电梯到场队列记录无效"
+			for field: Variant in item:
+				if not field in ["actor_id","leader_ids","members","destination","floor_id","direction","arrived_tick","request_identity","entry_cells"]: return "电梯队列含未知状态"
 			if not _natural(item.arrived_tick) or int(item.arrived_tick)>sim_tick or int(item.arrived_tick)<previous: return "电梯到场队列顺序无效"
 			previous=int(item.arrived_tick)
-			if not HospitalTransit.has_stop(connection,item.destination) or signi(int(item.destination)-int(parts[0]))!=int(parts[1]): return "电梯到场方向与目的层不一致"
+			if item.floor_id!=int(parts[0]) or item.direction!=int(parts[1]) or not HospitalTransit.has_stop(connection,item.destination) or signi(int(item.destination)-int(item.floor_id))!=int(item.direction): return "电梯到场方向与目的层不一致"
 			if item.members.is_empty() or not item.actor_id in item.members or seen.has(item.actor_id): return "电梯到场组重复或缺少领队"
+			if item.leader_ids.is_empty() or item.leader_ids[0]!=item.actor_id or item.leader_ids.any(func(owner: Variant)->bool: return not owner is String or not owner in item.members): return "电梯到场组领队无效"
+			if item.request_identity.size()!=item.leader_ids.size() or item.request_identity.any(func(sequence: Variant)->bool: return not sequence is int or sequence<0): return "电梯到场组请求身份无效"
 			seen[item.actor_id]=true
 			for id: Variant in item.members:
 				if not id is String or not facts.actors.has(id): return "电梯到场组成员不存在"
-	var pending_bodies: Dictionary={}
-	var onboard: Dictionary={}
-	var leaders: Dictionary={}
-	var receipts: Dictionary={}
+	var riders: Array = []
+	var leaders: Dictionary = {}
+	var receipts: Dictionary = {}
 	for item: Variant in connection.passenger_groups:
-		if not item is Dictionary or not _fields(item,{"actor_id":TYPE_STRING,"members":TYPE_ARRAY,"from":TYPE_INT,"to":TYPE_INT,"cabin_positions":TYPE_DICTIONARY,"receipt":TYPE_STRING}).is_empty(): return "电梯实际乘员组记录无效"
+		if not item is Dictionary or item.size()!=7 or not _fields(item,{"actor_id":TYPE_STRING,"leader_ids":TYPE_ARRAY,"members":TYPE_ARRAY,"from":TYPE_INT,"to":TYPE_INT,"entry_cells":TYPE_DICTIONARY,"receipt":TYPE_STRING}).is_empty(): return "电梯实际乘员组记录无效"
 		if item.members.is_empty() or not item.actor_id in item.members or leaders.has(item.actor_id) or seen.has(item.actor_id) or item.receipt.is_empty(): return "电梯实际组重复或身份无效"
-		if item.has("exit_stage"):
-			if not item.exit_stage is String or item.exit_stage!="companions" or connection.phase!="alighting" or connection.get("active_group","")!=item.actor_id: return "电梯分阶段下客状态无效"
-		if item.has("pending_boarding"):
-			if not item.pending_boarding is Array or item.pending_boarding.is_empty() or connection.phase!="boarding" or connection.get("active_group","")!=item.actor_id or item.has("exit_stage"): return "电梯待登舱阶段无效"
-			for pending: Variant in item.pending_boarding:
-				if not pending is Dictionary or not _fields(pending,{"actor_id":TYPE_STRING,"members":TYPE_ARRAY,"cabin_positions":TYPE_DICTIONARY,"entry_cell":TYPE_ARRAY}).is_empty(): return "电梯待登舱记录无效"
-				if pending.members!=[pending.actor_id] or not facts.actors.has(pending.actor_id) or pending_bodies.has(pending.actor_id) or not _point(pending.entry_cell) or pending.cabin_positions.size()!=1 or not _point(pending.cabin_positions.get(pending.actor_id)): return "电梯待登舱必须为唯一实际单人"
-				pending_bodies[pending.actor_id]=true
+		if item.leader_ids.is_empty() or item.leader_ids[0]!=item.actor_id or item.entry_cells.size()!=item.leader_ids.size(): return "电梯乘员组入口与领队不一致"
+		for owner: Variant in item.leader_ids:
+			if not owner is String or not owner in item.members or not _point(item.entry_cells.get(owner)): return "电梯乘员入口坐标无效"
 		leaders[item.actor_id]=true
-		if receipts.has(item.receipt): return "电梯乘员行程收据重复"
+		if receipts.has(item.receipt) or connection.get("use_receipts",{}).has(item.receipt): return "电梯乘员行程收据重复"
 		receipts[item.receipt]=true
 		if not HospitalTransit.has_stop(connection,item.from) or not HospitalTransit.has_stop(connection,item.to) or item.from==item.to: return "电梯乘员目的地无效"
-		if connection.get("use_receipts",{}).has(item.receipt): return "电梯乘员行程已结算"
 		for id: Variant in item.members:
-			if not id is String or not facts.actors.has(id) or onboard.has(id): return "电梯实际乘员重复或不存在"
-			onboard[id]=true
-			if not _point(item.cabin_positions.get(id)): return "电梯乘员舱内位置缺失"
-	for id: String in pending_bodies:
-		if onboard.has(id) or seen.has(id): return "电梯待登舱身体重复在队或舱内"
-	if onboard.size()!=connection.riders.size(): return "电梯乘员清单与身体集合不一致"
-	for id: String in connection.riders:
-		if not onboard.has(id): return "电梯乘员不属于实际组"
+			if not id is String or not facts.actors.has(id) or id in riders: return "电梯实际乘员重复或不存在"
+			riders.append(id)
+	if riders!=connection.riders: return "电梯乘员清单与身体集合不一致"
 	var active: String=connection.get("active_group","")
-	if not active.is_empty() and not leaders.has(active): return "电梯上下客组不在轿厢"
-	if connection.phase in ["boarding","alighting"] and active.is_empty(): return "电梯上下客缺少当前实际组"
+	var crossing: bool=connection.phase in ["boarding","alighting"]
+	if crossing and not leaders.has(active) or not crossing and not active.is_empty(): return "电梯当前上下客组无效"
 	if connection.has("primary_actor_id") and connection.primary_actor_id!=active: return "电梯当前上下客拥有者不一致"
 	return ""
 
-func _validate_lift_manifest(connection: Dictionary, definition: Dictionary, geometry: HospitalSpace) -> String:
+func _validate_lift_manifest(connection: Dictionary, definition: Dictionary) -> String:
 	if definition.kind!="lift": return "楼梯不能使用电梯乘员清单"
-	var occupied: Array[Rect2]=[]
-	var cabin: Vector2=Vector2(float(definition.cabin_size[0]),float(definition.cabin_size[1]))
-	var cabin_rect: Rect2=Rect2(Vector2.ZERO,cabin)
-	var queued: Dictionary={}
-	for key: String in connection.landing_queues:
-		var floor_id: int=int(key.split(":")[0])
-		for entry: Dictionary in connection.landing_queues[key]:
+	if connection.riders.size()>int(definition.max_passengers): return "电梯乘员数超过容量"
+	var queued: Dictionary = {}
+	var lines: Array = connection.landing_queues.values()
+	if connection.has("door_approach"): lines.append([connection.door_approach])
+	for line: Array in lines:
+		for entry: Dictionary in line:
 			if not facts.moves.has(entry.actor_id): return "电梯到场组缺少原移动任务"
 			for id: String in entry.members:
 				if queued.has(id): return "身体重复进入电梯到场队列"
 				queued[id]=true
 				var location: Dictionary=facts.actors[id].location
-				if location.kind!="floor" or int(location.floor_id)!=floor_id: return "电梯到场组与实际楼层不一致"
+				if location.kind!="floor" or int(location.floor_id)!=int(entry.floor_id): return "电梯到场组与实际楼层不一致"
 	for entry: Dictionary in connection.passenger_groups:
-		if entry.has("pending_boarding") or entry.has("exit_stage"):
-			if not facts.moves.get(entry.actor_id,{}).has("convoy"): return "电梯顺序交接缺少护理队列"
-		var companion_error: String=_validate_companion_portals(connection,entry,geometry)
-		if not companion_error.is_empty(): return companion_error
-		var pending_offset: int=0
-		for owner: String in entry.get("leader_ids",[entry.actor_id]):
-			pending_offset+=maxi(1,geometry.clearance(facts.actors[owner]))
-		for pending: Dictionary in entry.get("pending_boarding",[]):
-			var id: String=pending.actor_id
-			if queued.has(id): return "电梯待登舱身体仍在队列"
-			var move: Dictionary=facts.moves.get(id,{})
-			if move.is_empty() or move.has("members") or move.has("convoy") or move.has("local_move") or move.has("detour") or move.has("support_exit") or move.has("portal"): return "电梯待登舱原移动不是静止单人"
-			if move.get("lift_pending_boarding",{})!={"connector_id":connection.id,"group_leader":entry.actor_id}: return "电梯待登舱绑定不一致"
-			var location: Dictionary=facts.actors[id].location
-			var pending_cell: Array=pending.entry_cell
-			var companion: Dictionary=entry.get("companion_portals",{}).get(id,{})
-			if not companion.is_empty() and int(companion.cursor)>0: pending_cell=companion.plan.boarding[int(companion.cursor)-1].poses[id].cell
-			if location.kind!="floor" or int(location.floor_id)!=int(entry.from) or ConvoyTrail.point(location.cell).distance_to(ConvoyTrail.point(pending_cell))>0.001: return "电梯待登舱身体未在实际入口" if companion.is_empty() else "电梯待登舱身体未在实际连续交接帧"
-			if entry.get("entry_cells",{}).get(id,[])!=pending.entry_cell: return "电梯待登舱入口与原同行入口不一致"
-			var normal: Vector2i=LiftController.Landing._normal(connection)
-			var expected: Vector2=ConvoyTrail.point(connection.anchor)+Vector2(normal.y,-normal.x)*pending_offset
-			if companion.is_empty() and expected.distance_to(ConvoyTrail.point(pending.entry_cell))>0.001: return "电梯待登舱入口不是实际门侧交接点"
-			pending_offset+=maxi(1,geometry.clearance(facts.actors[id]))
-			for other: Dictionary in facts.connectors.values():
-				if other.id==connection.id: continue
-				for line: Array in other.get("landing_queues",{}).values():
-					for queued_entry: Dictionary in line:
-						if id in queued_entry.members: return "电梯待登舱身体仍在其他梯队列"
-			var region: Rect2=Rect2(ConvoyTrail.point(pending.cabin_positions[id]),Vector2.ONE*float(geometry.clearance(facts.actors[id])))
-			if not cabin_rect.encloses(region): return "电梯待登舱预期身体超出轿厢"
-			# Pending positions are not occupied bodies during the convoy turn.
-			# Their actual collision is checked when boarding takes place.
-		var owners: Variant=entry.get("leader_ids",[entry.actor_id])
-		if not owners is Array or owners.is_empty() or not entry.actor_id in owners: return "电梯乘员组原移动拥有者缺失"
-		var group_members: Dictionary={}
-		for owner: Variant in owners:
-			if not owner is String or not facts.moves.has(owner): return "电梯乘员组原移动拥有者不存在"
+		var boarding: bool = connection.phase=="boarding" and connection.active_group==entry.actor_id
+		var alighting: bool = connection.phase=="alighting" and connection.active_group==entry.actor_id
+		if boarding and connection.floor_id!=entry.from or alighting and connection.floor_id!=entry.to:
+			return "上下梯组不在对应楼层"
+		var owners: Dictionary = {}
+		for owner: String in entry.leader_ids:
+			if not facts.moves.has(owner): return "电梯乘员组原移动拥有者不存在"
 			for id: String in facts.moves[owner].get("members",[owner]):
-				if group_members.has(id): return "电梯同行组移动拥有者重复"
-				group_members[id]=true
-		if group_members.size()!=entry.members.size(): return "电梯乘员组缺少一致原移动拥有者"
+				if owners.has(id): return "电梯同行组移动拥有者重复"
+				owners[id]=true
+		if owners.size()!=entry.members.size(): return "电梯乘员组缺少一致原移动拥有者"
 		for id: String in entry.members:
-			if not group_members.has(id): return "电梯乘员组成员与原任务不一致"
-		for id: String in entry.members:
-			if queued.has(id): return "电梯实际乘员仍在到场队列"
-			var actor: Dictionary=facts.actors[id]
-			if actor.location.kind!="transit" or actor.location.connector_id!=connection.id or not _natural(actor.location.get("from",-1)) or not _natural(actor.location.get("to",-1)) or int(actor.location.get("from",-1))!=int(entry.from) or int(actor.location.get("to",-1))!=int(entry.to): return "电梯实际身体与本组行程不一致"
-			var point: Array=entry.cabin_positions[id]
-			var region: Rect2=Rect2(Vector2(float(point[0]),float(point[1])),Vector2.ONE*float(geometry.clearance(actor)))
-			var articulated_plan: Dictionary=_articulated_member_plan(id)
-			if not articulated_plan.is_empty():
-				if articulated_plan.get("cabin_positions",{}).get(id,[])!=point or actor.location.get("cabin_cell",[])!=point: return "分体乘员舱内投影与确定计划不一致"
-				var raw: Variant=articulated_plan.get("cabin_regions",{}).get(id)
-				if not raw is Array or raw.size()!=4: return "分体乘员真实舱内身体包络缺失"
-				for n: Variant in raw:
-					if not (n is float or n is int) or not is_finite(float(n)): return "分体乘员舱内身体包络无效"
-				region=Rect2(float(raw[0]),float(raw[1]),float(raw[2]),float(raw[3]))
-				if region.size.x<=0 or region.size.y<=0: return "分体乘员舱内身体包络为空"
-			if not cabin_rect.encloses(region): return "电梯身体超出轿厢"
-			for prior: Rect2 in occupied:
-				if region.intersects(prior,false): return "电梯舱内实际身体重叠"
-			occupied.append(region)
-	return ""
-
-# Resolve only actual convoy ownership. Signed articulated cabin cell projections
-# are not body envelopes: strict canonical cabin_regions validate containment.
-func _articulated_member_plan(actor_id: String) -> Dictionary:
-	for raw: Variant in facts.moves.values():
-		if not raw is Dictionary or not raw.get("members",[]) is Array or not actor_id in raw.get("members",[]): continue
-		var convoy: Variant=raw.get("convoy",{})
-		if not convoy is Dictionary: continue
-		var portal: Variant=convoy.get("portal",{})
-		if not portal is Dictionary: continue
-		var plan: Variant=portal.get("plan",{})
-		if plan is Dictionary and plan.get("mode","")=="articulated": return plan
-	for connection: Dictionary in facts.connectors.values():
-		for group: Dictionary in connection.get("passenger_groups",[]):
-			var collection: Variant=group.get("companion_portals",{})
-			if not collection is Dictionary: continue
-			var portal: Variant=collection.get(actor_id,{})
-			if not portal is Dictionary or portal.is_empty() or not actor_id in group.members: continue
-			if not portal.get("plan") is Dictionary or not portal.plan.get("seated_pose") is Dictionary or not portal.plan.seated_pose.get("region") is Array or portal.plan.seated_pose.region.size()!=4 or not _point(portal.plan.get("cabin_position")): continue
-			var raw: Array=portal.plan.seated_pose.region
-			if raw.any(func(n:Variant)->bool:return not (n is float or n is int) or not is_finite(float(n))): continue
-			var region: Rect2=Rect2(float(raw[0]),float(raw[1]),float(raw[2]),float(raw[3]))
-			var inward: Vector2=Vector2.UP.rotated(float(connection.get("rotation",0))*PI*0.5).round()
-			var side: Vector2=Vector2(-inward.y,inward.x)
-			var lo: Vector2=Vector2(INF,INF);var hi: Vector2=Vector2(-INF,-INF)
-			for corner: Vector2 in [region.position,Vector2(region.end.x,region.position.y),region.end,Vector2(region.position.x,region.end.y)]:
-				var delta: Vector2=corner-ConvoyTrail.point(connection.anchor)
-				var projected: Vector2=Vector2(delta.dot(side),delta.dot(inward))
-				lo=lo.min(projected);hi=hi.max(projected)
-			return {"cabin_positions":{actor_id:portal.plan.cabin_position},"cabin_regions":{actor_id:[lo.x,lo.y,hi.x-lo.x,hi.y-lo.y]}}
-	return {}
-
-# A saved family handoff must be reproducible from its nursing owner's plan,
-# body and original landing/cabin positions; stored frames are not authority.
-func _validate_companion_portals(connection: Dictionary, group: Dictionary, geometry: HospitalSpace) -> String:
-	var portals: Variant=group.get("companion_portals",{})
-	if not portals is Dictionary: return "家属连续交接集合无效"
-	for id: Variant in portals:
-		if not id is String or not facts.actors.has(id) or not facts.moves.has(id): return "家属连续交接成员不存在"
-		var portal: Variant=portals[id]
-		if not portal is Dictionary or not portal.get("plan") is Dictionary or not _natural(portal.get("cursor",-1)) or not portal.get("stage","") in ["boarding","alighting"]: return "家属连续交接状态无效"
-		var nursing: Dictionary=facts.moves.get(group.actor_id,{}).get("convoy",{}).get("portal",{}).get("plan",{})
-		if nursing.get("mode","")!="articulated": return "家属连续交接缺少实际护理拥有者"
-		var pending: Dictionary={}
-		for item: Dictionary in group.get("pending_boarding",[]):
-			if item.actor_id==id: pending=item
-		if pending.is_empty() and not id in group.members: return "家属连续交接不属于此乘员组"
-		var position: Variant=group.cabin_positions.get(id,pending.get("cabin_positions",{}).get(id))
-		var entry: Variant=group.get("entry_cells",{}).get(id)
-		if not _point(position) or not _point(entry): return "家属连续交接入口或座位缺失"
-		if not portal.plan.get("initial_pose") is Dictionary or not (portal.plan.initial_pose.get("facing") is int or portal.plan.initial_pose.get("facing") is float) or not is_finite(float(portal.plan.initial_pose.facing)): return "家属初始朝向无效"
-		var canonical: Dictionary=ArticulatedLiftPortal.companion_plan(geometry,self,connection,nursing,id,entry,position,float(portal.plan.get("initial_pose",{}).get("facing",NAN)))
-		if not canonical.get("ok",false) or JSON.stringify(canonical,"",true)!=JSON.stringify(portal.plan,"",true): return "家属连续交接计划与身体或路径不一致"
-		var frames: Array=canonical[portal.stage]
-		var cursor: int=int(portal.cursor)
-		if cursor>frames.size(): return "家属连续交接帧越界"
-		if portal.stage=="alighting" and (connection.phase!="alighting" or connection.get("active_group","")!=group.actor_id or group.get("exit_stage","")!="companions" or not pending.is_empty()): return "家属下梯阶段与轿厢不一致"
-		if not pending.is_empty() and (portal.stage!="boarding" or connection.phase!="boarding" or connection.get("active_group","")!=group.actor_id): return "家属上梯阶段与轿厢不一致"
-		if pending.is_empty() and portal.stage=="boarding" and cursor!=frames.size(): return "家属未走完入口却已在舱内"
-		var pose: Dictionary=canonical.initial_pose if cursor==0 and portal.stage=="boarding" else (canonical.seated_pose if cursor==0 else frames[cursor-1].poses[id])
-		var actor: Dictionary=facts.actors[id]
-		if absf(angle_difference(float(actor.facing),float(pose.facing)))>0.001: return "家属身体朝向与连续帧不一致"
-		if not pending.is_empty():
-			if actor.location.kind!="floor" or int(actor.location.floor_id)!=int(group.from) or ConvoyTrail.point(actor.location.cell).distance_to(ConvoyTrail.point(pose.cell))>0.001: return "家属身体与上梯连续帧不一致"
-		elif portal.stage=="alighting":
-			if not _point(actor.location.get("queue_cell")) or ConvoyTrail.point(actor.location.queue_cell).distance_to(ConvoyTrail.point(pose.cell))>0.001: return "家属身体与下梯连续帧不一致"
+			if not owners.has(id) or queued.has(id): return "电梯乘员组成员与原任务不一致"
+			var location: Dictionary = facts.actors[id].location
+			if location.kind!="transit" or location.connector_id!=connection.id or location.get("from")!=entry.from or location.get("to")!=entry.to:
+				return "电梯实际身体与本组行程不一致"
+			if alighting and not location.has("crossing_cell") or location.has("crossing_cell") and not (boarding or alighting):
+				return "电梯门外身体与上下客阶段不一致"
 	return ""

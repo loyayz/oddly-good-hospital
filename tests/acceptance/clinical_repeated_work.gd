@@ -2,17 +2,14 @@ extends RefCounted
 
 const Gathering = preload("res://tests/acceptance/clinical_gathering.gd")
 
-class PatientQueries extends HospitalSpace:
-	var patient_calls: int = 0
-	var fits: int = 0
-	var reject_worker: bool = false
+class CandidateRoutes extends HospitalSpace:
+	var actors_checked: Array[String] = []
+	var source: WorldState
+	var real_world: bool = true
 	func can_reach(world: WorldState, actor_id: String, floor_id: int, target: Array, members: Array = [], offsets: Dictionary = {}, ignore_people: bool = false, route_filter: Dictionary = {}) -> bool:
-		if actor_id=="gather_patient_0": patient_calls += 1
-		if reject_worker and actor_id=="gather_worker": return false
+		actors_checked.append(actor_id)
+		real_world = real_world and world==source
 		return super.can_reach(world,actor_id,floor_id,target,members,offsets,ignore_people,route_filter)
-	func facility_preflight_quote(world: WorldState, facility_id: String, actor_id: String, staff_ids: Array = []) -> Dictionary:
-		fits += 1
-		return super.facility_preflight_quote(world,facility_id,actor_id,staff_ids)
 
 class Queries extends HospitalClinic:
 	var quotes: Dictionary = {}
@@ -21,17 +18,17 @@ class Queries extends HospitalClinic:
 	var projection_source: WorldState
 	var physical_calls: int = 0
 	var consulting_doctor_id: String = ""
-	func _select_plan_in_query(world: WorldState, visit: Dictionary, doctor_id: String, consultation: Dictionary, destination_id: String = "") -> Dictionary:
+	func _select_plan_in_query(world: WorldState, visit: Dictionary, doctor_id: String, consultation: Dictionary, destination_id: String = "", first_legal: bool = false) -> Dictionary:
 		# The planner's consulting doctor is not the doctor who will deliver
 		# the work. Quote options therefore need not carry the consultant ID.
 		var previous: String=consulting_doctor_id
 		consulting_doctor_id=doctor_id
-		var result: Dictionary=super._select_plan_in_query(world,visit,doctor_id,consultation,destination_id)
+		var result: Dictionary=super._select_plan_in_query(world,visit,doctor_id,consultation,destination_id,first_legal)
 		consulting_doctor_id=previous
 		return result
-	func _service_pair_reachable(world: WorldState, visit: Dictionary, facility_id: String, staff_id: String, layout: Dictionary, physical: Dictionary = {}) -> bool:
+	func _service_candidate_ready(world: WorldState, visit: Dictionary, facility_id: String, staff_id: String, layout: Dictionary) -> bool:
 		physical_calls += 1
-		return super._service_pair_reachable(world,visit,facility_id,staff_id,layout,physical)
+		return super._service_candidate_ready(world,visit,facility_id,staff_id,layout)
 	func plan_quote(world: WorldState, visit_id: String, plan_id: String, options: Dictionary = {}) -> Dictionary:
 		var key: String = consulting_doctor_id+":"+plan_id
 		quotes[key] = int(quotes.get(key,0))+1
@@ -47,7 +44,7 @@ func run_case(t, content: HospitalContent) -> void:
 	var first_doctor: Dictionary = _first_doctor_boundary(content)
 	var plan_batch: Dictionary = _plan_batch_boundary(content)
 	var reachability: Dictionary = _reachability_boundary(content)
-	var patient_rejections: Dictionary = _patient_rejection_boundary(content)
+	var candidate_routes: Dictionary = _candidate_route_boundary(content)
 	var c: Dictionary = Gathering.new()._context(content,"gp")
 	var clinic: Queries = Queries.new(content,c.space)
 	clinic.scheduler = HospitalShiftScheduler.new(content,c.space)
@@ -63,7 +60,7 @@ func run_case(t, content: HospitalContent) -> void:
 	var selected: Dictionary = clinic._select_plan(c.world,visit)
 	var expected_quotes: Dictionary={}
 	for doctor_id: String in ["gather_worker","gather_consultant"]:
-		for plan_id: String in ["P_D09_COMMON","P_D09_GENTLE"]:
+		for plan_id: String in ["core:P_D09_COMMON","core:P_D09_GENTLE"]:
 			expected_quotes[doctor_id+":"+plan_id]=1
 	var once: bool = clinic.quotes==expected_quotes
 	var recommendation: Dictionary = {"consult_pairs":pairs.size(),"quote_calls_by_doctor_plan":clinic.quotes.duplicate(),"no_executable_plan":selected.is_empty(),"readonly":before==c.world.freeze()}
@@ -81,62 +78,33 @@ func run_case(t, content: HospitalContent) -> void:
 	var shortage_before: Dictionary = c.world.freeze()
 	projection.shortage_requests(c.world)
 	var projection_ok: bool = projection.projection_observed and shortage_before==c.world.freeze()
-	t.check("CLIN-35",staff_filter.passed and patient_rejections.passed and reachability.passed and plan_batch.passed and first_doctor.passed and validation.is_empty() and pairs.size()>1 and once and selected.is_empty() and recommendation.readonly and readiness_ok and projection_ok,{"staff_filter":staff_filter,"input_validation":validation,"patient_rejections":patient_rejections,"boolean_reachability":reachability,"plan_batch":plan_batch,"first_doctor_boundary":first_doctor,"CL-A01":{"recommendation":recommendation,"natural_arrival":readiness,"gp_calls":actual.gp_queries,"plan_queries":actual.quotes.size()},"CL-A06":{"isolated_written_path_shared_readonly_facts":projection.projection_observed,"readonly":shortage_before==c.world.freeze()}})
+	t.check("CLIN-35",staff_filter.passed and candidate_routes.passed and reachability.passed and plan_batch.passed and first_doctor.passed and validation.is_empty() and pairs.size()>1 and once and selected.is_empty() and recommendation.readonly and readiness_ok and projection_ok,{"staff_filter":staff_filter,"input_validation":validation,"candidate_routes":candidate_routes,"boolean_reachability":reachability,"plan_batch":plan_batch,"first_doctor_boundary":first_doctor,"CL-A01":{"recommendation":recommendation,"natural_arrival":readiness,"gp_calls":actual.gp_queries,"plan_queries":actual.quotes.size()},"CL-A06":{"isolated_written_path_shared_readonly_facts":projection.projection_observed,"readonly":shortage_before==c.world.freeze()}})
 
-func _patient_rejection_boundary(content: HospitalContent) -> Dictionary:
-	var c: Dictionary = Gathering.new()._context(content,"gp")
+func _candidate_route_boundary(content: HospitalContent) -> Dictionary:
+	var space: CandidateRoutes = CandidateRoutes.new(content)
+	var c: Dictionary = Gathering.new()._context(content,"gp",space)
 	var world: WorldState = c.world
-	HospitalFactory._add_room(world,{"id":"rejection_treatment","type":"treatment","anchor":[46,30],"size":[8,8],"door":{"definition_id":"DR04","edge":"south","offset":3}},content)
-	HospitalFactory._add_facility(world,{"id":"rejection_machine","definition_id":"M09","anchor":[47,31],"size":content.facility_definition("M09").footprint,"room_id":"rejection_treatment"},content)
-	HospitalFactory._add_staff(world,"later_doctor","另一医生","doctor",[36,24],content)
+	var clinic: HospitalClinic = c.clinic
+	space.source = world
+	HospitalFactory._add_room(world,{"id":"quote_treatment","type":"core:treatment","anchor":[46,30],"size":[8,8],"door":{"definition_id":"core:DR04","edge":"south","offset":3}},content)
+	HospitalFactory._add_facility(world,{"id":"quote_machine","definition_id":"core:M09","anchor":[47,31],"size":content.facility_definition("core:M09").footprint,"room_id":"quote_treatment"},content)
+	HospitalFactory._add_staff(world,"upstairs_doctor","楼上医生","doctor",[36,24],content)
 	var plots: Array = HospitalSpace.floor_plots(world,1).duplicate(true)
 	world.facts.floors.completed_top_floor = {}
 	for plot: Array in plots: world.facts.floors.completed_top_floor[HospitalSpace.plot_key(plot)] = 2
-	world.facts.floors.height_intervals = [{"first":1,"last":2,"height_m":float(content.balance.floors.clear_height_m)}]
+
 	world.facts.floors.overrides["2"] = {"plots":plots,"blocked":[],"doors":[],"paths":[]}
 	world.facts.actors.gather_patient_0.location.floor_id = 2
+	world.facts.actors.upstairs_doctor.location.floor_id = 2
 	world.touch()
 	var validation: String = world.validate(content)
-	var source: Dictionary = world.freeze()
-	var observations: Array = []
-	var passed: bool = validation.is_empty()
-	var retained_space: PatientQueries
-	var retained_clinic: HospitalClinic
-	var old_physical: Dictionary = {}
-	for protected: bool in [false,true]:
-		var space: PatientQueries = PatientQueries.new(content)
-		var clinic: HospitalClinic = HospitalClinic.new(content,space)
-		space.begin_route_query(world)
-		var physical: Dictionary = space.read_view(world,"patient_rejection_boundary",func()->Dictionary: return {"patient_rejections":{},"transport_actors":HospitalTransit.route_participants(world)})
-		# A conservative participant superset exercises the caller's exclusion
-		# contract without claiming these doctors actually boarded a vehicle.
-		if protected: physical.transport_actors = {"gather_worker":true,"later_doctor":true}
-		var rejected: bool = true
-		for id: String in ["gather_worker","later_doctor"]:
-			rejected = rejected and not clinic._service_pair_reachable(world,world.facts.visits.gather_visit_0,"rejection_machine",id,space.facility_layout(world,"rejection_machine"),physical)
-		space.end_route_query()
-		var exact: bool = rejected and space.fits==2 and space.patient_calls==(2 if protected else 1) and world.freeze()==source and space._route_queries.is_empty()
-		passed = passed and exact
-		observations.append({"conservative_transport_participants":protected,"preflights":space.fits,"patient_routes":space.patient_calls,"rejected":rejected,"readonly":world.freeze()==source,"passed":exact})
-		if not protected:
-			retained_space = space
-			retained_clinic = clinic
-			old_physical = physical
-	# A new batch must observe a changed position even without a revision bump.
-	world.facts.actors.gather_patient_0.location.floor_id = 1
-	var changed: Dictionary = world.freeze()
-	var space: PatientQueries = retained_space
-	space.patient_calls = 0
-	space.reject_worker = true
-	var clinic: HospitalClinic = retained_clinic
-	space.begin_dynamic_route_query(world)
-	var physical: Dictionary = space.read_view(world,"patient_rejection_boundary",func()->Dictionary: return {"patient_rejections":{},"transport_actors":HospitalTransit.route_participants(world)})
-	var fresh_view: bool = not is_same(physical,old_physical) and physical.patient_rejections.is_empty()
-	var first: bool = clinic._service_pair_reachable(world,world.facts.visits.gather_visit_0,"rejection_machine","gather_worker",space.facility_layout(world,"rejection_machine"),physical)
-	var later: bool = clinic._service_pair_reachable(world,world.facts.visits.gather_visit_0,"rejection_machine","later_doctor",space.facility_layout(world,"rejection_machine"),physical)
-	space.end_route_query()
-	var worker_safe: bool = fresh_view and not first and later and space.patient_calls==2 and physical.patient_rejections.is_empty() and world.freeze()==changed and space._route_queries.is_empty()
-	return {"passed":passed and worker_safe,"validation":validation,"observations":observations,"patient_success_worker_failure_does_not_poison":worker_safe,"new_batch_same_revision_position_observed":later,"new_batch_patient_calls":space.patient_calls}
+	var before: Dictionary = world.freeze()
+	var visit: Dictionary = world.facts.visits.gather_visit_0
+	var candidates: Array = clinic.service_candidates(world,visit,"outpatient",true,false,{"facility_id":"quote_machine"})
+	var expected: Array = [{"facility_id":"quote_machine","staff_id":"gather_worker"}]
+	var readonly: bool = world.freeze()==before and space._route_queries.is_empty()
+	var operators_only: bool = space.actors_checked==["gather_worker","upstairs_doctor"] and space.real_world
+	return {"passed":validation.is_empty() and readonly and candidates==expected and operators_only,"validation":validation,"candidates":candidates,"checked_routes":space.actors_checked,"checked_real_world":space.real_world,"readonly":readonly}
 
 func _reachability_boundary(content: HospitalContent) -> Dictionary:
 	var c: Dictionary = Gathering.new()._context(content,"gp")
@@ -144,14 +112,14 @@ func _reachability_boundary(content: HospitalContent) -> Dictionary:
 	var plots: Array = HospitalSpace.floor_plots(world,1).duplicate(true)
 	world.facts.floors.completed_top_floor = {}
 	for plot: Array in plots: world.facts.floors.completed_top_floor[HospitalSpace.plot_key(plot)] = 2
-	world.facts.floors.height_intervals = [{"first":1,"last":2,"height_m":float(content.balance.floors.clear_height_m)}]
+
 	world.facts.floors.overrides["2"] = {"plots":plots,"blocked":[],"doors":[],"paths":[]}
 	world.facts.actors.gather_patient_0.location.floor_id = 2
 	world.facts.actors.gather_patient_0.location.cell = [20.35,24.35]
 	for index: int in 2:
 		var id: String = "reach_lift_"+str(index)
-		world.facts.connectors[id] = {"id":id,"definition_id":"VC02","first_floor":1,"last_floor":2,"cell":[60+index*10,20],"footprint":[4,4],"rotation":0,"anchor":[61+index*10,24],"repair_cell":[59+index*10,21],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
-		LiftController.ensure(world.facts.connectors[id])
+		world.facts.connectors[id] = {"id":id,"definition_id":"core:VC03","first_floor":1,"last_floor":2,"cell":[60+index*10,17],"footprint":[7,7],"rotation":0,"anchor":[60+index*10,24],"repair_cell":[67+index*10,24],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
+		LiftController.initialize(world.facts.connectors[id])
 	HospitalFactory._add_staff(world,"reach_blocker","出口人物","cleaner",[61,24],content)
 	world.touch()
 	var validation: String = world.validate(content)
@@ -192,12 +160,21 @@ func _reachability_boundary(content: HospitalContent) -> Dictionary:
 	var same_floor: Array = world.facts.actors.gather_patient_0.location.cell.duplicate()
 	var same_floor_ok: bool = live.can_reach(world,"gather_patient_0",2,same_floor,[],{},true)==bool(live.route(world,"gather_patient_0",2,same_floor,[],{},true).ok)
 	var outside: bool = live.can_reach(world,"gather_patient_0",2,[200,200],[],{},true)
-	return {"passed":passed and move_reason.is_empty() and steps>0 and steps<100 and recovered and complete.ok and same_floor_ok and not outside and world.validate(content).is_empty(),"validation":validation,"queries":results,"real_exit_steps":steps,"recovered_after_real_walk":recovered and complete.ok,"same_floor_boolean_equal":same_floor_ok,"outside_rejected":not outside}
+	# The same floor leg can quote a later dispatch. It retains exact travel
+	# time and reports the new tick. Fractional goals still include their stub.
+	var costs_match: bool = true
+	for destination: Array in [[65,27],[65.5,27]]:
+		var first: Dictionary = live.travel_quote(world,"reach_blocker",1,destination)
+		world.facts.sim_tick+=1
+		var warm: Dictionary = live.travel_quote(world,"reach_blocker",1,destination)
+		var cold: Dictionary = HospitalSpace.new(content).route_cost(world,"reach_blocker",1,destination)
+		costs_match = costs_match and first.ok and warm==cold and warm.quoted_tick==world.sim_tick
+	return {"passed":passed and move_reason.is_empty() and steps>0 and steps<100 and recovered and complete.ok and same_floor_ok and not outside and costs_match and world.validate(content).is_empty(),"validation":validation,"queries":results,"real_exit_steps":steps,"recovered_after_real_walk":recovered and complete.ok,"same_floor_boolean_equal":same_floor_ok,"outside_rejected":not outside,"warm_floor_quote":costs_match}
 
 func _plan_batch_boundary(content: HospitalContent) -> Dictionary:
 	var c: Dictionary = Gathering.new()._context(content,"gp")
-	HospitalFactory._add_room(c.world,{"id":"batch_treatment","type":"treatment","anchor":[46,30],"size":[8,8],"door":{"definition_id":"DR04","edge":"south","offset":3}},content)
-	HospitalFactory._add_facility(c.world,{"id":"batch_machine","definition_id":"M09","anchor":[47,31],"size":content.facility_definition("M09").footprint,"room_id":"batch_treatment"},content)
+	HospitalFactory._add_room(c.world,{"id":"batch_treatment","type":"core:treatment","anchor":[46,30],"size":[8,8],"door":{"definition_id":"core:DR04","edge":"south","offset":3}},content)
+	HospitalFactory._add_facility(c.world,{"id":"batch_machine","definition_id":"core:M09","anchor":[47,31],"size":content.facility_definition("core:M09").footprint,"room_id":"batch_treatment"},content)
 	c.world.facts.staff.gather_worker.abilities.treatment = 2
 	for definition: Dictionary in content.catalog.research: c.world.facts.research.append(definition.id)
 	c.world.touch()
@@ -206,7 +183,7 @@ func _plan_batch_boundary(content: HospitalContent) -> Dictionary:
 	var clinic: Queries = Queries.new(content,c.space)
 	var independent: Array = []
 	for plan: Dictionary in content.catalog.treatment_plans:
-		if plan.disease_id=="D09": independent.append(clinic.selection_quote(c.world,"gather_visit_0",plan.id))
+		if plan.disease_id=="core:D09": independent.append(clinic.selection_quote(c.world,"gather_visit_0",plan.id))
 	var separate_calls: int = clinic.physical_calls
 	clinic.physical_calls = 0
 	var combined: Array = clinic.compare_plans(c.world,"gather_visit_0")
@@ -217,7 +194,7 @@ func _plan_batch_boundary(content: HospitalContent) -> Dictionary:
 	var failed: Array = clinic.compare_plans(c.world,"gather_visit_0")
 	var expected_failed: Array=[]
 	for plan: Dictionary in content.catalog.treatment_plans:
-		if plan.disease_id=="D09": expected_failed.append(clinic.selection_quote(c.world,"gather_visit_0",plan.id))
+		if plan.disease_id=="core:D09": expected_failed.append(clinic.selection_quote(c.world,"gather_visit_0",plan.id))
 	var fresh: bool = not failed.is_empty() and failed==expected_failed
 	var actual_outpatient_rejected: bool=false
 	var standard_surgery_kept: bool=false
@@ -230,6 +207,13 @@ func _plan_batch_boundary(content: HospitalContent) -> Dictionary:
 			fresh=fresh and not quote.ok
 			actual_outpatient_rejected=actual_outpatient_rejected or not quote.ok
 	fresh=fresh and actual_outpatient_rejected and standard_surgery_kept
+	c.world.facts.facilities.batch_machine.open = false
+	var automatic_source: Dictionary = c.world.freeze()
+	clinic.quotes.clear()
+	var automatic: Dictionary = clinic._select_plan(c.world,c.world.facts.visits.gather_visit_0,"gather_worker")
+	var standard_recommendation: bool = automatic.get("plan_id","")=="core:P_D09_SURGERY" and automatic.get("quote_basis","")=="standard_protocol"
+	standard_recommendation = standard_recommendation and automatic.staff_ids.is_empty() and not clinic.quotes.has("gather_worker:core:P_D09_SURGERY") and automatic_source==c.world.freeze()
+	c.world.facts.facilities.batch_machine.open = true
 	# Nominal geometry ignores people; actual structural fit still respects a
 	# different patient's real body. Modes can nest on the same read-only world.
 	c.world.facts.facilities.batch_machine.failed = false
@@ -244,22 +228,22 @@ func _plan_batch_boundary(content: HospitalContent) -> Dictionary:
 		c.space.begin_route_query(c.world,{"nominal":true},false)
 		var nominal: Dictionary = {}
 		var actual: Dictionary = {}
-		if nominal_first: nominal = clinic.plan_quote(c.world,"gather_visit_0","P_D09_COMMON",{"structural_only":true,"ignore_supplies":true})
+		if nominal_first: nominal = clinic.plan_quote(c.world,"gather_visit_0","core:P_D09_COMMON",{"structural_only":true,"ignore_supplies":true})
 		c.space.begin_route_query(c.world,{},false)
-		actual = clinic.plan_quote(c.world,"gather_visit_0","P_D09_COMMON",{"structural_only":true,"ignore_supplies":true})
+		actual = clinic.plan_quote(c.world,"gather_visit_0","core:P_D09_COMMON",{"structural_only":true,"ignore_supplies":true})
 		c.space.end_route_query()
-		if not nominal_first: nominal = clinic.plan_quote(c.world,"gather_visit_0","P_D09_COMMON",{"structural_only":true,"ignore_supplies":true})
+		if not nominal_first: nominal = clinic.plan_quote(c.world,"gather_visit_0","core:P_D09_COMMON",{"structural_only":true,"ignore_supplies":true})
 		c.space.end_route_query()
-		var cold: Dictionary = clinic.plan_quote(c.world,"gather_visit_0","P_D09_COMMON",{"structural_only":true,"ignore_supplies":true})
+		var cold: Dictionary = clinic.plan_quote(c.world,"gather_visit_0","core:P_D09_COMMON",{"structural_only":true,"ignore_supplies":true})
 		var exact: bool = nominal.ok and not actual.ok and actual==cold and blocked_source==c.world.freeze()
 		mode_safe = mode_safe and exact
 		modes.append({"nominal_first":nominal_first,"nominal_ok":nominal.ok,"actual_ok":actual.ok,"actual_matches_cold":actual==cold,"readonly":blocked_source==c.world.freeze()})
-	return {"passed":validation.is_empty() and blocked_validation.is_empty() and mode_safe and combined==independent and combined.size()>=2 and shared_calls>0 and separate_calls>shared_calls and readonly and fresh,"validation":validation,"separate_physical_calls":separate_calls,"same_query_physical_calls":shared_calls,"complete_quotes_equal":combined==independent,"readonly":readonly,"next_query_direct_failure_visible":fresh,"nested_nominal_actual":{"validation":blocked_validation,"both_orders_safe":mode_safe,"observations":modes}}
+	return {"passed":validation.is_empty() and blocked_validation.is_empty() and mode_safe and combined==independent and combined.size()>=2 and shared_calls>0 and separate_calls>shared_calls and readonly and fresh and standard_recommendation,"validation":validation,"separate_physical_calls":separate_calls,"same_query_physical_calls":shared_calls,"complete_quotes_equal":combined==independent,"readonly":readonly,"next_query_direct_failure_visible":fresh,"standard_surgery_recommendation":standard_recommendation,"nested_nominal_actual":{"validation":blocked_validation,"both_orders_safe":mode_safe,"observations":modes}}
 
 func _first_doctor_boundary(content: HospitalContent) -> Dictionary:
 	var c: Dictionary = Gathering.new()._context(content,"gp")
-	HospitalFactory._add_room(c.world,{"id":"later_treatment","type":"treatment","anchor":[46,30],"size":[8,8],"door":{"definition_id":"DR04","edge":"south","offset":3}},content)
-	HospitalFactory._add_facility(c.world,{"id":"later_machine","definition_id":"M09","anchor":[47,31],"size":content.facility_definition("M09").footprint,"room_id":"later_treatment"},content)
+	HospitalFactory._add_room(c.world,{"id":"later_treatment","type":"core:treatment","anchor":[46,30],"size":[8,8],"door":{"definition_id":"core:DR04","edge":"south","offset":3}},content)
+	HospitalFactory._add_facility(c.world,{"id":"later_machine","definition_id":"core:M09","anchor":[47,31],"size":content.facility_definition("core:M09").footprint,"room_id":"later_treatment"},content)
 	HospitalFactory._add_staff(c.world,"later_doctor","可治疗医生","doctor",[36,24],content)
 	c.world.facts.staff.gather_worker.abilities.treatment = 1
 	c.world.facts.staff.later_doctor.abilities.treatment = 3
@@ -271,10 +255,10 @@ func _first_doctor_boundary(content: HospitalContent) -> Dictionary:
 	c.world.facts.staff.gather_worker.schedule[0].pools=["gather_room_0"]
 	c.world.facts.staff.later_doctor.schedule[0].pools=["later_treatment"]
 	var visit: Dictionary = c.world.facts.visits.gather_visit_0
-	var binding: Dictionary = content.definition("treatment_bindings","B_S22_D14_M14")
+	var binding: Dictionary = content.definition("treatment_bindings","core:B_S22_D14_M14")
 	visit.binding_id = binding.id
 	visit.disease_id = binding.disease_id
-	visit.requested_plan_id = "P_D14_COMMON"
+	visit.requested_plan_id = "core:P_D14_COMMON"
 	c.world.facts.actors[visit.actor_id].species_id = binding.species_id
 	c.world.facts.actors[visit.actor_id].body_binding_id = binding.id
 	c.world.touch()

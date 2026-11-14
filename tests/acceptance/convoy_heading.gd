@@ -6,13 +6,12 @@ func _run() -> void:
 	suite.content=HospitalContent.new()
 	var args: PackedStringArray=OS.get_cmdline_user_args()
 	var rows: Array=[]
-	for name: String in ["ground","zero","blocked","portal"]:
+	for name: String in ["ground","zero","blocked"]:
 		if args.size()>1 and not name in args[1].split(","): continue
 		match name:
 			"ground": rows.append(_ground_heading())
 			"zero": rows.append(_stationary_heading(false))
 			"blocked": rows.append(_stationary_heading(true))
-			"portal": rows.append(_portal_heading())
 	var ok: bool=not rows.is_empty()
 	for row: Dictionary in rows:
 		print(JSON.stringify(row))
@@ -26,7 +25,7 @@ func _heading_matches(facing: float, delta: Vector2) -> bool:
 
 func _ground_heading() -> Dictionary:
 	var sim: HospitalSimulation=suite._fixture()
-	suite._add_actor(sim,"leader","S49",[54,72])
+	suite._add_actor(sim,"leader","core:S49",[54,72])
 	var world: WorldState=sim.world
 	world.facts.actors.leader.facing=-PI*0.5
 	sim.space.sync_actor(world,"leader")
@@ -39,7 +38,7 @@ func _ground_heading() -> Dictionary:
 	var restored: bool=false
 	var goals: int=0
 	for goal: Array in [[58,76],[54,76],[54,72]]:
-		var request: String=sim.space.request_group_move(world,"leader",["leader"],{},1,goal)
+		var request: String=sim.space.request_group_move(world,"leader",["leader"],1,goal)
 		if not request.is_empty(): errors.append(request);break
 		for index: int in 150:
 			var actor: Dictionary=world.facts.actors.leader
@@ -80,11 +79,11 @@ func _ground_heading() -> Dictionary:
 
 func _stationary_heading(blocked: bool) -> Dictionary:
 	var sim: HospitalSimulation=suite._fixture()
-	suite._add_actor(sim,"leader","S49",[54,72])
+	suite._add_actor(sim,"leader","core:S49",[54,72])
 	var world: WorldState=sim.world
 	world.facts.actors.leader.facing=-PI*0.5
 	sim.space.sync_actor(world,"leader")
-	var request: String=sim.space.request_group_move(world,"leader",["leader"],{},1,[58,72])
+	var request: String=sim.space.request_group_move(world,"leader",["leader"],1,[58,72])
 	if not request.is_empty(): sim.dispose();return {"case":"singleton_stationary_heading","ok":false,"reason":request}
 	var movement: Dictionary=world.facts.moves.leader
 	# A legal reached checkpoint immediately before the next waypoint. This
@@ -94,7 +93,7 @@ func _stationary_heading(blocked: bool) -> Dictionary:
 	movement.cursor=0
 	movement.route_pending=false
 	if blocked:
-		suite._add_actor(sim,"blocker","S49",[55,72])
+		suite._add_actor(sim,"blocker","core:S49",[55,72])
 		var face: float=sim.space.body_rectangle(world.facts.actors.blocker).position.x
 		world.facts.actors.blocker.location.cell[0]+=55.05-face
 		sim.space.sync_actor(world,"blocker")
@@ -108,58 +107,5 @@ func _stationary_heading(blocked: bool) -> Dictionary:
 	var unchanged: bool=before==world.facts.actors and trail==movement.convoy if blocked else same_pose and ConvoyTrail.regions(trail)==ConvoyTrail.regions(movement.convoy)
 	var after_validation: String=world.validate(suite.content)
 	var result: Dictionary={"case":"singleton_blocked_heading" if blocked else "singleton_zero_motion_heading","ok":validation.is_empty() and after_validation.is_empty() and unchanged and motion.actual_motion==Vector2.ZERO and motion.blocked==blocked,"input_validation":validation,"output_validation":after_validation,"pose_and_trail_unchanged":unchanged,"blocked":motion.blocked,"actual_motion":[motion.actual_motion.x,motion.actual_motion.y]}
-	sim.dispose()
-	return result
-
-func _portal_heading() -> Dictionary:
-	var sim: HospitalSimulation=suite._transit_fixture()
-	var world: WorldState=sim.world
-	var connection: Dictionary=world.facts.connectors[suite._connection(sim)]
-	var seeded: Dictionary=_seed(sim,connection,1,2,1)
-	if not seeded.ok: sim.dispose();return {"case":"singleton_portal_heading","ok":false,"reason":seeded.reason}
-	world.facts.actors.leader.facing=-PI*0.5
-	sim.space.sync_actor(world,"leader")
-	var entry: Array=world.facts.actors.leader.location.cell.duplicate()
-	HospitalTransit.begin(sim.space,world,world.facts.actors.leader,seeded.movement,seeded.segment)
-	var entered_unchanged: bool=connection.phase=="boarding" and world.facts.actors.leader.location.queue_cell==entry and float(world.facts.actors.leader.facing)==-PI*0.5
-	var errors: Array=[]
-	var restored: Dictionary={}
-	var directions: Dictionary={}
-	var moved_by_phase: Dictionary={}
-	var ticks: int=0
-	var last_facing: float=-PI*0.5
-	for index: int in 150:
-		var actor: Dictionary=world.facts.actors.leader
-		var before: Vector2=ConvoyTrail.point(actor.location.get("queue_cell",actor.location.get("cell",[])))
-		var old_phase: String=connection.phase
-		var old_facing: float=float(actor.facing)
-		var checks: int=int(sim.space.query_counts.get("convoy_leader_checks",0))
-		suite._movement_tick(sim)
-		ticks+=1
-		actor=world.facts.actors.leader
-		var delta: Vector2=ConvoyTrail.point(actor.location.get("queue_cell",actor.location.get("cell",[])))-before
-		var attempts: int=int(sim.space.query_counts.get("convoy_leader_checks",0))-checks
-		if attempts>1 or delta.length()>sim.space.walking_speed(actor)*WorldState.TICK_SECONDS+0.0001: errors.append("Portal permission or walking budget exceeded")
-		if delta.length()>0.000001:
-			if attempts!=1 or not _heading_matches(float(actor.facing),delta): errors.append("Heading differs from actual portal tangent")
-			directions[str(delta.normalized())]=true
-			moved_by_phase[old_phase]=true
-			last_facing=float(actor.facing)
-		elif float(actor.facing)!=old_facing: errors.append("Stationary portal handoff changed heading")
-		var validation: String=world.validate(suite.content)
-		if not validation.is_empty(): errors.append(validation)
-		if connection.phase in ["boarding","riding","alighting"] and not restored.has(connection.phase):
-			var phase: String=connection.phase
-			var saved: Dictionary=world.freeze()
-			var facing: float=float(actor.facing)
-			sim.dispose()
-			sim=HospitalSimulation.new(WorldState.new(saved),suite.content)
-			world=sim.world
-			connection=world.facts.connectors[suite._connection(sim)]
-			restored[phase]=float(world.facts.actors.leader.facing)==facing and world.validate(suite.content).is_empty()
-			if not restored[phase]: errors.append("Portal heading did not survive fresh runtime")
-		if not errors.is_empty() or connection.phase=="idle": break
-	var exited: bool=connection.phase=="idle" and sim.space.at(world,"leader",2,seeded.plan.egress) and float(world.facts.actors.leader.facing)==last_facing
-	var result: Dictionary={"case":"singleton_portal_heading","ok":errors.is_empty() and entered_unchanged and exited and directions.size()==2 and moved_by_phase.has("boarding") and moved_by_phase.has("alighting") and restored.size()==3,"errors":errors,"entry_preserves_pose":entered_unchanged,"actual_exit_preserves_heading":exited,"directions":directions.keys(),"moving_phases":moved_by_phase.keys(),"restored":restored,"ticks":ticks}
 	sim.dispose()
 	return result

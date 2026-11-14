@@ -5,15 +5,15 @@ func _movement(suite: RefCounted) -> Dictionary:
 	var observations: Array = []
 	for mode: String in ["plain","body_blocker","reserved_goal"]:
 		var sim: HospitalSimulation = suite._fixture()
-		suite._command(sim,"build_facility",{"id":"real_guidance","definition_id":"M37" if mode=="reserved_goal" else "SE01","floor_id":1,"cell":[49,78] if mode=="reserved_goal" else [49,79]})
-		suite._add_actor(sim,"guide_walker","S49",[35,80])
+		suite._command(sim,"build_facility",{"id":"real_guidance","definition_id":"core:M37" if mode=="reserved_goal" else "core:SE01","floor_id":1,"cell":[49,78] if mode=="reserved_goal" else [49,79]})
+		suite._add_actor(sim,"guide_walker","core:S49",[35,80])
 		var goal: Array = sim.space.facility_layout(sim.world,"real_guidance").patient_cell
 		var prime: Dictionary = sim.space.route(sim.world,"guide_walker",1,goal)
 		var initial_hits: int = int(sim.space.query_counts.static_path_hits)
-		if mode=="body_blocker": suite._add_actor(sim,"guide_blocker","S49",[42,80])
+		if mode=="body_blocker": suite._add_actor(sim,"guide_blocker","core:S49",[42,80])
 		var reserved: String = ""
 		if mode=="reserved_goal":
-			suite._add_actor(sim,"guide_owner","S49",sim.space.facility_layout(sim.world,"real_guidance").repair_cell)
+			suite._add_actor(sim,"guide_owner","core:S49",sim.space.facility_layout(sim.world,"real_guidance").repair_cell)
 			reserved = sim.space.reserve_facility(sim.world,"real_guidance","guide_owner","guide_owner")
 		var real_reservation: bool = mode!="reserved_goal" or sim.world.facts.adaptations.has("real_guidance") and not sim.space.at(sim.world,"guide_owner",1,goal)
 		var requested: String = sim.space.request_floor_move(sim.world,"guide_walker",1,goal)

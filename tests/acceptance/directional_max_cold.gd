@@ -14,42 +14,15 @@ func finished(s:HospitalSimulation,targets:Dictionary)->bool:
 func stages(s:HospitalSimulation)->Array[String]:
  var result:Array[String]=[]
  for lift:Dictionary in s.world.facts.connectors.values():
-  for group:Dictionary in lift.get("passenger_groups",[]):
-   for portal:Dictionary in group.get("companion_portals",{}).values():
-    var cursor:int=int(portal.cursor)
-    var frames:Array=portal.plan[portal.stage]
-    if cursor>0 and cursor<frames.size():result.append("family_"+str(portal.stage)+"_partial")
-    if cursor==frames.size():result.append("family_"+str(portal.stage)+"_complete")
- for move:Dictionary in s.world.facts.moves.values():
-  var portal:Dictionary=move.get("convoy",{}).get("portal",{})
-  var plan:Dictionary=portal.get("plan",{})
-  if plan.get("mode","")!="articulated":continue
-  var actor:Dictionary=s.world.facts.actors[move.actor_id]
-  if actor.location.kind!="transit":continue
-  var c:Dictionary=s.world.facts.connectors[actor.location.connector_id]
-  if c.phase in ["idle","riding"]:result.append("convoy_"+c.phase);continue
-  var stage:String=str(portal.get("stage",""))
-  var frames:Array=plan.get(stage,[])
-  var cursor:int=int(portal.get("cursor",0))
-  if not frames.is_empty():
-   var frame:Dictionary=frames[clampi(cursor-1,0,frames.size()-1)]
-   result.append(stage+"_"+str(frame.get("moving_actor_id",move.actor_id)))
-   if cursor>=frames.size():result.append(stage+"_complete")
+  if not lift.passenger_groups.any(func(g:Dictionary)->bool:return "max_family" in g.members): continue
+  if lift.phase in ["idle","boarding","riding","alighting"]: result.append(lift.phase)
  return result
 func invalid_loaded_idle(facts:Dictionary)->Dictionary:
- var changed:Dictionary=facts.duplicate(true);var changed_owner:String=""
- for move:Dictionary in changed.moves.values():
-  var portal:Dictionary=move.get("convoy",{}).get("portal",{})
-  var plan:Dictionary=portal.get("plan",{})
-  if plan.get("mode","")!="articulated":continue
-  portal.cursor=0
-  for id:String in move.members:
-   changed.actors[id].location.queue_cell=plan.initial_poses[id].cell.duplicate()
-   changed.actors[id].facing=plan.initial_poses[id].facing
-  changed_owner=move.actor_id;break
+ var changed:Dictionary=facts.duplicate(true)
+ changed.actors.max_family.location.crossing_cell=[37.0,75.0]
  var bad:=HospitalSimulation.new(WorldState.new(changed),content)
  var reason:String=bad.world.validate(content);bad.dispose()
- return {"owner":changed_owner,"rejected":not changed_owner.is_empty() and not reason.is_empty(),"reason":reason,"scope":"Consistent initial handoff poses illegally substituted into actual loaded-idle snapshot"}
+ return {"rejected":not reason.is_empty(),"reason":reason}
 func run()->void:
  var args:=OS.get_cmdline_user_args()
  if args.size()!=3:push_error("Expected raw input facts, target metadata JSON, fresh output directory");quit(2);return
@@ -89,7 +62,7 @@ func run()->void:
    save_facts(key+"-restored-final",restored.world.freeze())
    details.append({"stage":key,"exact_restore":exact,"completed":done,"validation":validation,"same_final":restored.world.freeze()==final,"tick":restored.world.sim_tick})
    restored.dispose()
- var negative:Dictionary=invalid_loaded_idle(snapshots.convoy_idle) if snapshots.has("convoy_idle") else {"rejected":false,"reason":"No real loaded-idle snapshot"}
- var report:Dictionary={"negative_loaded_idle":negative,"ok":negative.rejected and complete and errors.is_empty() and snapshots.size()>=6 and details.all(func(d:Dictionary)->bool:return d.exact_restore and d.completed and d.validation.is_empty() and d.same_final),"completed":complete,"errors":errors,"initial_validation":initial_error,"stages":snapshots.keys(),"details":details,"metadata":meta,"step_bound":LIMIT,"input_sha256":FileAccess.get_sha256(args[0]),"scope":"Actual max-body spatial handoff and complete raw-facts cold replay; not clinical treatment or performance proof"}
+ var negative:Dictionary=invalid_loaded_idle(snapshots.idle) if snapshots.has("idle") else {"rejected":false,"reason":"No real loaded-idle snapshot"}
+ var report:Dictionary={"negative_loaded_idle":negative,"ok":negative.rejected and complete and errors.is_empty() and snapshots.size()==4 and details.all(func(d:Dictionary)->bool:return d.exact_restore and d.completed and d.validation.is_empty() and d.same_final),"completed":complete,"errors":errors,"initial_validation":initial_error,"stages":snapshots.keys(),"details":details,"metadata":meta,"step_bound":LIMIT,"input_sha256":FileAccess.get_sha256(args[0]),"scope":"Actual max-body spatial handoff and complete raw-facts cold replay; not clinical treatment or performance proof"}
  FileAccess.open(output.path_join("result.json"),FileAccess.WRITE).store_string(JSON.stringify(report,"\t"))
  print(JSON.stringify(report));quit(0 if report.ok else 1)

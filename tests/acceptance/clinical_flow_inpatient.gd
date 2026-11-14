@@ -15,7 +15,7 @@ func run(t, database: HospitalContent, selected: Array = []) -> void:
 	_dispose_simulations()
 
 func _tables(c: Dictionary, open_for_work: bool) -> void:
-	for id: String in c.world.facility_ids("EQ01"): c.world.facts.facilities[id].open=open_for_work
+	for id: String in c.world.facility_ids("core:EQ01"): c.world.facts.facilities[id].open=open_for_work
 	c.world.touch(false)
 
 func _case_13(t) -> void:
@@ -43,9 +43,8 @@ func _admit_without_installed_or(t) -> Dictionary:
 		var staff: Dictionary=world.facts.staff[id]
 		if staff.role=="doctor": doctors.append(id)
 		if staff.role in ["doctor","nurse"]:
-			staff.personality_id="DP05"
+			staff.personality_id="core:DP05"
 			staff.schedule=_schedule("outpatient" if staff.role=="doctor" else "work")
-			if staff.role=="nurse": staff.base_prepared=false
 	for index: int in doctors.size():
 		var doctor: Dictionary=world.facts.staff[doctors[index]]
 		doctor.schedule=_schedule("outpatient",["room_gp" if index==0 else "room_physical"]) if index<2 else _schedule("rest")
@@ -53,36 +52,56 @@ func _admit_without_installed_or(t) -> Dictionary:
 	for definition: Dictionary in _content.catalog.research: world.facts.research.append(definition.id)
 	_add_layout(world,"or_standard","clin_or",[33,65])
 	_add_layout(world,"ward_two_beds","clin_ward",[45,65])
-	_add_worker(world,"clin_surgeon","doctor",[34,75],"rest",{"diagnosis":1,"treatment":1,"care":0,"surgery":2},"DT02")
-	_add_worker(world,"clin_anesthesia","doctor",[38,75],"rest",{"diagnosis":1,"treatment":1,"care":0,"surgery":2},"DT02")
+	_add_worker(world,"clin_surgeon","doctor",[34,75],"rest",{"diagnosis":1,"treatment":1,"care":0,"surgery":2},"core:DT02")
+	_add_worker(world,"clin_anesthesia","doctor",[38,75],"rest",{"diagnosis":1,"treatment":1,"care":0,"surgery":2},"core:DT02")
 	_add_worker(world,"clin_or_nurse","nurse",[42,75],"rest",{"diagnosis":1,"treatment":0,"care":1,"surgery":1})
 	world.facts.staff.clin_or_nurse.certificates=["q_or","q_ward"]
-	_add_worker(world,"clin_cover","nurse",[46,72],"work",{"diagnosis":1,"treatment":0,"care":1,"surgery":0},"DT01","clin_ward")
+	_add_worker(world,"clin_cover","nurse",[46,72],"work",{"diagnosis":1,"treatment":0,"care":1,"surgery":0},"core:DT01","clin_ward")
 	_add_worker(world,"clin_round","doctor",[51,72],"outpatient",{"diagnosis":2,"treatment":1,"care":0,"surgery":0})
 	var gp_abilities: Dictionary=world.facts.staff[doctors[0]].abilities.duplicate(true)
 	var simulation:=HospitalSimulation.new(world,_content)
 	_simulations.append(simulation)
 	var c: Dictionary={"world":world,"sim":simulation,"serial":0,"visit_id":"","doctors":doctors,"started":{},"beats":{},"group_seen":false,"errors":[],"fixture_ready":true,"clinical_scenario":true}
-	_command(c,"set_intake_open",{"open":false})
+	_command(c,"arrivals_intake",{"open":false})
 	_command(c,"tutorial_set_enabled",{"enabled":false})
-	_command(c,"set_auto_restock",{"enabled":false})
+	_command(c,"supply_auto",{"enabled":false})
 	var checks: Dictionary={"before_first_step":world.sim_tick==0 and world.facts.visits.is_empty()}
 	var stored: Array=[]
-	for id: String in world.facility_ids("EQ01"):
+	for id: String in world.facility_ids("core:EQ01"):
 		var result: CommandResult=_command(c,"build_store",{"target_id":id})
 		stored.append(result.to_record())
 		checks["store_"+id]=result.accepted and world.sim_tick==0
-	checks.no_actual_or=world.facility_ids("EQ01").is_empty()
+	checks.no_actual_or=world.facility_ids("core:EQ01").is_empty()
 	checks.qualified_team_offshift=["clin_surgeon","clin_anesthesia","clin_or_nurse"].all(func(id: String)->bool:return world.facts.staff[id].schedule[0].kind=="rest")
 	checks.real_ward_coverage=await flow_until(t,c,func()->bool:return _ward_nurse_return_state(c).ready,1200)
 	flow_exact_draw(world,"treatment",9999)
-	checks.real_entry=_arrive(c,"B_S13_D09_M09","P_D09_SURGERY")
+	checks.real_entry=_arrive(c,"core:B_S13_D09_M09","core:P_D09_SURGERY")
 	if not checks.real_entry: return {"checks":checks,"stored":stored}
 	checks.real_gp_diagnosis=await flow_until(t,c,func()->bool:return flow_visit(c).diagnosis.get("state","")=="diagnosed" and str(flow_visit(c).phase).begins_with("wait_"),3000)
 	checks.original_gp_abilities=world.facts.staff[doctors[0]].abilities==gp_abilities and int(gp_abilities.diagnosis)==1
-	var selected: CommandResult=_command(c,"clinical_select_plan",{"visit_id":c.visit_id,"plan_id":"P_D09_SURGERY"})
+	var selected: CommandResult=_command(c,"clinical_select_plan",{"visit_id":c.visit_id,"plan_id":"core:P_D09_SURGERY"})
 	checks.legal_surgery_selected=selected.accepted
+	var panel := HospitalWardPanel.new()
+	panel.simulation=c.sim
+	panel.build_controls()
+	panel._visit_id=c.visit_id
+	var bed_index := -1
+	checks.held_on_referral=selected.accepted and await flow_until(t,c,func()->bool:return flow_guide(c).get("phase","")=="destination" and flow_guide(c).get("target_id","")!="" and flow_stay(c).get("phase","")=="admitting",2400)
+	if checks.held_on_referral:
+		var held: Dictionary=flow_stay(c)
+		var in_transit: String=panel._details()
+		for index: int in panel._beds.item_count:
+			if panel._beds.get_item_metadata(index)==held.bed_id: bed_index=index
+		checks.panel_shows_incoming="已安排，患者在途" in in_transit and bed_index>=0 and "已安排，患者在途" in panel._beds.get_item_text(bed_index)
+		checks.not_yet_in_bed=held.bed_id==flow_guide(c).target_id and not held.has("admitted_tick") and not held.has("companion_qualified") and not world.facts.actors[flow_visit(c).actor_id].has("support_facility_id")
+		var other: Dictionary=flow_restore(flow_freeze(c))
+		checks.hold_restored=flow_stay(other).bed_id==held.bed_id and other.world.validate(_content).is_empty()
+		checks.other_patient_cannot_take_bed=_arrive(other) and not other.sim.clinic._compatible_bed(other.world,flow_visit(other),int(world.facts.facilities[held.bed_id].floor_id),[],false,held.bed_id).ok
+		checks.reached_ward_before_call=await flow_until(t,c,func()->bool:return flow_guide(c).get("phase","")=="ready" and flow_stay(c).get("phase","")=="admitting",2400)
 	checks.real_admission=selected.accepted and await flow_until(t,c,func()->bool:return flow_stay(c).has("admitted_tick") and flow_stay(c).get("phase","")=="waiting_surgery",2400)
+	var after_arrival: String=panel._details()
+	checks.panel_shows_admission=checks.real_admission and "在病房等待手术安排" in after_arrival and bed_index>=0 and not "已安排，患者在途" in panel._beds.get_item_text(bed_index)
+	panel.free()
 	var admitted: Dictionary=flow_stay(c).duplicate(true)
 	if checks.real_admission: await flow_steps(t,c,3100)
 	checks.same_waiting_bed=checks.real_admission and flow_stay(c).get("id","")==admitted.get("id","") and flow_stay(c).get("bed_id","")==admitted.get("bed_id","") and flow_stay(c).get("phase","")=="waiting_surgery" and world.facts.actors[flow_visit(c).actor_id].get("support_facility_id","")==admitted.get("bed_id","")
@@ -107,7 +126,7 @@ func _case_14(t) -> void:
 		seen.bed_held=seen.bed_held and flow_stay(c).get("bed_id","")==original.bed_id,3600)
 	checks.actual_operative_arrival=started and seen.transit and seen.or_floor
 	if not started: flow_check(t,"CLFLOW-14",checks,c,{"observed":seen,"preparation_trace":flow_preparation_trace_result(preparation_trace)});return
-	checks.or_layer_has_no_guidance=c.world.facility_ids("SE01").all(func(id: String)->bool:return int(c.world.facts.facilities[id].floor_id)!=2)
+	checks.or_layer_has_no_guidance=c.world.facility_ids("core:SE01").all(func(id: String)->bool:return int(c.world.facts.facilities[id].floor_id)!=2)
 	var returned: bool=await flow_watch(t,c,func()->bool:return flow_stay(c).get("phase","")=="recovery",func()->void:
 		seen.wake=seen.wake or not _session(c,"wake").is_empty()
 		seen.bed_held=seen.bed_held and flow_stay(c).get("bed_id","")==original.bed_id
@@ -115,17 +134,22 @@ func _case_14(t) -> void:
 			if patient in move.get("members",[]) and move.get("members",[]).size()>1: seen.escort=true,5000)
 	checks.real_wake_and_escort=returned and seen.wake and seen.escort
 	checks.same_reserved_bed=returned and seen.bed_held and flow_stay(c).id==original.id and c.world.facts.actors[patient].get("support_facility_id","")==original.bed_id and int(c.world.facts.actors[patient].location.floor_id)==1
-	flow_check(t,"CLFLOW-14",checks,c,{"observed":seen,"preparation_trace":flow_preparation_trace_result(preparation_trace)})
+	var details: Dictionary={"observed":seen,"preparation_trace":flow_preparation_trace_result(preparation_trace)}
+	if not returned:
+		var escort_id: String=str(flow_stay(c).escort_id)
+		details.transfer={"patient":c.world.facts.actors[patient],"patient_move":c.world.facts.moves.get(patient,{}),"escort":c.world.facts.actors[escort_id],"escort_move":c.world.facts.moves.get(escort_id,{}),"lift":c.world.facts.connectors.clin_lift}
+	flow_check(t,"CLFLOW-14",checks,c,details)
 
 func _case_15(t) -> void:
 	var base: Dictionary=await flow_boundary(t,"before_surgery")
 	var checks: Dictionary={"actual_gathered_boundary":not base.is_empty()}
 	if base.is_empty(): flow_check(t,"CLFLOW-15",checks);return
-	var day: Dictionary=flow_clock_boundary(base,11999)
+	var day_start: int=base.world.sim_tick/WorldState.TICKS_PER_DAY*WorldState.TICKS_PER_DAY
+	var day: Dictionary=flow_clock_boundary(base,day_start+11999)
 	flow_exact_draw(day.world,"treatment",0)
 	_tick(day)
 	checks.day_started=not _session(day,"surgery").is_empty() and flow_visit(day).attempt_ids.size()==1
-	var night: Dictionary=flow_clock_boundary(base,12000)
+	var night: Dictionary=flow_clock_boundary(base,day_start+12000)
 	_tick(night)
 	checks.night_not_started=_session(night,"surgery").is_empty() and flow_visit(night).attempt_ids.is_empty() and night.world.facts.preparations.is_empty()
 	checks.night_returns_original_bed=await flow_until(t,night,func()->bool:return flow_stay(night).get("phase","")=="waiting_surgery",2200)
@@ -187,7 +211,7 @@ func _case_17(t) -> void:
 		var first: Dictionary=c.world.facts.attempts[flow_visit(c).attempt_ids[0]]
 		checks["first_failed_"+str(repeat_surgery)]=not first.result
 		if repeat_surgery:
-			for id: String in c.world.facility_ids("M09"): c.world.facts.facilities[id].intake_open=false
+			for id: String in c.world.facility_ids("core:M09"): c.world.facts.facilities[id].intake_open=false
 		var safety: Dictionary={"returned":false,"care":false,"recovery_done":false,"no_early_retry":true}
 		var settled: bool=await flow_watch(t,c,func()->bool:return flow_visit(c).get("result_receipt",{}).get("attempt_id","")==first.id,func()->void:
 			var stay: Dictionary=flow_stay(c)
@@ -227,7 +251,7 @@ func _decision_evidence(c: Dictionary) -> Dictionary:
 	var doctor: Dictionary=c.world.facts.staff.get(doctor_id,{})
 	var personality: Dictionary=_content.definition("doctor_personalities",str(doctor.get("personality_id","")))
 	var ordinary: Dictionary={}
-	for id: String in c.world.facility_ids("M09"): ordinary[id]={"open":c.world.facts.facilities[id].get("open",true),"intake_open":c.world.facts.facilities[id].get("intake_open",true),"failed":c.world.facts.facilities[id].failed}
+	for id: String in c.world.facility_ids("core:M09"): ordinary[id]={"open":c.world.facts.facilities[id].get("open",true),"intake_open":c.world.facts.facilities[id].get("intake_open",true),"failed":c.world.facts.facilities[id].failed}
 	return {"tick":c.world.sim_tick,"actual_decision":decision,"protocol_kind":protocol.get("kind",""),"visit_phase":visit.phase,"stay":flow_stay(c).duplicate(true),"attempt_ids":visit.attempt_ids.duplicate(),"strategy":c.world.facts.get("plan_strategy","doctor"),"doctor_id":doctor_id,"doctor_abilities":doctor.get("abilities",{}).duplicate(),"personality_id":doctor.get("personality_id",""),"personality_weights":personality.get("weights",{}).duplicate(),"ordinary_equipment":ordinary,"selection_source":{"reconsider":"game/clinic/clinical_flow.gd:reconsider/choose_plan","scoring":"game/clinic/clinical_runtime.gd:_select_plan_in_query","ordering":"game/clinic/clinical_runtime.gd:_choose_plan"}}
 
 func _case_18(t) -> void:
@@ -247,7 +271,7 @@ func _case_18(t) -> void:
 	var original_rng: Dictionary=c.world.facts.rng.duplicate(true)
 	var before_quote: Dictionary=c.world.freeze()
 	var quote: Dictionary=c.sim.clinic.plan_quote(c.world,c.visit_id,str(flow_visit(c).plan_decision.plan_id))
-	var tables: Array=c.world.facility_ids("EQ01")
+	var tables: Array=c.world.facility_ids("core:EQ01")
 	var table_id: String=str(quote.get("facility_id",tables[0] if not tables.is_empty() else ""))
 	var layout: Dictionary=c.sim.space.facility_layout(c.world,table_id) if not table_id.is_empty() else {}
 	var travel: Dictionary=c.sim.space.travel_quote(c.world,patient,int(layout.floor_id),layout.patient_cell) if not layout.is_empty() else {"ok":false,"reason":"缺少真实手术台患者位"}
@@ -291,7 +315,7 @@ func _case_26(t) -> void:
 	for bed_fault: bool in [true,false]:
 		var c: Dictionary=flow_restore(flow_freeze(base))
 		if bed_fault:
-			for id: String in c.world.facility_ids("EQ05"): c.world.facts.facilities[id].failed=true
+			for id: String in c.world.facility_ids("core:EQ05"): c.world.facts.facilities[id].failed=true
 		else: _all_rest(c.world,"nurse")
 		var limit: int=1200 if bed_fault else 3000
 		var bed_events: Array=[]
@@ -321,7 +345,7 @@ func _case_26(t) -> void:
 
 func _persistent_bed_fault(t, base: Dictionary) -> Dictionary:
 	var c: Dictionary=flow_restore(flow_freeze(base))
-	var beds: Array=c.world.facility_ids("EQ05").duplicate()
+	var beds: Array=c.world.facility_ids("core:EQ05").duplicate()
 	for id: String in beds: c.world.facts.facilities[id].failed=true
 	var checks: Dictionary={"faulted_beds_present":not beds.is_empty()}
 	var commands: Array=[]
@@ -378,7 +402,7 @@ func _observe_fault_work(c: Dictionary, events: Array, observed: Dictionary, wor
 
 func _fault_outcome(c: Dictionary) -> Dictionary:
 	var beds: Dictionary={}
-	for id: String in c.world.facility_ids("EQ05"): beds[id]={"failed":c.world.facts.facilities[id].failed,"condition":c.world.facts.facilities[id].get("condition",-1.0)}
+	for id: String in c.world.facility_ids("core:EQ05"): beds[id]={"failed":c.world.facts.facilities[id].failed,"condition":c.world.facts.facilities[id].get("condition",-1.0)}
 	var entries: Array=[]
 	for entry: Dictionary in c.world.facts.ledger.entries.values():
 		if entry.component in ["ward","cure"]: entries.append(entry.duplicate(true))
@@ -387,12 +411,12 @@ func _fault_outcome(c: Dictionary) -> Dictionary:
 func _observe_bed_condition(c: Dictionary, events: Array, observed: Dictionary) -> void:
 	var state: Dictionary={"beds":{},"jobs":{}}
 	var details: Dictionary={"tick":c.world.sim_tick,"beds":{},"jobs":{}}
-	for id: String in c.world.facility_ids("EQ05"):
+	for id: String in c.world.facility_ids("core:EQ05"):
 		state.beds[id]=c.world.facts.facilities[id].failed
 		details.beds[id]={"failed":c.world.facts.facilities[id].failed,"condition":c.world.facts.facilities[id].get("condition",-1.0)}
 	for id: String in c.world.facts.get("maintenance",{}).get("jobs",{}):
 		var job: Dictionary=c.world.facts.maintenance.jobs[id]
-		if not c.world.facts.facilities.get(str(job.get("facility_id","")),{}).get("definition_id","")=="EQ05": continue
+		if not c.world.facts.facilities.get(str(job.get("facility_id","")),{}).get("definition_id","")=="core:EQ05": continue
 		state.jobs[id]=job.get("phase","")
 		details.jobs[id]=job.duplicate(true)
 	var signature: String=JSON.stringify(state,"",true,true)
@@ -420,6 +444,7 @@ func _case_27(t) -> void:
 	var rng: Dictionary=c.world.facts.rng.arrival.duplicate(true)
 	checks.family_save=_roundtrip(c).get("ok",false)
 	checks.progress_preserved=family and int(c.sim.clinic.visitors._role(c.world,c.visit_id,"ward_visit").get("remaining_ticks",-2))==left and flow_stay(c).companion_actor_id==companion and c.world.facts.rng.arrival==rng
+	_next_inpatient_day(c)
 	_tables(c,true)
 	c.world.facts.staff.clin_surgeon.abilities.treatment=2
 	flow_exact_draw(c.world,"treatment",9999)
@@ -428,12 +453,13 @@ func _case_27(t) -> void:
 	var first: String=str(flow_visit(c).attempt_ids[0])
 	checks.first_recovery=await flow_until(t,c,func()->bool:return flow_visit(c).get("result_receipt",{}).get("attempt_id","")==first,6000)
 	checks.same_stay_after_failure=flow_stay(c).get("id","")==original_stay and flow_stay(c).get("bed_id","")==original_bed and flow_stay(c).get("companion_actor_id","")==companion
-	checks.second_surgery_selected=_command(c,"clinical_select_plan",{"visit_id":c.visit_id,"plan_id":"P_D09_SURGERY"}).accepted
+	checks.second_surgery_selected=_command(c,"clinical_select_plan",{"visit_id":c.visit_id,"plan_id":"core:P_D09_SURGERY"}).accepted
 	flow_exact_draw(c.world,"treatment",0)
 	checks.second_started=await flow_until(t,c,func()->bool:return flow_visit(c).attempt_ids.size()==2,3000)
 	if checks.second_started:
 		# The crossing-night input contains a genuinely started second Attempt.
-		c=flow_clock_boundary(c,12000)
+		var day_start: int=c.world.sim_tick/WorldState.TICKS_PER_DAY*WorldState.TICKS_PER_DAY
+		c=flow_clock_boundary(c,day_start+12000)
 		var commitments: Dictionary=_commitments(c.world.facts.attempts)
 		checks.cross_night_save=_roundtrip(c).get("ok",false)
 		checks.frozen_after_save=_commitments(c.world.facts.attempts)==commitments and flow_stay(c).get("bed_id","")==original_bed and flow_stay(c).get("companion_actor_id","")==companion
@@ -449,6 +475,7 @@ func _case_29(t) -> void:
 	t.preparation_elapsed(prefix_started)
 	var checks: Dictionary={"actual_graded_admission":flow_stay(c).has("admitted_tick") and flow_stay(c).get("phase","")=="waiting_surgery"}
 	if not checks.actual_graded_admission: flow_check(t,"CLFLOW-29",checks,c);return
+	_next_inpatient_day(c)
 	var stay_id: String=str(flow_stay(c).id)
 	var first_bed: String=str(flow_stay(c).bed_id)
 	flow_exact_draw(c.world,"treatment",9999)
@@ -464,7 +491,7 @@ func _case_29(t) -> void:
 	var care: Dictionary=_session(c,"care").duplicate(true)
 	checks.original_care_work=int(care.get("total_ticks",0))==80 and int(care.get("remaining_ticks",0))==60
 	var other_bed: String=""
-	for id: String in c.world.facility_ids("EQ05"):
+	for id: String in c.world.facility_ids("core:EQ05"):
 		if id!=first_bed: other_bed=id;break
 	var transfer: CommandResult=_command(c,"clinical_transfer_bed",{"visit_id":c.visit_id,"bed_id":other_bed})
 	checks.real_transfer_accepted=transfer.accepted
@@ -483,7 +510,7 @@ func _case_29(t) -> void:
 	var retry_save: Dictionary=_roundtrip(c)
 	checks.retry_wait_saved=retry_save.get("ok",false)
 	checks.first_bill_once=_income(c,"ward")==60 and _income(c,"cure")==0
-	var selected: CommandResult=_command(c,"clinical_select_plan",{"visit_id":c.visit_id,"plan_id":"P_D09_SURGERY"})
+	var selected: CommandResult=_command(c,"clinical_select_plan",{"visit_id":c.visit_id,"plan_id":"core:P_D09_SURGERY"})
 	checks.second_plan_accepted=selected.accepted
 	flow_exact_draw(c.world,"treatment",0)
 	checks.second_started=selected.accepted and await flow_until(t,c,func()->bool:return flow_visit(c).attempt_ids.size()==2,3000)

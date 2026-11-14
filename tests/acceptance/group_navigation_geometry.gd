@@ -11,7 +11,7 @@ func run_case(source: Dictionary, content: HospitalContent) -> Dictionary:
 	for variant: String in ["authorized","replacement","large_member","fractional","geometry_changed","evicted"]:
 		var member_id: String = "permission_staff" if variant=="authorized" else "permission_other"
 		if variant=="large_member":
-			world.facts.actors[member_id].species_id = "S53"
+			world.facts.actors[member_id].species_id = "core:S53"
 			world.touch()
 		if variant=="geometry_changed":
 			world.facts.floors.overrides["1"].blocked.append([40,90])

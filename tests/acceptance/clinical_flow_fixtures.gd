@@ -24,9 +24,9 @@ func flow_recipes() -> Dictionary:
 		"continuation_outside":{"parent":"review_wait","generator":"flow_generate_continuation_outside","methods":["flow_schedule"]},
 		"continuation_second_outside":{"parent":"continuation_outside","generator":"flow_generate_second_outside","methods":["flow_schedule","flow_outside_return_input"]},
 		"outpatient_started":{"parent":"diagnosed","generator":"flow_generate_outpatient_start"},
-		"inpatient_wait":{"generator":"flow_generate_inpatient","arguments":[1],"methods":["_surgery_queue"]},
-		"cross_floor_inpatient":{"generator":"flow_generate_inpatient","arguments":[2],"methods":["_surgery_queue"]},
-		"third_floor_inpatient":{"generator":"flow_generate_inpatient","arguments":[3],"methods":["_surgery_queue"]},
+		"inpatient_wait":{"generator":"flow_generate_inpatient","arguments":[1],"methods":["_surgery_queue","_next_inpatient_day","_shift_fixture_ticks","_fixture_arrival_plan"]},
+		"cross_floor_inpatient":{"generator":"flow_generate_inpatient","arguments":[2],"methods":["_surgery_queue","_next_inpatient_day","_shift_fixture_ticks","_fixture_arrival_plan"]},
+		"third_floor_inpatient":{"generator":"flow_generate_inpatient","arguments":[3],"methods":["_surgery_queue","_next_inpatient_day","_shift_fixture_ticks","_fixture_arrival_plan"]},
 		"before_surgery":{"parent":"inpatient_wait","generator":"flow_generate_before_surgery"},
 		"surgery_started":{"parent":"before_surgery","generator":"flow_generate_surgery_start"},
 		"ward_recovery":{"parent":"surgery_started","generator":"flow_generate_recovery"}}
@@ -85,9 +85,9 @@ func flow_restore(row: Dictionary) -> Dictionary:
 	c.clinical_scenario=true
 	c.capture_events=true
 	c.errors=[]
-	for key: String in ["started","beats","nursing_handoff_ticks"]:
+	for key: String in ["started","beats"]:
 		if not c.has(key): c[key]={}
-	for key: String in ["event_log","nursing_handoff_not_at_base","doctors"]:
+	for key: String in ["event_log","doctors"]:
 		if not c.has(key): c[key]=[]
 	if not c.has("serial"):
 		c.serial=0
@@ -200,6 +200,7 @@ func flow_generate_inpatient(t, or_floor: int) -> Dictionary:
 	c.clinical_scenario=true
 	c.capture_events=true
 	c.flow_ready=not flow_stay(c).is_empty() and flow_stay(c).get("phase","")=="waiting_surgery" and flow_visit(c).attempt_ids.is_empty()
+	if c.flow_ready: _next_inpatient_day(c)
 	return c
 
 func flow_generate_before_surgery(t, c: Dictionary) -> Dictionary:
@@ -286,19 +287,9 @@ func flow_clock_boundary(c: Dictionary, tick: int) -> Dictionary:
 	# never a replacement for any tested movement, work, wake or recovery.
 	var row: Dictionary=flow_freeze(c)
 	var source_tick: int=int(row.facts.sim_tick)
-	flow_shift_absolute_ticks(row.facts,tick-source_tick)
+	_shift_fixture_ticks(row.facts,tick-source_tick)
 	row.clock_input={"source_tick":source_tick,"start_tick":tick,"absolute_timestamps_shifted":true,"duration_ticks_unchanged":true}
 	return flow_restore(row)
-
-func flow_shift_absolute_ticks(value: Variant, delta: int) -> void:
-	# Keep staff needs, reservations, travel and existing work on one clock;
-	# plural *_ticks are durations and are deliberately not translated.
-	if value is Dictionary:
-		for key: Variant in value.keys():
-			if (str(key)=="tick" or str(key).ends_with("_tick")) and (value[key] is int or value[key] is float) and int(value[key])>=0: value[key]=int(value[key])+delta
-			else: flow_shift_absolute_ticks(value[key],delta)
-	elif value is Array:
-		for child: Variant in value: flow_shift_absolute_ticks(child,delta)
 
 func flow_outside_return_input(c: Dictionary, return_day: int, first_day: int = 0) -> Dictionary:
 	# Only the untested outside interval is prepared. Both source boundaries
@@ -340,16 +331,16 @@ func flow_return_checks(c: Dictionary, before: Dictionary) -> Dictionary:
 		"prior_inside_no_service_retained":c.sim.services.arrivals._inside_elapsed(c.world,visit,int(before.service_tick))==int(before.inside_service_age)+after_entry}
 
 func flow_add_floor(c: Dictionary, last_floor: int = 2) -> void:
-	c.world.facts.floors.height_intervals=[{"first":1,"last":last_floor,"height_m":float(_content.balance.floors.clear_height_m)}]
+
 	c.world.facts.floors.completed_top_floor={HospitalSpace.plot_key([1,2]):last_floor}
 	for floor_id: int in range(2,last_floor+1):
 		c.world.facts.floors.overrides[str(floor_id)]={"plots":[[1,2]],"blocked":[],"wall_edges":[],"doors":[],"paths":[]}
-	c.world.facts.connectors["flow_lift"]={"id":"flow_lift","definition_id":"VC02","first_floor":1,"last_floor":last_floor,"cell":[57,66],"footprint":[4,4],"rotation":0,"anchor":[58,70],"repair_cell":[56,67],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
-	LiftController.ensure(c.world.facts.connectors.flow_lift)
+	c.world.facts.connectors["flow_lift"]={"id":"flow_lift","definition_id":"core:VC03","first_floor":1,"last_floor":last_floor,"cell":[54,64],"footprint":[7,7],"rotation":0,"anchor":[54,71],"repair_cell":[61,71],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
+	LiftController.initialize(c.world.facts.connectors.flow_lift)
 	c.world.touch(true)
 
 func flow_add_worker(c: Dictionary, id: String, role: String, floor_id: int, cell: Array, room_id: String = "") -> void:
-	_add_worker(c.world,id,role,cell,"outpatient" if role=="doctor" else "work",{"diagnosis":2 if role=="doctor" else 1,"treatment":2 if role=="doctor" else 0,"care":1 if role=="nurse" else 0,"surgery":0},"DT02" if role=="doctor" else "DT01",room_id)
+	_add_worker(c.world,id,role,cell,"outpatient" if role=="doctor" else "work",{"diagnosis":2 if role=="doctor" else 1,"treatment":2 if role=="doctor" else 0,"care":1 if role=="nurse" else 0,"surgery":0},"core:DT02" if role=="doctor" else "core:DT01",room_id)
 	# Initial spawn of a new worker, before any participation by that worker.
 	c.world.facts.actors[id].location.floor_id=floor_id
 	c.sim.services.development.ensure(c.world)
@@ -364,9 +355,9 @@ func flow_two_floor_clinic() -> Dictionary:
 	var c: Dictionary=flow_context(false,true)
 	c.world.facts.ledger.opening_balance=1000000
 	flow_add_floor(c)
-	var room: CommandResult=_command(c,"build_room",{"id":"flow_gp_2","room_type_id":"gp","floor_id":2,"origin":[34,66],"size":[10,10],"door":{"definition_id":"DR04","edge":"south","offset":3}})
-	var table: CommandResult=_command(c,"build_facility",{"id":"flow_exam_table","definition_id":"FUR02","floor_id":2,"cell":[38,69],"room_id":"flow_gp_2"})
-	var desk: CommandResult=_command(c,"build_facility",{"id":"flow_guide_2","definition_id":"SE01","floor_id":2,"cell":[47,83]})
+	var room: CommandResult=_command(c,"build_room",{"id":"flow_gp_2","room_type_id":"core:gp","floor_id":2,"origin":[34,66],"size":[10,10],"door":{"definition_id":"core:DR04","edge":"south","offset":3}})
+	var table: CommandResult=_command(c,"build_facility",{"id":"flow_exam_table","definition_id":"core:FUR02","floor_id":2,"cell":[38,69],"room_id":"flow_gp_2"})
+	var desk: CommandResult=_command(c,"build_facility",{"id":"flow_guide_2","definition_id":"core:SE01","floor_id":2,"cell":[47,83]})
 	flow_add_worker(c,"flow_exam_doctor","doctor",2,[54,89],"flow_gp_2")
 	flow_add_worker(c,"flow_guide_nurse_2","nurse",2,[52,92])
 	c.world.facts.staff[c.doctors[0]].abilities.diagnosis=1
@@ -380,11 +371,11 @@ func flow_two_floor_clinic() -> Dictionary:
 func flow_add_exam_room(c: Dictionary) -> bool:
 	if c.world.facts.facilities.has("flow_diagnostic_table"): return true
 	c.world.facts.ledger.opening_balance=1000000
-	var room: CommandResult=_command(c,"build_room",{"id":"flow_diagnostic_room","room_type_id":"treatment","floor_id":1,"origin":[33,65],"size":[10,8],"door":{"definition_id":"DR04","edge":"south","offset":3}})
-	var table: CommandResult=_command(c,"build_facility",{"id":"flow_diagnostic_table","definition_id":"FUR02","floor_id":1,"cell":[37,68],"room_id":"flow_diagnostic_room"})
+	var room: CommandResult=_command(c,"build_room",{"id":"flow_diagnostic_room","room_type_id":"core:treatment","floor_id":1,"origin":[33,65],"size":[10,8],"door":{"definition_id":"core:DR04","edge":"south","offset":3}})
+	var table: CommandResult=_command(c,"build_facility",{"id":"flow_diagnostic_table","definition_id":"core:FUR02","floor_id":1,"cell":[37,68],"room_id":"flow_diagnostic_room"})
 	# FUR02 alone does not activate the treatment-room purpose. The ordinary
 	# treatment body is part of this lawful initial clinical installation.
-	var machine: CommandResult=_command(c,"build_facility",{"id":"flow_diagnostic_room_machine","definition_id":"M37","floor_id":1,"cell":[40,66],"room_id":"flow_diagnostic_room"})
+	var machine: CommandResult=_command(c,"build_facility",{"id":"flow_diagnostic_room_machine","definition_id":"core:M37","floor_id":1,"cell":[40,66],"room_id":"flow_diagnostic_room"})
 	# A room-bound nurse can operate the opened spectrum mode without R11;
 	# the separate qualified doctor also supplies both modes when R11 opens.
 	flow_add_worker(c,"flow_diagnostic_nurse","nurse",1,[61,79],"flow_diagnostic_room")
@@ -396,17 +387,17 @@ func flow_first_b_arrival(t, c: Dictionary) -> bool:
 	if int(c.world.facts.get("research_progress",{}).get("first_profile_b_tick",-1))>=0: return true
 	# R19 is a declared completed-research input. R11 is deliberately absent:
 	# only the following actual B admission opens spectrum for the test.
-	if not "R19" in c.world.facts.research: c.world.facts.research.append("R19")
+	if not "core:R19" in c.world.facts.research: c.world.facts.research.append("core:R19")
 	c.world.touch(false)
-	var prepared: bool=await flow_until(t,c,func()->bool:return c.world.facts.staff.flow_diagnostic_nurse.get("base_prepared",false) and c.world.facts.staff.flow_diagnostic_nurse.get("base_task",{}).is_empty(),900)
+	var prepared: bool=await flow_until(t,c,func()->bool:return c.world.facts.staff.flow_diagnostic_nurse.on_shift and not c.world.facts.staff.flow_diagnostic_nurse.block_new_work,900)
 	if not prepared: return false
-	var guidance: HospitalFloorGuidance=c.sim.services.floor_guidance
+	var guidance: HospitalVisitQueues=c.sim.services.floor_guidance
 	# Warm the unavailable-mode projection with all physical prerequisites
 	# ready, then change only the real B-admission fact, not geometry or staff.
 	var before: Array=guidance._target_ids(c.world,flow_visit(c),"examination").duplicate()
 	var entry_tick: int=c.world.sim_tick
-	var arrival: CommandResult=_command(c,"clinical_arrive",{"arrival_key":"flow-first-b","binding_id":"B_S49_D38_M38","requested_plan_id":"P_D38_COMMON","personality_id":"PP01","expression":"clear"})
-	c.first_b_input={"binding_id":"B_S49_D38_M38","research_prerequisite":"R19","arrival":arrival.to_record(),"entry_tick":entry_tick,"before_open_targets":before}
+	var arrival: CommandResult=_command(c,"clinical_arrive",{"arrival_key":"flow-first-b","binding_id":"core:B_S49_D38_M38","requested_plan_id":"core:P_D38_COMMON","personality_id":"core:PP01","expression":"clear"})
+	c.first_b_input={"binding_id":"core:B_S49_D38_M38","research_prerequisite":"core:R19","arrival":arrival.to_record(),"entry_tick":entry_tick,"before_open_targets":before}
 	if not arrival.accepted: return false
 	var after: Array=guidance._target_ids(c.world,flow_visit(c),"examination").duplicate()
 	c.first_b_input.after_open_targets=after
@@ -429,8 +420,8 @@ func flow_diagnostic(c: Dictionary) -> Dictionary:
 	for id: String in c.world.ids("staff"):
 		var staff: Dictionary=c.world.facts.staff[id]
 		if not staff.role in ["doctor","nurse"]: continue
-		row.staff[id]={"role":staff.role,"abilities":staff.abilities.duplicate(),"on_shift":staff.get("on_shift",false),"pools":c.sim.services.scheduler.assignment(c.world,id,c.sim.services.scheduler.shift_index(c.world)).get("pools",[]),"base_prepared":staff.get("base_prepared",true),"job":staff.get("active_job_id",""),"release":staff.get("clinical_release",{}),"life":staff.get("life_task",{}).get("phase","idle"),"location":c.world.facts.actors[id].location.duplicate(true)}
-	for id: String in c.world.facility_ids("FUR02"):
+		row.staff[id]={"role":staff.role,"abilities":staff.abilities.duplicate(),"on_shift":staff.get("on_shift",false),"pools":c.sim.services.scheduler.assignment(c.world,id,c.sim.services.scheduler.shift_index(c.world)).get("pools",[]),"job":staff.get("active_job_id",""),"release":staff.get("clinical_release",{}),"life":staff.get("life_task",{}).get("phase","idle"),"location":c.world.facts.actors[id].location.duplicate(true)}
+	for id: String in c.world.facility_ids("core:FUR02"):
 		var facility: Dictionary=c.world.facts.facilities[id]
 		var eligibility: Array=[]
 		for staff_id: String in c.world.ids("staff"):
@@ -447,15 +438,15 @@ func flow_diagnostic(c: Dictionary) -> Dictionary:
 func flow_guidance_handoff(c: Dictionary) -> Dictionary:
 	var visit: Dictionary=flow_visit(c)
 	var actor_id: String=str(visit.actor_id)
-	var guidance: HospitalFloorGuidance=c.sim.services.floor_guidance
-	var row: Dictionary={"tick":c.world.sim_tick,"visit":visit.duplicate(true),"guide":flow_guide(c).duplicate(true),"actor":c.world.facts.actors[actor_id].duplicate(true),"move":c.world.facts.moves.get(actor_id,{}).duplicate(true),"need":c.world.facts.waiting_life.needs.get(visit.id,{}).duplicate(true),"need_clock":c.world.facts.waiting_life.clocks.get(visit.id,{}).duplicate(true),"ticket":c.world.facts.tickets.get(str(visit.ticket_id),{}).duplicate(true),"desks":{},"nurses":{}}
-	for id: String in c.world.facility_ids("SE01"):
+	var guidance: HospitalVisitQueues=c.sim.services.floor_guidance
+	var row: Dictionary={"tick":c.world.sim_tick,"visit":visit.duplicate(true),"guide":flow_guide(c).duplicate(true),"actor":c.world.facts.actors[actor_id].duplicate(true),"move":c.world.facts.moves.get(actor_id,{}).duplicate(true),"need":c.world.facts.waiting_life.needs.get(visit.id,{}).duplicate(true),"ticket":c.world.facts.tickets.get(str(visit.ticket_id),{}).duplicate(true),"desks":{},"nurses":{}}
+	for id: String in c.world.facility_ids("core:SE01"):
 		row.desks[id]={"state":c.world.facts.floor_guidance.desks.get(id,{}).duplicate(true),"usable":guidance._desk_usable(c.world,id),"open":guidance._desk_open(c.world,id)}
 	for id: String in c.world.ids("staff"):
 		var staff: Dictionary=c.world.facts.staff[id]
 		if staff.role!="nurse": continue
 		var operators: Dictionary={}
-		for desk_id: String in c.world.facility_ids("SE01"): operators[desk_id]=c.sim.space.guidance_operator_cell(c.world,desk_id,id)
+		for desk_id: String in c.world.facility_ids("core:SE01"): operators[desk_id]=c.sim.space.guidance_operator_cell(c.world,desk_id,id)
 		row.nurses[id]={"ready":guidance._nurse_ready(c.world,id),"job":staff.get("active_job_id",""),"on_shift":staff.get("on_shift",false),"scheduled_kind":staff.get("scheduled_kind",""),"energy":staff.get("energy",0.0),"block_new_work":staff.get("block_new_work",false),"life":staff.get("life_task",{}).duplicate(true),"actor":c.world.facts.actors[id].duplicate(true),"move":c.world.facts.moves.get(id,{}).duplicate(true),"operators":operators}
 	return row
 
@@ -498,18 +489,18 @@ func flow_existing_gp_queue(c: Dictionary, target: String) -> Dictionary:
 	# tested; the returning patient's real journey and FIFO insertion are.
 	var actor_id: String=c.world.new_id("patient")
 	var visit_id: String=c.world.new_id("visit")
-	var actor: Dictionary={"id":actor_id,"name":"原门诊候诊者","species_id":"S49","body_binding_id":"B_S49_D37_M37","location":{"kind":"floor","floor_id":1,"cell":[40,90],"height_m":0.0},"facing":0.0,"posture":"standing"}
-	var visit: Dictionary={"id":visit_id,"actor_id":actor_id,"disease_id":"D37","binding_id":"B_S49_D37_M37","requested_plan_id":"P_D37_COMMON","expression":"clear","personality_id":"PP01","anger":0.0,"phase":"arrival","diagnosis":{},"attempt_ids":[],"plan_decision":{},"complex":false,"final_result":"","waiting_reason":"","ticket_id":"","doctor_fee_quote":-1,"arrival_tick":c.world.sim_tick,"arrived_tick":c.world.sim_tick,"last_progress_tick":c.world.sim_tick,"last_service_tick":c.world.sim_tick,"arrival_key":"flow_fifo_"+visit_id}
+	var actor: Dictionary={"id":actor_id,"name":"原门诊候诊者","species_id":"core:S49","body_binding_id":"core:B_S49_D37_M37","location":{"kind":"floor","floor_id":1,"cell":[40,90],"height_m":0.0},"facing":0.0,"posture":"standing"}
+	var visit: Dictionary={"id":visit_id,"actor_id":actor_id,"disease_id":"core:D37","binding_id":"core:B_S49_D37_M37","requested_plan_id":"core:P_D37_COMMON","expression":"clear","personality_id":"core:PP01","anger":0.0,"phase":"arrival","diagnosis":{},"attempt_ids":[],"plan_decision":{},"complex":false,"final_result":"","waiting_reason":"","ticket_id":"","doctor_fee_quote":-1,"arrived_tick":c.world.sim_tick,"last_progress_tick":c.world.sim_tick,"last_service_tick":c.world.sim_tick,"arrival_key":"flow_fifo_"+visit_id}
 	c.world.facts.actors[actor_id]=actor
 	c.world.facts.visits[visit_id]=visit
 	c.world.facts.arrival_receipts[visit.arrival_key]=visit_id
 	c.world.register_visit(visit_id)
 	c.sim.clinic._queue(c.world,visit,"gp")
-	var guide: HospitalFloorGuidance=c.sim.services.floor_guidance
+	var guide: HospitalVisitQueues=c.sim.services.floor_guidance
 	var ticket: Dictionary=c.world.facts.tickets[visit.ticket_id]
 	var room: String=str(c.world.facts.facilities[target].room_id)
 	c.world.facts.floor_guidance.next_arrival+=1
-	c.world.facts.floor_guidance.visits[visit_id]={"visit_id":visit_id,"request_key":guide._key(ticket),"ticket_id":ticket.id,"phase":"destination","target_id":target,"target_room_id":room,"desk_id":"","guide_floor":int(c.world.facts.facilities[target].floor_id),"floor_selected":true,"initial_done":true,"receipts":[],"guided_target":target,"arrived_seq":c.world.facts.floor_guidance.next_arrival,"reason":"","next_recheck":0}
+	c.world.facts.floor_guidance.visits[visit_id]={"visit_id":visit_id,"request_key":guide._key(ticket),"ticket_id":ticket.id,"phase":"destination","target_id":target,"target_room_id":room,"desk_id":"","guide_floor":int(c.world.facts.facilities[target].floor_id),"floor_selected":true,"initial_done":true,"receipts":[],"arrived_seq":c.world.facts.floor_guidance.next_arrival,"reason":""}
 	c.world.facts.floor_guidance.clinic_queues.get_or_add(room,{"visit_ids":[],"called_id":"","deadline_tick":-1}).visit_ids.append(visit_id)
 	c.sim.space.sync_actor(c.world,actor_id)
 	c.world.touch(false)

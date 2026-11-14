@@ -16,7 +16,7 @@ class CustomEnvironment extends HospitalEnvironment:
 func _context(other: bool = false, legacy: bool = false, zero_plot: bool = false) -> Dictionary:
 	var world: WorldState = HospitalFactory.create(HospitalSnapshots.uuid(),"所有权投影计算前提",false,_content)
 	world.facts.floors.overrides["1"].plots = [[1,2],[2,2]]
-	world.facts.floors.height_intervals[0].last = 2
+
 	world.facts.floors.overrides["2"] = {"plots":[[4294967297,2]] if legacy else [[2,2]],"blocked":[],"doors":[],"paths":[]}
 	if not legacy: world.facts.floors.completed_top_floor = {"1:2":2,"2:2":1} if other else {"1:2":1,"2:2":2}
 	if zero_plot:
@@ -233,11 +233,9 @@ func run(database: HospitalContent, selected: Array = []) -> Dictionary:
 		while source._query_depth>0: source.end_query()
 		source.waiting_life = null
 	for x: Dictionary in _contexts:
-		x.a.dispose()
 		x.p.waiting_life = null
 		x.p.environment = null
 		x.l.environment = null
-		x.l.visitors = null
 		x.c.recruitment = null
 		x.clear()
 	_sources.clear()

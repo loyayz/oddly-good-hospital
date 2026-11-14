@@ -114,7 +114,7 @@ func _session_resume() -> Dictionary:
 	var item: Dictionary = f.w.facts.facilities[old.facility_id]
 	# A second ordinary same-kind treatment room is legal fixture input. The
 	# paused patient's actual exit, new reservation and arrival are never moved.
-	HospitalFactory._add_room(f.w,{"id":"resume_room","type":f.w.facts.rooms[item.room_id].kind,"anchor":[34,66],"size":[10,10],"door":{"definition_id":"DR06","offset":5}},_content)
+	HospitalFactory._add_room(f.w,{"id":"resume_room","type":f.w.facts.rooms[item.room_id].kind,"anchor":[34,66],"size":[10,10],"door":{"definition_id":"core:DR06","offset":5}},_content)
 	_facility(x,"resume_machine",str(item.definition_id),[39,69],"resume_room")
 	f.w.touch()
 	var initial_valid: String = f.w.validate(_content)
@@ -201,7 +201,7 @@ func _raw_fixture(count: int = 1) -> Dictionary:
 	for plot: Array in x.world.facts.floors.overrides["1"].plots: x.world.facts.floors.completed_top_floor["%d:%d" % plot] = 1
 	for index: int in count:
 		var id: String = "raw_machine_%d"%index
-		_facility(x,id,["M09","M37","M17","EQ01"][index%4],[36+(index%5)*5,68+(index/5)*4])
+		_facility(x,id,["core:M09","core:M37","core:M17","core:EQ01"][index%4],[36+(index%5)*5,68+(index/5)*4])
 		x.world.facts.sessions["raw_%d"%index] = {"id":"raw_%d"%index,"kind":"outpatient","facility_id":id}
 	x.world.touch()
 	return x
@@ -277,7 +277,7 @@ func _session_index() -> Dictionary:
 func _session_layout() -> Dictionary:
 	var x: Dictionary = _raw_fixture()
 	HospitalFactory._add_staff(x.world,"large","large","doctor",[54,88],_content)
-	x.world.facts.actors.large.species_id = "S59"
+	x.world.facts.actors.large.species_id = "core:S59"
 	x.world.touch()
 	var reference: HospitalEnvironment = _reference_for(x)
 	var initial: Dictionary = _compare_direct(x,reference,[42,69])
@@ -341,11 +341,11 @@ func _session_workers() -> Dictionary:
 			var bounds: Variant = x.e._prepare_observation_bounds(x.world)
 			x.e._coverage_edges(x.world,1)
 			var requests: Array = []
-			for cell: Array in [[51,88],[51,86],[52,86],[51,90],[46,80],[58,90],[34,66],[63,94]]: requests.append(["probe","",1,cell])
+			for cell: Array in [[51,88],[51,86],[52,86],[51,90],[46,80],[58,90],[34,66],[63,94]]: requests.append([1,cell,null,null])
 			var expected: Array = []
 			var raw: Array = []
 			for request: Array in requests:
-				expected.append(x.e.sample_at(x.world,1,request[3]));raw.append(reference.sample_at(x.world,1,request[3]))
+				expected.append(x.e.sample_at(x.world,1,request[Batch.RowSlot.CELL]));raw.append(reference.sample_at(x.world,1,request[Batch.RowSlot.CELL]))
 			var before: Dictionary = x.world.freeze()
 			var jobs: Array = []
 			for index: int in count:
@@ -355,16 +355,13 @@ func _session_workers() -> Dictionary:
 			var group: int = WorkerThreadPool.add_group_task(func(index: int)->void:jobs[index].run(),count,count,false,"Session source acceptance")
 			WorkerThreadPool.wait_for_group_task_completion(group)
 			var actual: Array = []
-			var consumer: RefCounted = Batch.new()
-			consumer._last = {"consumed":0}
 			var borrowed: bool = true
 			var ids: Array = []
 			for job: RefCounted in jobs:
 				ids.append(job.thread_id)
 				borrowed = borrowed and is_same(job.environment._query.samples.machines,x.e._query.samples.machines) and job.environment._session_sources._view.is_empty() and _count(job.environment.space,"session_source_builds")==0
-				for result: Array in job.results:
-					consumer._observations["probe"] = result
-					actual.append(consumer.consume(x.world,x.e,"probe",""))
+				for request: Array in job.requests:
+					actual.append(request[Batch.RowSlot.OBSERVATION])
 				job.release_borrowed()
 			var real_workers: bool = ids.all(func(id: int)->bool:return id!=OS.get_main_thread_id() and id>0)
 			rows.append({"workers":count,"failed":failed,"thread_ids":ids,"ok":actual==expected and actual==raw and before==x.world.freeze() and borrowed and real_workers,"full_values_equal":actual==expected and actual==raw,"readonly_facts_and_rng":before==x.world.freeze(),"borrowed_without_rebuild":borrowed,"real_workers":real_workers})
@@ -375,10 +372,12 @@ func _session_workers() -> Dictionary:
 	for requested: int in [1,4]:
 		x.e.begin_query(x.world)
 		var before: Dictionary = x.world.freeze()
-		var expected: Dictionary = reference.sample_at(x.world,int(actor.location.floor_id),actor.location.cell,actor.id)
+		var place := Vector3i(int(actor.location.floor_id),int(actor.location.cell[0]),int(actor.location.cell[1]))
+		var expected: Dictionary = reference.sample_at(x.world,place.x,[place.y,place.z])
 		var batch: RefCounted = Batch.new()
 		var prepared: bool = batch.prepare(x.world,x.e,[visit.id],requested,true)
-		var consumed: Dictionary = batch.consume(x.world,x.e,visit.id,actor.id) if prepared else {}
+		var consumed: Dictionary = batch.consume(x.e,place) if prepared else {}
+		if prepared: batch.end_apply(x.e)
 		production.append({"requested":requested,"actual_jobs":batch._last.get("jobs",[]).size(),"ok":prepared and consumed==expected and x.world.freeze()==before,"diagnostics":batch._last})
 		x.e.end_query()
 	return {"ok":rows.all(func(row: Dictionary)->bool:return row.ok) and production.all(func(row: Dictionary)->bool:return row.ok),"rows":rows,"production_prepare_consume":production}
@@ -416,7 +415,7 @@ func _session_floors() -> Dictionary:
 
 func _session_empty() -> Dictionary:
 	var x: Dictionary = _raw_fixture()
-	_facility(x,"new_machine","M37",[56,88]);x.world.touch()
+	_facility(x,"new_machine","core:M37",[56,88]);x.world.touch()
 	var reference: HospitalEnvironment = _reference_for(x)
 	var checks: Dictionary = {"warm_original_source":_compare_direct(x,reference,[36,68]).ok and x.e.sample_at(x.world,1,[36,68]).noise==10}
 	var builds: int = _count(x.space,"session_source_builds")

@@ -17,9 +17,8 @@ func _run() -> void:
 		var visit: Dictionary = suite._visit(x,"arrival",[38,90])
 		x.space.public_areas = Areas.new(x.space)
 		var life: Life = Life.new(content,x.space)
-		life.environment = x.e;life.visitors = x.c.visitors
+		life.environment = x.e
 		x.l = life;x.p.waiting_life = life
-		x.space.public_areas.prepare_floor_arrivals(x.world,1)
 		var area: Dictionary = x.space.public_areas.for_facility(x.world,"west_chair")
 		var target: Dictionary = x.space.public_areas.arrival_point(x.world,visit.actor_id,area)
 		var blocker: Dictionary = {}
@@ -53,9 +52,8 @@ func _run() -> void:
 				x = suite._restore(x)
 				x.space.public_areas = Areas.new(x.space)
 				var new_life: Life = Life.new(content,x.space)
-				new_life.environment = x.e;new_life.visitors = x.c.visitors
+				new_life.environment = x.e
 				x.l = new_life;x.p.waiting_life = new_life
-				x.space.public_areas.prepare_floor_arrivals(x.world,1)
 				visit = x.world.facts.visits[visit.id]
 				intent = x.world.facts.waiting_life.seats[visit.id]
 				restored = before==x.world.freeze()
@@ -87,15 +85,14 @@ func _run() -> void:
 
 func _deadline_boundary(content: HospitalContent, suite: RefCounted) -> Dictionary:
 	var x: Dictionary = suite._areas()
-	suite._facility(x,"toilet","FUR07",[39,68],"west")
+	suite._facility(x,"water","core:FUR17",[39,68])
 	x.world.touch()
 	var visit: Dictionary = suite._visit(x,"deadline",[38,90])
 	x.space.public_areas = Areas.new(x.space)
 	var life: Life = Life.new(content,x.space)
-	life.environment = x.e;life.visitors = x.c.visitors
+	life.environment = x.e
 	x.l = life;x.p.waiting_life = life
-	x.space.public_areas.prepare_floor_arrivals(x.world,1)
-	x.l._begin_need(x.world,visit)
+	x.l._begin_need(x.world,visit,"water")
 	var need: Dictionary = x.world.facts.waiting_life.needs[visit.id]
 	var start: int = int(need.started_tick)
 	# Declared legal retry boundary. The prior 449 ticks are not claimed as
@@ -103,6 +100,7 @@ func _deadline_boundary(content: HospitalContent, suite: RefCounted) -> Dictiona
 	x.space.cancel_ground_move(x.world,visit.actor_id)
 	need.phase = "seek";need.area = {};need.facility_id = ""
 	x.world.facts.sim_tick = start+449
+	x.world.touch(false)
 	var origin: Array = x.world.facts.actors[visit.actor_id].location.cell.duplicate()
 	x.l.dispatch(x.world)
 	var rejected: bool = need.phase=="fallback" and need.remaining_ticks==80 and not x.world.facts.moves.has(visit.actor_id)
@@ -120,7 +118,6 @@ func _foreign_move(_content: HospitalContent, suite: RefCounted) -> Dictionary:
 	var x: Dictionary = suite._areas()
 	var visit: Dictionary = suite._visit(x,"foreign",[38,75])
 	x.space.public_areas = Areas.new(x.space)
-	x.space.public_areas.prepare_floor_arrivals(x.world,1)
 	var area: Dictionary = x.space.public_areas.for_facility(x.world,"west_chair")
 	var request: String = x.space.request_move(x.world,visit.actor_id,1,[41,75])
 	var before: Dictionary = x.world.freeze()

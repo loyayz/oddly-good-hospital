@@ -3,10 +3,9 @@
   "amenity_flow": {
     "active_needs_per_visit": 1,
     "clinical_wait_paused": true,
-    "cooldown_seconds": 180,
     "fallback_anger": 5,
     "fallback_seconds": 8,
-    "first_need_seconds": 180,
+    "need_probability_bp": 278,
     "release_seat": true,
     "scene_selection": "personality_then_default",
     "seek_seconds": 45
@@ -38,19 +37,19 @@
         "per_update": 0.6
       },
       {
-        "grace_seconds": 15,
+        "grace_seconds": 0,
         "id": "no_compatible_seat",
         "one_shot": 0,
         "per_update": 0.6
       },
       {
-        "grace_seconds": 10,
+        "grace_seconds": 0,
         "id": "dirty",
         "one_shot": 0,
         "per_update": 0.4
       },
       {
-        "grace_seconds": 10,
+        "grace_seconds": 0,
         "id": "construction_noise",
         "one_shot": 0,
         "per_update": 0.4
@@ -152,7 +151,7 @@
       "reference_shift_pairs": 3,
       "slot_tie_order": "slot_index",
       "source": "scheduled_complete_clinical_pairs",
-      "support_readiness": "required_nurse_base_without_doctor_preparation_gate",
+      "support_readiness": "assigned_qualified_nurse_with_bedside_access",
       "ward_support": "per_nurse_beds_in_one_ward",
       "zero_capacity_opportunities": 0
     },
@@ -209,7 +208,6 @@
     "schedule": {
       "algorithm": "arrival-load-slot-v1",
       "digest": "sha256_first_u32_be",
-      "legacy_read_algorithm": "arrival-slot-v1",
       "mapping": "rejection_then_modulo",
       "rebuild_consumes_rng": false,
       "seed_draw": "one_arrival_u64_if_nonzero",
@@ -313,15 +311,6 @@
         "plan_id": "P_D78_SURGERY",
         "surgeon_surgery": 4,
         "surgeon_title_id": "DT04"
-      },
-      {
-        "binding_id": "B_S22_D14_M14",
-        "complex_case": true,
-        "gp_title_id": "DT01",
-        "id": "RC04",
-        "name": "@zh:core.rules.balance_reference.inpatient_examples.RC04.name",
-        "plan_id": "P_D14_GENTLE",
-        "treatment_level": 3
       }
     ],
     "machine_feasibility": {
@@ -415,7 +404,6 @@
     "outpatient_examples": [
       {
         "binding_id": "B_S13_D09_M09",
-        "comfort_level": 0,
         "condition": 100,
         "gp_title_id": "DT01",
         "id": "RB01",
@@ -426,7 +414,6 @@
       },
       {
         "binding_id": "B_S13_D09_M09",
-        "comfort_level": 0,
         "condition": 100,
         "gp_title_id": "DT01",
         "id": "RB02",
@@ -437,7 +424,6 @@
       },
       {
         "binding_id": "B_S13_D09_M09",
-        "comfort_level": 0,
         "condition": 39,
         "gp_title_id": "DT01",
         "id": "RB03",
@@ -448,13 +434,23 @@
       },
       {
         "binding_id": "B_S13_D09_M09",
-        "comfort_level": 0,
         "condition": 100,
         "gp_title_id": "DT01",
         "id": "RB04",
         "name": "@zh:core.rules.balance_reference.outpatient_examples.RB04.name",
         "plan_id": "P_D09_GENTLE",
         "treatment_level": 1,
+        "upgrade_level": 0
+      },
+      {
+        "binding_id": "B_S22_D14_M14",
+        "complex_case": true,
+        "condition": 100,
+        "gp_title_id": "DT01",
+        "id": "RC04",
+        "name": "@zh:core.rules.balance_reference.outpatient_examples.RC04.name",
+        "plan_id": "P_D14_GENTLE",
+        "treatment_level": 3,
         "upgrade_level": 0
       }
     ],
@@ -1175,7 +1171,6 @@
       "M17",
       "EQ01",
       "EQ05",
-      "VC02",
       "VC03"
     ],
     "medical_use_dedup": "service_or_attempt_and_subject",
@@ -1265,14 +1260,15 @@
   },
   "floors": {
     "capacity_policy": "actual_services_across_all_floors",
-    "clear_height_m": 7.5,
     "completed_structure_storage": "top_floor_per_plot",
     "connector_object_count": "one_per_lift_driver",
     "construction_role": "mechanic",
     "construction_tool_id": "SE02",
+    "door_structure_m": 0.4,
     "emergency_travel_seconds_per_floor": 4,
     "floor_view_camera_cache": 32,
     "ground_floor_number": 1,
+    "height_m": 3.6,
     "landing_storage": "contiguous_range",
     "lift_ground_floor_required": true,
     "max_floors": null,
@@ -1298,8 +1294,7 @@
     "section_size_cells": [
       32,
       32
-    ],
-    "structural_height_m": 8
+    ]
   },
   "gp_seconds": 12,
   "gratitude": {
@@ -2067,10 +2062,10 @@
     "max_bookmarked": 4,
     "max_daily_notices": 1,
     "max_daily_referrals": 1,
-    "max_passive": 14,
+    "max_passive": 8,
     "max_targeted_results": 6,
     "passive_days_retained": 2,
-    "passive_per_day": 6,
+    "passive_per_day": 4,
     "preference_weight_multiplier": 2,
     "result_days_retained": 2,
     "rng_stream": "recruitment",
@@ -2080,7 +2075,7 @@
     "secondary_ability_probability": 0.3,
     "standard_fee": 0,
     "targeted_reserve_on_start": true,
-    "total_candidate_cap": 24,
+    "total_candidate_cap": 18,
     "wage_start": "hire_tick"
   },
   "refund_unused": 1,
@@ -2222,7 +2217,6 @@
       "file": "hospital.sqlite3",
       "foreign_keys": true,
       "journal_mode": "DELETE",
-      "legacy_import": "validated_complete_json_commits_transactional_source_preserved",
       "page_cache_kib": 4096,
       "scope": "independent_database_per_hospital",
       "simulation_reads": "in_memory_world_only",
@@ -2456,11 +2450,11 @@
     "window": "existing_rest_or_non_doctor_unassigned_idle"
   },
   "staff_rest_location": {
-    "fallback": "legal_staff_tea_space_or_actual_exit",
+    "fallback": "stand_for_tea_then_try_another_same_floor_rest_room",
     "occupied_seat_queue": false,
     "recovery_while_travelling": false,
     "seat_candidates": "free_staff_area_compatible_reachable",
-    "selection": "earliest_recovery_including_travel",
+    "selection": "nearest_reachable_free_seat_in_room",
     "switch_after_rest_started": false
   },
   "staff_sleep": {
@@ -2501,17 +2495,14 @@
     "targeted_species_filter": "exact_optional"
   },
   "staff_work_bases": {
-    "assignment": "personal_doctor_desk_and_shared_nurse_base",
+    "assignment": "personal_doctor_desk_and_shared_nursing_task_display",
     "emergency_care_preempts": true,
     "individual_office_assignment": true,
     "maintenance": false,
     "nurse_equipment_id": "SE06",
     "operator_area": "separate_real_body_area",
-    "preparation_frequency": "continuous_work_block",
-    "preparation_seconds": 6,
     "records_source": "existing_clinical_facts",
-    "ward_handoff": "separate_real_bedside_transfer",
-    "ward_nurse_base": "same_floor_reachable"
+    "ward_handoff": "separate_real_bedside_transfer"
   },
   "staggered_rest": {
     "assignment_scope": "existing_roster_and_permissions",
@@ -2715,7 +2706,7 @@
   },
   "tick_seconds": 0.1,
   "transit": {
-    "after_ticket_choice": "keep_until_goal_or_access_change",
+    "after_queue_choice": "retain_actual_queue_order_until_departure_goal_or_access_change_finish_committed_motion",
     "animation_controls_progress": false,
     "boarding_time_scope": "once_per_group",
     "cancel_empty_pickup": "release_group_finish_real_empty_segment",
@@ -2731,16 +2722,16 @@
     "prefix_cache_key": "connection_operational_revision",
     "prefix_count_cap": null,
     "preview_creates_session": false,
-    "projection": "active_remaining_then_ready_fifo_prefix_and_empty_pickup",
+    "projection": "private_snapshot_current_phase_remainder_directional_queues_capacity_and_each_passenger_destination",
     "queue_admission": "whole_group_ready_at_legal_origin_landing",
-    "queue_order": "ticket_sequence_then_session_id",
+    "queue_order": "actual_arrival_fifo_per_floor_and_direction_stable_actor_id_same_tick",
+    "queue_scope": "one_current_vertical_leg_no_ticket_or_personal_reservation",
     "queued_reserves_cabin": false,
     "quote_charges_cash": false,
     "quote_saved_in_world": false,
     "return_trip_reserved": false,
     "runtime_measurement_available": false,
-    "ticket_scope": "one_current_vertical_leg",
-    "walking_overlap": "absolute_arrival_max_prefix_finish"
+    "walking_overlap": "insert_query_at_estimated_queue_arrival_after_current_committed_phase_then_include_queue_to_door_walk"
   },
   "transparency_view": {
     "additional_world_work": false,

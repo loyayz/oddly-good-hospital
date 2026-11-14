@@ -1,66 +1,23 @@
 extends SceneTree
-const Before = preload("res://baseline.gd")
-const After = preload("res://current.gd")
-const World = preload("res://world.gd")
-class LayoutInput:
-	extends RefCounted
-	var footprint: Array = [1,1]
-	var calls: int = 0
-	func facility_layout(_world: RefCounted, id: String) -> Dictionary:
-		assert(id=="facility")
-		calls += 1
-		return {"footprint":footprint}
-
-func expected(cell: Array, size: Array, coverage: Dictionary) -> bool:
-	for key: String in coverage:
-		var parts: PackedStringArray = key.split(":")
-		var x: int = int(parts[0])
-		var y: int = int(parts[1])
-		if x>=int(cell[0]) and x<int(cell[0])+int(size[0]) and y>=int(cell[1]) and y<int(cell[1])+int(size[1]): return true
-	return false
 
 func _initialize() -> void:
-	var before = Before.new()
-	var after = After.new()
-	var adapter: LayoutInput = LayoutInput.new()
-	before.space = adapter
-	after.space = adapter
-	var world = World.new()
-	var checks: int = 0
-	for size: Array in [[0,0],[0,3],[3,0],[1,1],[1,4],[2,3],[3,3],[4,4],[8,8]]:
-		adapter.footprint = size
-		for cell: Array in [[0,0],[-3,-5],[95,95],[4.9,5.1],[-2.9,-3.1]]:
-			var f: Dictionary = {"id":"facility","cell":cell,"footprint":[99,99]}
-			for dx: int in range(-1,10):
-				for dy: int in range(-1,10):
-					var coverage: Dictionary = {}
-					coverage["%d:%d"%[int(cell[0])+dx,int(cell[1])+dy]] = false
-					var original: Dictionary = f.duplicate(true)
-					var want: bool = expected(cell,size,coverage)
-					assert(before._facility_in_coverage(world,f,coverage)==want)
-					assert(after._facility_in_coverage(world,f,coverage)==want)
-					assert(f==original)
-					checks += 1
-			assert(not before._facility_in_coverage(world,f,{}))
-			assert(not after._facility_in_coverage(world,f,{}))
-			checks += 1
-	var windows: Array = []
-	var f: Dictionary = {"id":"facility","cell":[4,5]}
-	var cases: Array = [{},{"4:5":true},{"6:7":true},{"7:7":true}]
-	for size: Array in [[1,1],[3,3],[8,8]]:
-		adapter.footprint = size
-		for warm in 100:
-			for c: Dictionary in cases:
-				before._facility_in_coverage(world,f,c)
-				after._facility_in_coverage(world,f,c)
-		for cycle in 3:
-			for old: bool in [true,false,false,true]:
-				var object = before if old else after
-				var start: int = Time.get_ticks_usec()
-				var checksum: int = 0
-				for repetition in 3000:
-					for c: Dictionary in cases:
-						checksum += int(object._facility_in_coverage(world,f,c))
-				windows.append({"size":size.duplicate(),"old":old,"elapsed_us":Time.get_ticks_usec()-start,"checksum":checksum})
-	print(JSON.stringify({"checks":checks,"calls_per_window":12000,"windows":windows,"scope":"real footprint membership function; explicit facility-layout input adapter; no full-game claim"}))
-	quit()
+	var content: HospitalContent = HospitalContent.new()
+	var space: HospitalSpace = HospitalSpace.new(content)
+	var world: WorldState = HospitalFactory.create(HospitalSnapshots.uuid(),"覆盖范围",false,content)
+	var environment: HospitalEnvironment = HospitalEnvironment.new(content,space)
+	for size: Vector2i in [Vector2i.ONE,Vector2i(1,4),Vector2i(2,3),Vector2i(8,8)]:
+		for origin: Vector2i in [Vector2i.ZERO,Vector2i(4,5),Vector2i(95,95)]:
+			var facility: Dictionary = {"id":"facility","definition_id":"core:FUR09","cell":[origin.x,origin.y],"footprint":[size.x,size.y]}
+			world.put("facilities","facility",facility)
+			var footprint: Rect2i = Rect2i(origin,size)
+			for x: int in range(origin.x-1,footprint.end.x+1):
+				for y: int in range(origin.y-1,footprint.end.y+1):
+					var cell: Vector2i = Vector2i(x,y)
+					var key: Variant = cell if Rect2i(0,0,96,96).has_point(cell) else "%d:%d"%[x,y]
+					var actual: bool = environment._facility_in_coverage(world,facility,{key:false})
+					if actual!=footprint.has_point(cell):
+						push_error("Facility coverage disagrees at "+str(cell))
+						quit(1)
+						return
+	print("Facility footprint coverage passed")
+	quit(0)

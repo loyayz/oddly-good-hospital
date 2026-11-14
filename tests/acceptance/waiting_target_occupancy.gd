@@ -4,7 +4,7 @@ func run(content: HospitalContent) -> Dictionary:
 	var suite: RefCounted = load("res://tests/acceptance/space.gd").new()
 	suite.content=content
 	var sim: HospitalSimulation = suite._fixture()
-	suite._add_actor(sim,"self","S49",[35,70]); suite._add_actor(sim,"other","S49",[36,70])
+	suite._add_actor(sim,"self","core:S49",[35,70]); suite._add_actor(sim,"other","core:S49",[36,70])
 	var life: HospitalWaitingLife = sim.services.waiting
 	var w: WorldState = sim.world
 	life.ensure(w)

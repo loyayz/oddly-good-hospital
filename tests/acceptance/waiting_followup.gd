@@ -8,7 +8,7 @@ func run_followups(database: HospitalContent, selected: Array = []) -> Dictionar
 	if selected.is_empty() or "A23" in selected:
 		for manual: bool in [false,true]: rows.append(_seat_race(manual))
 	if selected.is_empty() or "A36" in selected:
-		for data: Array in [["S07","light","FUR19"],["S02","moist","FUR17"],["S03","quiet",""]]:
+		for data: Array in [["core:S07","light","core:FUR19"],["core:S02","moist","core:FUR17"],["core:S03","quiet",""]]:
 			var row: Dictionary = _live_preference(data[0],data[1],data[2])
 			row.ok = row.validation.is_empty() and row.preferred and row.actual_seated and row.after[data[1]]
 			rows.append(row)
@@ -29,7 +29,7 @@ func run_followups(database: HospitalContent, selected: Array = []) -> Dictionar
 func _departure(variant: String) -> Dictionary:
 	var x: Dictionary = _areas()
 	var phase: String = variant.trim_suffix("_json")
-	if phase!="fallback": _facility(x,"toilet","FUR07",[39,68],"west")
+	if phase!="fallback": _facility(x,"toilet","core:FUR07",[39,68],"west")
 	var v: Dictionary = _visit(x,"depart_subject",[38,73])
 	x.world.touch()
 	var valid: String = x.world.validate(_content)
@@ -43,7 +43,7 @@ func _departure(variant: String) -> Dictionary:
 			reached = x.world.facts.moves.has(v.actor_id)
 	else:
 		x.world.facts.sim_tick = 1800
-		x.l._begin_need(x.world,v)
+		x.l._begin_need(x.world,v,"toilet")
 		if phase=="seek": reached = x.world.facts.waiting_life.needs.has(v.id)
 		else:
 			for tick: int in 650:
@@ -115,10 +115,10 @@ func _seat_race(manual: bool) -> Dictionary:
 func _preference_boundaries() -> Dictionary:
 	var x: Dictionary = _areas()
 	var v: Dictionary = _visit(x,"environment_subject",[40,74])
-	_facility(x,"a_dry","FUR21",[38,68],"west")
-	_facility(x,"b_moist","FUR20",[38,70],"west")
-	_facility(x,"cool","FUR22",[39,70],"west")
-	_facility(x,"lamp","FUR19",[39,69],"west")
+	_facility(x,"a_dry","core:FUR21",[38,68],"west")
+	_facility(x,"b_moist","core:FUR20",[38,70],"west")
+	_facility(x,"cool","core:FUR22",[39,70],"west")
+	_facility(x,"lamp","core:FUR19",[39,69],"west")
 	x.world.touch()
 	var valid: String = x.world.validate(_content)
 	var point: Array = x.space.facility_layout(x.world,"west_chair").patient_cell
@@ -131,7 +131,7 @@ func _preference_boundaries() -> Dictionary:
 	var remote: Dictionary = x.e.environment_at(x.world,1,[50,75],v.actor_id)
 	var seats: Dictionary = {}
 	var seat_checks: bool = true
-	for record: Array in [["FUR12","shade","light"],["FUR13","moist","dry"],["FUR14","dry","moist"],["FUR15","cool",""]]:
+	for record: Array in [["core:FUR12","shade","light"],["core:FUR13","moist","dry"],["core:FUR14","dry","moist"],["core:FUR15","cool",""]]:
 		var y: Dictionary = _areas()
 		var subject: Dictionary = _visit(y,"seat_subject",[40,74])
 		var chair: Dictionary = y.world.facts.facilities.west_chair
@@ -154,7 +154,7 @@ func _species(x: Dictionary,v: Dictionary,species: String) -> void:
 		if binding.species_id!=species: continue
 		var a: Dictionary=x.world.facts.actors[v.actor_id]
 		a.species_id=species;a.body_binding_id=binding.id
-		v.binding_id=binding.id;v.disease_id=binding.disease_id;v.requested_plan_id="P_"+binding.disease_id+"_COMMON"
+		v.binding_id=binding.id;v.disease_id=binding.disease_id;v.requested_plan_id="core:P_"+str(binding.disease_id).get_slice(":",1)+"_COMMON"
 		x.space.sync_actor(x.world,a.id)
 		return
 
@@ -257,8 +257,8 @@ func _safety_target_race(restore: bool) -> Dictionary:
 func _worker_preference_boundaries() -> Dictionary:
 	var x: Dictionary = _areas()
 	var v: Dictionary = _visit(x,"worker_subject",[38,73])
-	_facility(x,"dry_source","FUR21",[36,73],"west")
-	_facility(x,"water_source","FUR17",[39,71],"west")
+	_facility(x,"dry_source","core:FUR21",[36,73],"west")
+	_facility(x,"water_source","core:FUR17",[39,71],"west")
 	x.world.touch()
 	var valid: String = x.world.validate(_content)
 	var rows: Array = []
@@ -270,11 +270,11 @@ func _worker_preference_boundaries() -> Dictionary:
 		x.e.begin_query(x.world)
 		var batch: RefCounted = preload("res://game/operations/environment_sample_batch.gd").new()
 		var prepared: bool = batch.prepare(x.world,x.e,[v.id],4,true)
-		var expected: Dictionary = x.e.sample_at(x.world,1,[38,73],v.actor_id)
+		var expected: Dictionary = x.e.sample_at(x.world,1,[38,73])
 		var actual: Dictionary = {}
 		if prepared:
 			batch.begin_apply()
-			actual = batch.consume(x.world,x.e,v.id,v.actor_id)
+			actual = batch.consume(x.e,Vector3i(1,38,73))
 			batch.end_apply(x.e)
 		x.e.end_query()
 		var equal: bool = actual==expected and actual.water and actual.moist==failed and actual.dry!=failed and before==x.world.freeze()

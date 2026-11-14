@@ -10,15 +10,13 @@ func run_service_labels(content:HospitalContent)->Dictionary:
  var boundary:Dictionary=_boundaries()
  return {"ok":equivalent and boundary.ok,"same_quote_and_real_completion":equivalent,"cases":rows,"boundaries":boundary}
 func _service(mode:String)->Dictionary:
- var x:Dictionary=_base()
- HospitalFactory._add_room(x.world,{"id":"guide_room","type":"gp","anchor":[49,71],"size":[8,8],"door":{"definition_id":"DR04","offset":3}},_content)
- _facility(x,"guide","SE01",[50,73],"guide_room")
+ var x:Dictionary=_base(true)
+ var room_kind:String="core:rest" if mode=="changed_use" else "gp"
+ HospitalFactory._add_room(x.world,{"id":"guide_room","type":room_kind,"anchor":[49,71],"size":[8,8],"door":{"definition_id":"core:DR04","offset":3}},_content)
+ _facility(x,"guide","core:SE01",[50,73],"guide_room")
  if mode=="unlabelled":x.world.facts.facilities.guide.erase("room_id")
- if mode=="changed_use":
-  x.world.facts.rooms.guide_room.kind="physical"
-  x.world.facts.rooms.guide_room.room_type_id="physical"
  x.world.touch()
- var visit:Dictionary=_visit(x,"service_probe",[52,83])
+ var visit:Dictionary=_known_gp_visit(x,"service_probe",[52,83])
  var ticket:String=visit.ticket_id
  var original_position:Array=x.world.facts.actors[visit.actor_id].location.cell.duplicate()
  var raw:Dictionary=x.world.freeze()
@@ -55,13 +53,13 @@ func _boundaries()->Dictionary:
  var room:Dictionary=x.world.facts.rooms.clinic
  # Same actual free region lies outside the clinical room. Desk operation
  # does not inherit room membership, while clinical furniture still does.
- var area:Array=[60,85,1,1];var rect:Rect2=Rect2(60,85,1,1)
- var desk_reason:String=x.space._facility_region_reason(x.world,guide,room,area,rect)
- var clinic_reason:String=x.space._facility_region_reason(x.world,clinical,room,area,rect)
+ var rect:Rect2=Rect2(60,85,1,1)
+ var desk_reason:String=x.space._facility_region_reason(x.world,guide,room,rect)
+ var clinic_reason:String=x.space._facility_region_reason(x.world,clinical,room,rect)
  # The left clinic wall has real collision cells at x=33. An operating
  # rectangle crossing it is rejected regardless of the desk's room label.
- var wall_area:Array=[33,70,2,1];var wall_rect:Rect2=Rect2(33,70,2,1)
- var wall_reason:String=x.space._facility_region_reason(x.world,guide,{},wall_area,wall_rect)
+ var wall_rect:Rect2=Rect2(33,70,2,1)
+ var wall_reason:String=x.space._facility_region_reason(x.world,guide,{},wall_rect)
  var checks:Dictionary={"SE01_free_region_not_restricted_by_room_label":desk_reason.is_empty(),"non_SE01_original_room_constraint_retained":clinic_reason.contains("超出本房间"),"SE01_real_wall_crossing_rejected":not wall_reason.is_empty()}
  var ok:bool=true
  for value:bool in checks.values():ok=ok and value

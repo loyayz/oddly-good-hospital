@@ -264,12 +264,6 @@
             "identity": true,
             "type": "string"
           },
-          "min_inner_size": {
-            "items": {
-              "type": "integer"
-            },
-            "type": "array"
-          },
           "name": {
             "type": "string"
           },
@@ -285,7 +279,6 @@
         },
         "required": [
           "id",
-          "min_inner_size",
           "name",
           "requires_research"
         ],
@@ -1166,8 +1159,11 @@
             "items": {
               "properties": {
                 "ability": {
-                  "ref": [
-                    "clinical_abilities"
+                  "enum": [
+                    "diagnosis",
+                    "treatment",
+                    "surgery",
+                    "care"
                   ],
                   "type": "string"
                 },
@@ -1990,7 +1986,6 @@
               "sign_confusion",
               "slow_arrival",
               "toilet_queue",
-              "visitor_seat_conflict",
               "ward_visit",
               "water_access_blocked",
               "worksite_detour"
@@ -3908,6 +3903,9 @@
           },
           "room_type": {
             "nullable": true,
+            "ref": [
+              "build_room_types"
+            ],
             "type": "string"
           },
           "scene": {
@@ -4431,10 +4429,10 @@
           },
           "condition": {
             "enum": [
-              "T01",
-              "T02",
-              "T03",
-              "T07",
+              "core:T01",
+              "core:T02",
+              "core:T03",
+              "core:T07",
               "always",
               "large_patient",
               "late_shift",
@@ -5739,7 +5737,9 @@
           "max_clearance_cells": {
             "type": "integer"
           },
-          "max_group_size": {
+          "max_passengers": {
+            "minimum": 1,
+            "nullable": true,
             "type": "integer"
           },
           "max_stops": {
@@ -5805,7 +5805,7 @@
           "id",
           "kind",
           "max_clearance_cells",
-          "max_group_size",
+          "max_passengers",
           "max_stops",
           "name",
           "repair_anchor",
@@ -6847,12 +6847,6 @@
             "identity": true,
             "type": "string"
           },
-          "min_inner_size": {
-            "items": {
-              "type": "integer"
-            },
-            "type": "array"
-          },
           "name": {
             "type": "string"
           },
@@ -6868,7 +6862,6 @@
         },
         "required": [
           "id",
-          "min_inner_size",
           "name",
           "requires_research"
         ],
@@ -7749,8 +7742,11 @@
             "items": {
               "properties": {
                 "ability": {
-                  "ref": [
-                    "clinical_abilities"
+                  "enum": [
+                    "diagnosis",
+                    "treatment",
+                    "surgery",
+                    "care"
                   ],
                   "type": "string"
                 },
@@ -8573,7 +8569,6 @@
               "sign_confusion",
               "slow_arrival",
               "toilet_queue",
-              "visitor_seat_conflict",
               "ward_visit",
               "water_access_blocked",
               "worksite_detour"
@@ -10613,10 +10608,6 @@
             "clinical_wait_paused": {
               "type": "boolean"
             },
-            "cooldown_seconds": {
-              "minimum": 0,
-              "type": "integer"
-            },
             "fallback_anger": {
               "type": "integer"
             },
@@ -10624,7 +10615,8 @@
               "minimum": 0,
               "type": "integer"
             },
-            "first_need_seconds": {
+            "need_probability_bp": {
+              "maximum": 10000,
               "minimum": 0,
               "type": "integer"
             },
@@ -10642,10 +10634,9 @@
           "required": [
             "active_needs_per_visit",
             "clinical_wait_paused",
-            "cooldown_seconds",
             "fallback_anger",
             "fallback_seconds",
-            "first_need_seconds",
+            "need_probability_bp",
             "release_seat",
             "scene_selection",
             "seek_seconds"
@@ -11121,9 +11112,6 @@
                 "digest": {
                   "type": "string"
                 },
-                "legacy_read_algorithm": {
-                  "type": "string"
-                },
                 "mapping": {
                   "type": "string"
                 },
@@ -11146,7 +11134,6 @@
               "required": [
                 "algorithm",
                 "digest",
-                "legacy_read_algorithm",
                 "mapping",
                 "rebuild_consumes_rng",
                 "seed_draw",
@@ -11411,18 +11398,20 @@
                       "doctor_titles"
                     ],
                     "type": "string"
-                  },
-                  "treatment_level": {
-                    "type": "integer"
                   }
                 },
                 "required": [
+                  "anesthetist_surgery",
+                  "anesthetist_title_id",
                   "binding_id",
                   "complex_case",
                   "gp_title_id",
                   "id",
                   "name",
-                  "plan_id"
+                  "nurse_surgery",
+                  "plan_id",
+                  "surgeon_surgery",
+                  "surgeon_title_id"
                 ],
                 "type": "object"
               },
@@ -11602,8 +11591,8 @@
                     ],
                     "type": "string"
                   },
-                  "comfort_level": {
-                    "type": "integer"
+                  "complex_case": {
+                    "type": "boolean"
                   },
                   "condition": {
                     "type": "integer"
@@ -11635,7 +11624,6 @@
                 },
                 "required": [
                   "binding_id",
-                  "comfort_level",
                   "condition",
                   "gp_title_id",
                   "id",
@@ -13171,6 +13159,9 @@
         "doctor_training": {
           "properties": {
             "advanced_research": {
+              "ref": [
+                "research"
+              ],
               "type": "string"
             },
             "courses": {
@@ -13204,6 +13195,9 @@
               "type": "number"
             },
             "discount_research": {
+              "ref": [
+                "research"
+              ],
               "type": "string"
             },
             "max_level": {
@@ -13232,6 +13226,9 @@
               "type": "integer"
             },
             "surgical_research": {
+              "ref": [
+                "research"
+              ],
               "type": "string"
             }
           },
@@ -13253,12 +13250,30 @@
         },
         "doctor_visits": {
           "properties": {
-            "bedside_radius_cells": { "type": "integer", "minimum": 1 },
-            "interaction_seconds": { "type": "integer", "minimum": 1 },
-            "probability_bp": { "type": "integer", "minimum": 0, "maximum": 10000 },
-            "scan_seconds": { "type": "integer", "minimum": 1 }
+            "bedside_radius_cells": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "interaction_seconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "probability_bp": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000
+            },
+            "scan_seconds": {
+              "type": "integer",
+              "minimum": 1
+            }
           },
-          "required": ["bedside_radius_cells", "interaction_seconds", "probability_bp", "scan_seconds"],
+          "required": [
+            "bedside_radius_cells",
+            "interaction_seconds",
+            "probability_bp",
+            "scan_seconds"
+          ],
           "type": "object"
         },
         "door_safety_margin_m": {
@@ -13886,9 +13901,6 @@
             "capacity_policy": {
               "type": "string"
             },
-            "clear_height_m": {
-              "type": "number"
-            },
             "completed_structure_storage": {
               "type": "string"
             },
@@ -14001,13 +14013,17 @@
               },
               "type": "array"
             },
-            "structural_height_m": {
-              "type": "integer"
+            "height_m": {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            "door_structure_m": {
+              "exclusiveMinimum": 0,
+              "type": "number"
             }
           },
           "required": [
             "capacity_policy",
-            "clear_height_m",
             "completed_structure_storage",
             "connector_object_count",
             "construction_role",
@@ -14024,7 +14040,8 @@
             "same_floor_recovery",
             "section_pricing",
             "section_size_cells",
-            "structural_height_m"
+            "height_m",
+            "door_structure_m"
           ],
           "type": "object"
         },
@@ -17169,9 +17186,6 @@
                 "journal_mode": {
                   "type": "string"
                 },
-                "legacy_import": {
-                  "type": "string"
-                },
                 "page_cache_kib": {
                   "type": "integer"
                 },
@@ -17205,7 +17219,6 @@
                 "file",
                 "foreign_keys",
                 "journal_mode",
-                "legacy_import",
                 "page_cache_kib",
                 "scope",
                 "simulation_reads",
@@ -17959,6 +17972,9 @@
               "type": "boolean"
             },
             "room_type": {
+              "ref": [
+                "build_room_types"
+              ],
               "type": "string"
             },
             "sharing": {
@@ -18078,20 +18094,10 @@
             "operator_area": {
               "type": "string"
             },
-            "preparation_frequency": {
-              "type": "string"
-            },
-            "preparation_seconds": {
-              "minimum": 0,
-              "type": "integer"
-            },
             "records_source": {
               "type": "string"
             },
             "ward_handoff": {
-              "type": "string"
-            },
-            "ward_nurse_base": {
               "type": "string"
             }
           },
@@ -18102,11 +18108,8 @@
             "maintenance",
             "nurse_equipment_id",
             "operator_area",
-            "preparation_frequency",
-            "preparation_seconds",
             "records_source",
-            "ward_handoff",
-            "ward_nurse_base"
+            "ward_handoff"
           ],
           "type": "object"
         },
@@ -18688,7 +18691,7 @@
         },
         "transit": {
           "properties": {
-            "after_ticket_choice": {
+            "after_queue_choice": {
               "type": "string"
             },
             "animation_controls_progress": {
@@ -18761,7 +18764,7 @@
             "runtime_measurement_available": {
               "type": "boolean"
             },
-            "ticket_scope": {
+            "queue_scope": {
               "type": "string"
             },
             "walking_overlap": {
@@ -18769,7 +18772,7 @@
             }
           },
           "required": [
-            "after_ticket_choice",
+            "after_queue_choice",
             "animation_controls_progress",
             "boarding_time_scope",
             "cancel_empty_pickup",
@@ -18793,7 +18796,7 @@
             "quote_saved_in_world",
             "return_trip_reserved",
             "runtime_measurement_available",
-            "ticket_scope",
+            "queue_scope",
             "walking_overlap"
           ],
           "type": "object"
@@ -19944,6 +19947,9 @@
           },
           "room_type": {
             "nullable": true,
+            "ref": [
+              "build_room_types"
+            ],
             "type": "string"
           },
           "scene": {
@@ -20467,10 +20473,10 @@
           },
           "condition": {
             "enum": [
-              "T01",
-              "T02",
-              "T03",
-              "T07",
+              "core:T01",
+              "core:T02",
+              "core:T03",
+              "core:T07",
               "always",
               "large_patient",
               "late_shift",
@@ -20671,6 +20677,9 @@
         },
         "initial_offers": {
           "items": {
+            "ref": [
+              "diseases"
+            ],
             "type": "string"
           },
           "type": "array"
@@ -20820,6 +20829,9 @@
                 "type": "array"
               },
               "type": {
+                "ref": [
+                  "build_room_types"
+                ],
                 "type": "string"
               }
             },
@@ -22160,7 +22172,9 @@
           "max_clearance_cells": {
             "type": "integer"
           },
-          "max_group_size": {
+          "max_passengers": {
+            "minimum": 1,
+            "nullable": true,
             "type": "integer"
           },
           "max_stops": {
@@ -22226,7 +22240,7 @@
           "id",
           "kind",
           "max_clearance_cells",
-          "max_group_size",
+          "max_passengers",
           "max_stops",
           "name",
           "repair_anchor",

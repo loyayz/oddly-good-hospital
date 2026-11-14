@@ -1,6 +1,5 @@
 extends SceneTree
 const Current = preload("res://game/view/skinned_pose_batch.gd")
-const Baseline = preload("res://game/view/baseline_pose_batch.gd")
 const BOUNDS = AABB(Vector3(-10,-10,-10),Vector3(100,100,100))
 var failures: Array = []
 func _initialize() -> void: call_deferred("_run")
@@ -42,71 +41,40 @@ func _fixture(script: Script, count: int, bones: int) -> Dictionary:
 	holder.add_child(batch)
 	_check(batch.bind_sources(sources,skeletons).is_empty(),"bind")
 	return {"holder":holder,"batch":batch,"sources":sources,"skeletons":skeletons}
-func _same(a: Dictionary, b: Dictionary, label: String) -> void:
-	_check(a.batch._current_page==b.batch._current_page,label+" page")
-	var index: int = a.batch._current_page
-	_check(a.batch._images[index].get_data()==b.batch._images[index].get_data(),label+" pixels")
-	_check(a.batch.resource_usage()==b.batch.resource_usage(),label+" resources")
-	_check(a.batch._instances.visible==b.batch._instances.visible,label+" visible")
-	_check(a.batch._instances.custom_aabb==b.batch._instances.custom_aabb,label+" bounds")
-	_check(b.batch._instances.custom_aabb==BOUNDS,label+" expected bounds")
-	for row in a.sources.size():
-		_check(a.sources[row].visible==b.sources[row].visible,label+" original visibility")
-		_check(not b.sources[row].visible,label+" original hidden")
-	# The headless dummy RenderingServer does not retain instance buffers.
-	# Do not mistake equal default getter values for a successful readback.
-	var image: Image = b.batch._images[index]
-	_check(image.get_pixel(0,0).is_equal_approx(Color(1,0,0,0)),label+" actual matrix basis")
+func _check_frame(fixture: Dictionary) -> void:
+	var batch = fixture.batch
+	_check(batch._instances.visible and batch._instances.custom_aabb==BOUNDS,"batch visible within expected bounds")
+	for source: MeshInstance3D in fixture.sources:
+		_check(not source.visible,"batched source hidden")
+	var image: Image = batch._images[batch._current_page]
+	_check(image.get_pixel(0,0).is_equal_approx(Color(1,0,0,0)),"actual matrix basis")
 	for row: int in image.get_height():
 		for column: int in image.get_width():
-			if row>=b.sources.size() or column>=b.batch._bone_count*3:
-				_check(image.get_pixel(column,row)==Color(0,0,0,0),label+" zero padding")
+			if row>=fixture.sources.size() or column>=batch._bone_count*3:
+				_check(image.get_pixel(column,row)==Color(0,0,0,0),"zero padding")
 
 func _run() -> void:
-	for shape in [[1,1],[3,21],[64,40]]:
-		var a = _fixture(Baseline,shape[0],shape[1])
-		var b = _fixture(Current,shape[0],shape[1])
-		for iteration in 6:
-			for f in [a,b]:
-				f.batch.position = Vector3(iteration*0.25,iteration*0.1,1)
-				f.sources[0].get_parent().rotation.y = iteration*0.02
-				f.skeletons[0].set_bone_pose_position(0,Vector3(0,iteration*0.05,0))
-			_check(a.batch.publish(BOUNDS) and b.batch.publish(BOUNDS),"publish")
-			_same(a,b,"frame "+str(iteration))
-		# Fail after some rows were written, then fully overwrite the page.
-		for f in [a,b]: f.sources[-1].scale = Vector3(2,1,1)
-		_check(not a.batch.publish(BOUNDS) and not b.batch.publish(BOUNDS),"suspend scaled")
-		for f in [a,b]: f.sources[-1].scale = Vector3.ONE
-		_check(a.batch.publish(BOUNDS) and b.batch.publish(BOUNDS),"recover scaled")
-		_same(a,b,"recover")
-		_check(not a.batch.publish(AABB()) and not b.batch.publish(AABB()),"empty bounds")
-		_check(a.batch.publish(BOUNDS) and b.batch.publish(BOUNDS),"recover bounds")
-		_same(a,b,"bounds recovery")
-		for f in [a,b]:
-			var rebound_meshes: Array[MeshInstance3D] = [f.sources[0]]
-			var rebound_skeletons: Array[Skeleton3D] = [f.skeletons[0]]
-			_check(f.batch.bind_sources(rebound_meshes,rebound_skeletons).is_empty(),"rebind")
-			f.sources = [f.sources[0]]
-		_check(a.batch.publish(BOUNDS) and b.batch.publish(BOUNDS),"publish rebound")
-		_same(a,b,"rebound")
-		a.holder.free()
-		b.holder.free()
-	print(JSON.stringify({"functional_ok":failures.is_empty(),"failures":failures,"multimesh_server_readback_verified":false,"readback_limit":"headless dummy RenderingServer returns default instance values; CPU Image matrices and node state only"}))
-	if not failures.is_empty(): quit(1); return
-	var a = _fixture(Baseline,64,21)
-	var b = _fixture(Current,64,21)
-	for f in [a,b]:
-		for repeat in 30: f.batch.publish(BOUNDS)
-	var windows: Array = []
-	for index in 12:
-		var current: bool = (index%4) in [1,2]
-		var f: Dictionary = b if current else a
-		var started = Time.get_ticks_usec()
-		for repeat in 200:
-			if not f.batch.publish(BOUNDS): failures.append("benchmark publication failed")
-		var elapsed = Time.get_ticks_usec()-started
-		windows.append({"index":index,"variant":"current" if current else "baseline","publications":200,"elapsed_us":elapsed})
-	print(JSON.stringify({"benchmark_scope":"Linux Godot 4.6.3 headless CPU publication; no visible render/GPU/FPS claim","rows":64,"bones":21,"windows":windows,"functional_ok":failures.is_empty()}))
-	a.holder.free()
-	b.holder.free()
+	for shape: Array in [[1,1],[3,21],[64,40]]:
+		var fixture: Dictionary = _fixture(Current,shape[0],shape[1])
+		for iteration: int in 6:
+			fixture.batch.position = Vector3(iteration*0.25,iteration*0.1,1)
+			fixture.sources[0].get_parent().rotation.y = iteration*0.02
+			fixture.skeletons[0].set_bone_pose_position(0,Vector3(0,iteration*0.05,0))
+			_check(fixture.batch.publish(BOUNDS),"publish")
+			_check_frame(fixture)
+		fixture.sources[-1].scale = Vector3(2,1,1)
+		_check(not fixture.batch.publish(BOUNDS),"suspend scaled")
+		fixture.sources[-1].scale = Vector3.ONE
+		_check(fixture.batch.publish(BOUNDS),"recover scaled")
+		_check_frame(fixture)
+		_check(not fixture.batch.publish(AABB()),"empty bounds")
+		_check(fixture.batch.publish(BOUNDS),"recover bounds")
+		var meshes: Array[MeshInstance3D] = [fixture.sources[0]]
+		var skeletons: Array[Skeleton3D] = [fixture.skeletons[0]]
+		_check(fixture.batch.bind_sources(meshes,skeletons).is_empty(),"rebind")
+		fixture.sources = meshes
+		_check(fixture.batch.publish(BOUNDS),"publish rebound")
+		_check_frame(fixture)
+		fixture.holder.free()
+	print(JSON.stringify({"failures":failures}))
 	quit(0 if failures.is_empty() else 1)

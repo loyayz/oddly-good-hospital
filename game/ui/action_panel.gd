@@ -117,6 +117,12 @@ func send(kind: String, payload: Dictionary = {}) -> void:
 func payment_summary(cost: int, refund: int = 0) -> String:
 	return format_payment_summary(simulation.world,cost,refund)
 
+static func hospital_duration(ticks: float) -> String:
+	var minutes: float = float(ticks)*1440.0/WorldState.TICKS_PER_DAY
+	if minutes>0.0 and minutes<1.0:
+		return "不足1分钟"
+	return "%d 医院分钟" % ceili(minutes)
+
 static func format_payment_summary(world: WorldState, cost: int, refund: int = 0) -> String:
 	var cash_after: int = HospitalLedger.balance(world)-cost+refund
 	var target: int = int(world.facts.get("economy",{}).get("saving_target_amount",0))

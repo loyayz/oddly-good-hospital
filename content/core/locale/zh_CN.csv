@@ -44,7 +44,7 @@ core.blueprint_presets.BP03.description,带整复台与调理舱的起始诊疗�
 core.blueprint_presets.BP03.name,日常小诊室
 core.blueprint_presets.BP04.description,普通人类团队与不超过2格患者的临床布局示例，资格与同层病床另查。
 core.blueprint_presets.BP04.name,普通手术室
-core.blueprint_presets.BP05.description,包含3格患者承托与通路的临床布局示例，仍检查真实净高与员工体型。
+core.blueprint_presets.BP05.description,包含3格患者承托与通路的临床布局示例，检查真实平面通路与员工体型。
 core.blueprint_presets.BP05.name,巨型手术室
 core.blueprint_presets.BP06.description,两张自带监护与照护卡的护理床，共享病区护士实际覆盖。
 core.blueprint_presets.BP06.name,双床安心病房
@@ -698,7 +698,7 @@ core.finance_views.FV06.description,只覆盖对应实际支出，不进入可�
 core.finance_views.FV06.name,直接资助
 core.fit_examples.FE01.focus,观察基本站位与过道。
 core.fit_examples.FE01.label,普通人类
-core.fit_examples.FE02.focus,躺下后床尾变长，门框需要足够净高。
+core.fit_examples.FE02.focus,躺下后床尾更长，实际过门时门框随有效高度向上伸展。
 core.fit_examples.FE02.label,长颈鹿
 core.fit_examples.FE03.focus,同时检查展开主体、三格身体与转弯空间。
 core.fit_examples.FE03.label,石巨人
@@ -945,9 +945,6 @@ core.hospital_situations.HS10.scene,水滴端着杯子，望着挡在饮水机�
 core.hospital_situations.HS11.name,陪诊家属问路
 core.hospital_situations.HS11.resolution,关联真实患者且有陪诊需求；每Visit至多一位普通访客，无可达且兼容的真实公共等候点时只保留院外请求。
 core.hospital_situations.HS11.scene,小龙的家属找错休息区
-core.hospital_situations.HS12.name,家属占座
-core.hospital_situations.HS12.resolution,2秒内响应，身体与附件真实离位后让给能使用该座的患者
-core.hospital_situations.HS12.scene,来访者坐满病人候诊座位
 core.hospital_situations.HS14.name,没留意号签
 core.hospital_situations.HS14.resolution,个人号签与现有屏幕使用同一有效预约；无需护士离岗找人，患者自动接续，最多一次提醒演出，不罚漏号。
 core.hospital_situations.HS14.scene,患者正专注于眼前的小事，号签箭头在原位置展开提醒；不依赖是否安装导览屏。
@@ -970,7 +967,7 @@ core.hospital_situations.HS20.name,夜间照护
 core.hospital_situations.HS20.resolution,只表现实际晚班住院照护，不额外制造闹钟、笑话或受惊怒气；工作照明与护理覆盖照常，真实设备和施工噪声仍按环境规则处理。
 core.hospital_situations.HS20.scene,晚班病房的床头夜色图案转成小月牙，护士照原任务轻轻整理照护卡，患者保持当前床内姿态。
 core.hospital_situations.HS21.name,交接卡待确认
-core.hospital_situations.HS21.resolution,飞卡演出在原5秒真实床边交接内完成；工作台6秒上岗整理每连续工作段一次，不逐床重复；接班真正完成才转移覆盖
+core.hospital_situations.HS21.resolution,飞卡演出在5秒床边交接内完成；接班完成后转移覆盖
 core.hospital_situations.HS21.scene,接班护士收到一叠会飞的卡片
 core.hospital_situations.HS22.name,等待安全离床
 core.hospital_situations.HS22.resolution,结算不等待医生查房；实际离床前保留原床位与空间承诺，阻挡原因定位到原安全退出任务。
@@ -1772,7 +1769,6 @@ core.resume_note_templates.RN04.text,医院停在原来的时刻，准备好了�
 core.rules.balance_reference.inpatient_examples.RC01.name,基础一级手术
 core.rules.balance_reference.inpatient_examples.RC02.name,复杂轮廓二级手术
 core.rules.balance_reference.inpatient_examples.RC03.name,复杂想象三级手术
-core.rules.balance_reference.inpatient_examples.RC04.name,复杂轮廓舒缓住院
 core.rules.balance_reference.machine_feasibility.scene_cases.PC01.name,160人四层均分的当前层
 core.rules.balance_reference.machine_feasibility.scene_cases.PC02.name,160人全层集中常用模型
 core.rules.balance_reference.machine_feasibility.scene_cases.PC03.name,640人全层集中常用模型
@@ -1784,6 +1780,7 @@ core.rules.balance_reference.outpatient_examples.RB01.name,基础常规
 core.rules.balance_reference.outpatient_examples.RB02.name,精修常规
 core.rules.balance_reference.outpatient_examples.RB03.name,低维护常规
 core.rules.balance_reference.outpatient_examples.RB04.name,基础舒缓
+core.rules.balance_reference.outpatient_examples.RC04.name,复杂轮廓舒缓门诊
 core.rules.billing.facility_fees.BF_GP.name,初诊台使用
 core.rules.billing.facility_fees.BF_M09.name,整复台使用
 core.rules.billing.facility_fees.BF_M17.name,奇想台使用
@@ -1806,7 +1803,7 @@ core.service_equipment.SE04.scene,员工安稳躺下，小床边的请小声牌�
 core.service_equipment.SE05.low_motion_scene,医生在个人桌旁使用合身办公姿态；待岗不执行上岗准备任务，也不发放临床资格。
 core.service_equipment.SE05.name,医生办公桌
 core.service_equipment.SE05.scene,医生在自己的办公位安静坐着，桌角的小盆栽跟着点头；接到安排后起身前往诊室。
-core.service_equipment.SE06.low_motion_scene,工作台显示实际待办床位卡片，护士完成上岗整理后卡片归位。
+core.service_equipment.SE06.low_motion_scene,工作台显示实际待办床位卡片，床边任务完成后对应卡片归位。
 core.service_equipment.SE06.name,护士工作台
 core.service_equipment.SE06.scene,护士按实际床位把护理卡摆成小队，忙完一项才合上一张；等待的夹子轻轻立正。
 core.specialties.T01.name,体态整复
@@ -4864,18 +4861,12 @@ core.vertical_connectors.VC01.transit_cues.low_motion_scene,保留当前真实�
 core.vertical_connectors.VC01.transit_cues.queued_scene,确有通行组排队时，起点小箭头端正朝向目标层，像替这段楼梯认真报幕；不出现轿厢或乘客复制像。
 core.vertical_connectors.VC01.transit_cues.riding_scene,这段楼梯的层数标尺随真实通行进度归位，角色按正式通行姿态走完，不用箭头代替身体移动。
 core.vertical_connectors.VC01.transit_cues.unavailable_scene,实际身体或通路不合格时，受阻小箭头停在对应原因旁，不把结构楼梯装成故障机器。
-core.vertical_connectors.VC02.name,医用电梯
-core.vertical_connectors.VC02.transit_cues.empty_scene,空车小箭头认真朝真实接人楼层移动，车内没有乘客剪影；取消接人后仍显示实际空车行程。
-core.vertical_connectors.VC02.transit_cues.low_motion_scene,显示当前空载/登舱/乘梯/离舱或故障状态、实际方向和剩余进度，箭头不摆动。
-core.vertical_connectors.VC02.transit_cues.queued_scene,真正入队的通行组保持自己的合法待位，设施上的起点与目标层小牌端端正正，像给短旅行排好队；患者原医疗票号保留。
-core.vertical_connectors.VC02.transit_cues.riding_scene,方向箭头随真实行程收短，层号只显示出发与目标，像一把很认真工作的折叠尺；一组乘客仍只算一组。
-core.vertical_connectors.VC02.transit_cues.unavailable_scene,真实故障标明载客仅安全下楼；空车上行接人仍画实际空车方向和维修原因，没有工人在修就不画修好了的勾。
-core.vertical_connectors.VC03.name,巨型医用电梯
-core.vertical_connectors.VC03.transit_cues.empty_scene,宽宽的小箭头沿真实空车方向去接人，两个舱位保持空着；空载移动不扣两份磨损。
-core.vertical_connectors.VC03.transit_cues.low_motion_scene,当前一组的真实人数、方向和余量静态可读，空载时没有乘客影像。
-core.vertical_connectors.VC03.transit_cues.queued_scene,真正到齐的一人或患者加护士通行组各守自己的合法待位，原卡片像认真点名的小队，不召来缺席成员。
-core.vertical_connectors.VC03.transit_cues.riding_scene,舱内真实一人或两人的位置保留，方向小箭头像大号折叠尺收短；空位不补乘客，长颈与承托不穿舱顶。
-core.vertical_connectors.VC03.transit_cues.unavailable_scene,真实故障标明载客仅安全下楼，空车仍按实际接人方向显示；保留检修原因，不把巨型舱变成载客上楼通道。
+core.vertical_connectors.VC03.name,医用电梯
+core.vertical_connectors.VC03.transit_cues.empty_scene,空车小箭头认真朝真实接人楼层移动，车内没有乘客剪影；取消接人后仍显示实际空车行程。
+core.vertical_connectors.VC03.transit_cues.low_motion_scene,显示当前空载/登舱/乘梯/离舱或故障状态、实际方向和剩余进度，箭头不摆动。
+core.vertical_connectors.VC03.transit_cues.queued_scene,真正入队的通行组保持自己的合法待位，设施上的起点与目标层小牌端端正正，像给短旅行排好队；患者原医疗票号保留。
+core.vertical_connectors.VC03.transit_cues.riding_scene,方向箭头随真实行程收短，层号只显示出发与目标，像一把很认真工作的折叠尺；一组乘客仍只算一组。
+core.vertical_connectors.VC03.transit_cues.unavailable_scene,真实故障标明载客仅安全下楼；空车上行接人仍画实际空车方向和维修原因，没有工人在修就不画修好了的勾。
 core.visitor_cues.VCU01.low_motion_scene,到达床侧后显示原位展开的家庭照与轻声探视文字，画中人物留在照片里，途中保留前往状态。
 core.visitor_cues.VCU01.scene,真正到达合法床侧后展开随身的平面家庭照，先确认医护工作位置；照片中的亲属不在床边或院外生成角色，在路上只显示前往探视。
 core.visitor_cues.VCU02.low_motion_scene,小卡显示正在让位，演员照常沿真实路径退出，不用动画消失表示腾空。

@@ -33,13 +33,13 @@ func _geometry_boundary(x: Dictionary, positions: Dictionary) -> bool:
 
 func _geometry(turns: int) -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.desk=_command(x,"build_facility",{"id":"guide","definition_id":"SE01","cell":[47,83],"rotation":turns}).accepted
+	x.checks.desk=_command(x,"build_facility",{"id":"guide","definition_id":"core:SE01","cell":[47,83],"rotation":turns}).accepted
 	if not x.checks.desk: return _finish(x,{"turns":turns,"reason":"Desk construction failed"})
 	_staff(x,"a_large","nurse",[55,90]);_staff(x,"z_small","nurse",[59,90])
-	x.world.facts.actors.a_large.species_id="S28"
-	x.world.facts.staff.a_large.base_prepared=true;x.world.facts.staff.z_small.base_prepared=true
+	x.world.facts.actors.a_large.species_id="core:S28"
+
 	x.world.touch(false);x.sim.space.sync_actor(x.world,"a_large")
-	var visit: Dictionary=_patient(x,"probe",[35,90],"gp","B_S13_D09_M09")
+	var visit: Dictionary=_patient(x,"probe",[35,90],"gp","core:B_S13_D09_M09")
 	x.sim.services.maintenance.ensure(x.world)
 	var raw: Dictionary=x.world.facts.facilities.guide.duplicate(true)
 	var space: HospitalSpace=x.sim.space
@@ -106,14 +106,13 @@ func _geometry(turns: int) -> Dictionary:
 
 func _actual(cold: bool) -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.desk=_facility(x,"guide","SE01",[47,83])
-	x.checks.gp=_room(x,"gp","gp",[34,66]) and _facility(x,"diagnosis","FUR02",[38,69],"gp")
+	x.checks.desk=_facility(x,"guide","core:SE01",[47,83])
+	x.checks.gp=_room(x,"gp","core:gp",[34,66]) and _facility(x,"diagnosis","core:FUR02",[38,69],"gp")
 	if not x.checks.desk or not x.checks.gp: return _finish(x,{"cold":cold,"reason":"Initial construction failed"})
 	_staff(x,"nurse","nurse",[55,90]);_staff(x,"doctor","doctor",[59,90],"gp")
 	# Legal current-segment preparation boundary. No travel or guidance work
 	# has occurred; the existing LIFE-04 measures real nurse preparation.
-	x.world.facts.staff.nurse.base_prepared=true
-	var visit: Dictionary=_patient(x,"blocked_post",[47,82],"gp","B_S13_D09_M09")
+	var visit: Dictionary=_patient(x,"blocked_post",[47,82],"gp","core:B_S13_D09_M09")
 	x.sim.services.maintenance.ensure(x.world)
 	var ticket: String=visit.ticket_id
 	var original: Dictionary=x.world.facts.actors[visit.actor_id].location.duplicate(true)
@@ -129,7 +128,7 @@ func _actual(cold: bool) -> Dictionary:
 	var observed: Dictionary={"cold":cold,"safety_walk_steps":0,"nurse_walk_steps":0,"work_ticks":0,"restore":{},"departure_rng":{},"posted_tick":-1,"completed_tick":-1,"errors":[]}
 	var complete: bool=false
 	for index: int in 1400:
-		var guidance: HospitalFloorGuidance=x.sim.services.floor_guidance
+		var guidance: HospitalVisitQueues=x.sim.services.floor_guidance
 		var before: Dictionary=guidance.state(x.world,visit.id).duplicate(true)
 		var working_layout: Dictionary=x.sim.space.facility_layout(x.world,"guide")
 		var previous: Dictionary=x.world.facts.actors[visit.actor_id].location.duplicate(true)
@@ -150,7 +149,7 @@ func _actual(cold: bool) -> Dictionary:
 		var current_move: Dictionary=x.world.facts.moves.get(visit.actor_id,{})
 		if observed.departure_rng.is_empty() and current_move.get("waiting_safety_visit","")==visit.id:
 			observed.departure_rng=x.world.facts.rng.registration.duplicate(true)
-			x.checks.safety_did_not_draw_or_queue=observed.departure_rng==initial_rng and not current.has("queue_seq") and current.get("phase","")=="seek"
+			x.checks.safety_did_not_draw_or_queue=observed.departure_rng==initial_rng and current.get("phase","")=="wait_desk" and current.desk_id.is_empty() and not current.has("queue_seq")
 		if cold and observed.restore.is_empty() and int(observed.safety_walk_steps)>0 and current_move.get("waiting_safety_visit","")==visit.id:
 			observed.restore=_restore_operator(x)
 			x.checks.moving_departure_cold_restore=observed.restore.ok

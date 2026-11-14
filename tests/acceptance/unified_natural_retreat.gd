@@ -11,13 +11,13 @@ func _case(suite:RefCounted,swap:bool)->Dictionary:
  var sim:HospitalSimulation=suite._fixture()
  var probe:RefCounted=load("res://tests/acceptance/unified_local_behavior.gd").new()
  var a:String="z" if swap else "a";var b:String="a" if swap else "z"
- suite._add_actor(sim,a,"S49",[40,70]);suite._add_actor(sim,b,"S49",[39.4,70])
+ suite._add_actor(sim,a,"core:S49",[40,70]);suite._add_actor(sim,b,"core:S49",[39.4,70])
  # Both routes meet actual front bodies; each side and the intended reverse
  # are occupied. This previously prevented a retreat intention from existing.
- suite._add_actor(sim,"front_a","S49",[40.6,70]);suite._add_actor(sim,"front_b","S49",[38.8,70])
+ suite._add_actor(sim,"front_a","core:S49",[40.6,70]);suite._add_actor(sim,"front_b","core:S49",[38.8,70])
  var side_starts:Dictionary={"upper_a":[40,69.3],"upper_b":[39.4,69.3],"lower_a":[40,70.7],"lower_b":[39.4,70.7]}
  var side_goals:Dictionary={"upper_a":[40,66],"upper_b":[39.4,66],"lower_a":[40,74],"lower_b":[39.4,74]}
- for id:String in side_starts:suite._add_actor(sim,id,"S49",side_starts[id])
+ for id:String in side_starts:suite._add_actor(sim,id,"core:S49",side_starts[id])
  var ids:Array=[a,b,"front_a","front_b"]+side_starts.keys()
  var goals:Dictionary={a:[45,70],b:[35,70]}
  var requests:Array=[sim.space.request_move(sim.world,a,1,goals[a]),sim.space.request_move(sim.world,b,1,goals[b])]

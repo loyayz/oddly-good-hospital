@@ -11,14 +11,15 @@ class ScopeProbe extends HospitalSpace:
 
 func run_case(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._transit_fixture()
-	suite._add_actor(sim,ACTOR,"S49",[44,80])
-	suite._add_actor(sim,OTHER,"S49",[50,88])
+	suite._add_actor(sim,ACTOR,"core:S49",[44,80])
+	suite._add_actor(sim,OTHER,"core:S49",[50,88])
 	var world: WorldState = sim.world
 	var space: ScopeProbe = ScopeProbe.new(suite.content)
 	var before: Dictionary = world.freeze()
 	var checks: Dictionary = {}
 	space._ensure_actor_index(world)
 	var original: BodyIndex.Record = space._actor_index._records[ACTOR]
+	var original_rectangle: Rect2 = original.rect
 	var lookups: int = space.lookups
 	for _query: int in 8: space._ensure_actor_index(world)
 	checks.equal_world_without_scope_does_not_lookup_or_rebuild = space.lookups==lookups and space.query_counts.actor_index_builds==1 and space._actor_index._records[ACTOR]==original
@@ -39,13 +40,20 @@ func run_case(suite: RefCounted) -> Dictionary:
 	space.end_route_query()
 	space.end_route_query()
 	checks.closing_owner_clears_binding = space._indexed_actor_scope.is_empty() and space._route_queries.is_empty()
-	# Explicit refresh must still accept unannounced input changes. It cannot
-	# use either the no-scope fast path or a previous batch's owner binding.
+	for repeat: int in 4:
+		space.begin_dynamic_route_query(world)
+		space.end_route_query()
+	checks.independent_dynamic_queries_reuse_current_bodies = space.query_counts.actor_index_builds==1 and space._actor_index._records[ACTOR]==original
+	# Cold reconstruction uses the complete declared input. Ordinary dynamic
+	# queries reuse current bodies; this diagnostic explicitly clears the cache.
 	var original_location: Dictionary = world.facts.actors[ACTOR].location.duplicate(true)
 	world.facts.actors[ACTOR].location.cell[0] += 0.25
-	space.begin_dynamic_route_query(world,true)
+	space._indexed_revision = -1
+	space.begin_dynamic_route_query(world)
 	var refreshed: BodyIndex.Record = space._actor_index._records[ACTOR]
-	checks.explicit_force_refreshes_current_body = refreshed!=original and space.query_counts.actor_index_builds==2 and refreshed.rect==space.body_rectangle(world.facts.actors[ACTOR])
+	checks.explicit_force_refreshes_current_body = refreshed.rect!=original_rectangle and space.query_counts.actor_index_builds==2 and refreshed.rect==space.body_rectangle(world.facts.actors[ACTOR])
+	var former_only: Rect2 = Rect2(original_rectangle.position,Vector2(0.1,original_rectangle.size.y))
+	checks.refreshed_body_replaces_old_occupancy = space._actor_index.candidates(1,former_only).is_empty() and space._actor_index.candidates(1,refreshed.rect)==[ACTOR]
 	lookups = space.lookups
 	for _query: int in 8: space._ensure_actor_index(world)
 	checks.forced_batch_binds_once = space.lookups==lookups

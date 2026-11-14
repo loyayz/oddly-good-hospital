@@ -46,12 +46,13 @@ func _safety(builder: RefCounted) -> Dictionary:
 	var unit: Dictionary = {"cell":[42,80],"worker_id":""}
 	var rect: Rect2 = f.s.space.body_rectangle(actor)
 	actor.location.cell[0] = float(actor.location.cell[0])+42.0-rect.end.x
+	f.s.space.sync_actor(f.w,"safety_actor")
 	var before: Dictionary = f.w.freeze()
 	var touching: bool = environment._unit_safe(f.w,order,unit)
 	var readonly: bool = f.w.freeze()==before
-	# Direct writes deliberately do not increment revision. Each later phase
-	# must still use the current complete body rather than a retained answer.
+	# Real movement publishes its body before the next phase reads occupancy.
 	actor.location.cell[0] += 0.125
+	f.s.space.sync_actor(f.w,"safety_actor")
 	var entered: bool = not environment._unit_safe(f.w,order,unit)
 	var batch: Dictionary = {}
 	var batch_blocked: bool = not environment._unit_safe(f.w,order,unit,batch)
@@ -62,9 +63,10 @@ func _safety(builder: RefCounted) -> Dictionary:
 	unit.worker_id = ""
 	batch_blocked = batch_blocked and not environment._unit_safe(f.w,order,unit,batch)
 	actor.location.cell = [45,80]
+	f.s.space.sync_actor(f.w,"safety_actor")
 	var departed: bool = environment._unit_safe(f.w,order,unit)
 	var valid: String = f.w.validate(builder._content)
-	return {"ok":touching and entered and own_worker and batch_blocked and batch_clear and departed and readonly and valid.is_empty(),"touching_edge_clear":touching,"fractional_body_entry_blocks":entered,"own_worker_excluded":own_worker,"batch_uses_same_live_body_and_per_unit_worker":batch_blocked and batch_clear,"next_boundary_reads_direct_change":departed,"query_readonly":readonly,"validation":valid}
+	return {"ok":touching and entered and own_worker and batch_blocked and batch_clear and departed and readonly and valid.is_empty(),"touching_edge_clear":touching,"fractional_body_entry_blocks":entered,"own_worker_excluded":own_worker,"batch_uses_same_live_body_and_per_unit_worker":batch_blocked and batch_clear,"next_boundary_reads_published_movement":departed,"query_readonly":readonly,"validation":valid}
 
 func _cleanup(builder: RefCounted) -> Dictionary:
 	var f: Dictionary = builder._new("清洁先老化后置顶及唯一派单")
@@ -72,9 +74,9 @@ func _cleanup(builder: RefCounted) -> Dictionary:
 	builder._staff(f,"cleaner_a","cleaner",[40,80])
 	builder._staff(f,"cleaner_b","cleaner",[40,82])
 	var environment: HospitalEnvironment = f.s.services.environment
-	var aged: String = environment.spawn_dirt(f.w,"CL01","aged_source","aged_fact",1,[47,80])
-	var pinned: String = environment.spawn_dirt(f.w,"CL01","pinned_source","pinned_fact",1,[44,82])
-	var other: String = environment.spawn_dirt(f.w,"CL01","other_source","other_fact",1,[42,80])
+	var aged: String = environment.spawn_dirt(f.w,"core:CL01","aged_source","aged_fact",1,[47,80])
+	var pinned: String = environment.spawn_dirt(f.w,"core:CL01","pinned_source","pinned_fact",1,[44,82])
+	var other: String = environment.spawn_dirt(f.w,"core:CL01","other_source","other_fact",1,[42,80])
 	if "" in [aged,pinned,other]: return {"ok":false,"reason":"合法前置未生成全部污物"}
 	f.w.facts.environment.dirt[aged].generated_tick = 0
 	f.w.facts.environment.pinned_dirt_id = pinned
@@ -85,14 +87,14 @@ func _cleanup(builder: RefCounted) -> Dictionary:
 		var patch: Dictionary = f.w.facts.environment.dirt[id]
 		routes = routes and f.s.space.route(f.w,patch.worker_id,1,patch.work_cell).ok
 	var unique: bool = f.w.facts.environment.dirt[aged].worker_id!=f.w.facts.environment.dirt[pinned].worker_id
-	var g: Dictionary = builder._new("严格工作区域与无操作位保留原任务")
+	var g: Dictionary = builder._new("责任层和无操作位保留原任务")
+	load("res://tests/acceptance/cleanup_structural_fields.gd").new()._floors(g.w)
 	builder._staff(g,"region_cleaner","cleaner",[40,80])
 	var restricted: HospitalEnvironment = g.s.services.environment
-	var outside: String = restricted.spawn_dirt(g.w,"CL01","outside_source","outside_fact",1,[47,80])
-	var blocked: String = restricted.spawn_dirt(g.w,"CL01","blocked_source","blocked_fact",1,[44,80])
-	var reachable: String = restricted.spawn_dirt(g.w,"CL01","reachable_source","reachable_fact",1,[42,82])
+	var outside: String = restricted.spawn_dirt(g.w,"core:CL01","outside_source","outside_fact",2,[47,80])
+	var blocked: String = restricted.spawn_dirt(g.w,"core:CL01","blocked_source","blocked_fact",1,[44,80])
+	var reachable: String = restricted.spawn_dirt(g.w,"core:CL01","reachable_source","reachable_fact",1,[42,82])
 	if "" in [outside,blocked,reachable]: return {"ok":false,"reason":"严格区域前置未生成全部污物"}
-	g.w.facts.staff.region_cleaner.work_region = {"strict":true,"floor_id":1,"origin":[38,78],"size":[8,8]}
 	for cell: Array in [[44,80],[43,80],[44,79],[44,81],[45,80]]: g.w.facts.floors.overrides["1"].blocked.append(cell)
 	g.w.touch()
 	restricted.dispatch(g.w)

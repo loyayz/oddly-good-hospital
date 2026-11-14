@@ -48,8 +48,8 @@ func run_case(t, content: HospitalContent) -> void:
 	for index: int in 2:
 		var room_id: String = "quote_room_"+str(index)
 		var origin: Array = [46+index*18,30]
-		HospitalFactory._add_room(source,{"id":room_id,"type":"treatment","anchor":origin,"size":[8,8],"door":{"definition_id":"DR04","edge":"south","offset":3}},content)
-		HospitalFactory._add_facility(source,{"id":"quote_facility_"+str(index),"definition_id":"M09","anchor":[int(origin[0])+1,int(origin[1])+1],"size":content.facility_definition("M09").footprint,"room_id":room_id},content)
+		HospitalFactory._add_room(source,{"id":room_id,"type":"core:treatment","anchor":origin,"size":[8,8],"door":{"definition_id":"core:DR04","edge":"south","offset":3}},content)
+		HospitalFactory._add_facility(source,{"id":"quote_facility_"+str(index),"definition_id":"core:M09","anchor":[int(origin[0])+1,int(origin[1])+1],"size":content.facility_definition("core:M09").footprint,"room_id":room_id},content)
 		var id: String = "quote_doctor_"+str(index)
 		HospitalFactory._add_staff(source,id,"治疗医生","doctor",[44+index*4,24],content)
 		source.facts.staff[id].abilities.treatment = index+2
@@ -64,7 +64,7 @@ func run_case(t, content: HospitalContent) -> void:
 	var routes_saved: int = 0
 	var failures: Array = []
 	for condition: String in ["ordinary","supplies","off_shift","failed_facilities","unqualified","blocked_route","first_unavailable","first_unqualified"]:
-		for plan_id: String in ["P_D09_COMMON","P_D09_GENTLE"]:
+		for plan_id: String in ["core:P_D09_COMMON","core:P_D09_GENTLE"]:
 			for structural: bool in [false,true]:
 				for doctor_id: String in ["gather_worker","quote_doctor_0","quote_doctor_1","missing_doctor","","no_selection"]:
 					var facts: Dictionary = base.duplicate(true)
@@ -73,7 +73,7 @@ func run_case(t, content: HospitalContent) -> void:
 						for staff: Dictionary in facts.staff.values(): staff.on_shift = false
 					if condition=="failed_facilities":
 						for facility: Dictionary in facts.facilities.values():
-							if facility.definition_id=="M09": facility.failed = true
+							if facility.definition_id=="core:M09": facility.failed = true
 					if condition=="unqualified":
 						for staff: Dictionary in facts.staff.values(): staff.abilities.treatment = 0
 					if condition=="first_unavailable": facts.facilities.quote_facility_0.stop_new_service = true

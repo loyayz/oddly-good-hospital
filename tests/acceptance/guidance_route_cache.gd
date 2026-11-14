@@ -4,15 +4,15 @@ extends RefCounted
 # handoffs used by lift-to-desk and same-floor desk/clinical journeys.
 func fixture(suite: RefCounted) -> HospitalSimulation:
 	var sim: HospitalSimulation = suite._transit_fixture()
-	suite._command(sim,"connector_build",{"definition_id":"VC02","floor_id":1,"cell":[44,68]})
+	suite._command(sim,"connector_build",{"definition_id":"core:VC03","floor_id":1,"cell":[44,65]})
 	var lift: String = sim.world.ids("connectors").back()
 	suite._command(sim,"connector_extend",{"connection_id":lift,"floor_id":2})
 	for floor_id: int in [1,2]:
 		for index: int in 2:
-			suite._command(sim,"build_facility",{"id":"guidance_%d_%d"%[floor_id,index],"definition_id":"SE01","floor_id":floor_id,"cell":[52,82+index*7]})
-	suite._add_actor(sim,"guide_first","S49",[36,76],1)
-	suite._add_actor(sim,"guide_second","S49",[40,80],1)
-	suite._add_actor(sim,"guide_wide","S53",[43,84],1)
+			suite._command(sim,"build_facility",{"id":"guidance_%d_%d"%[floor_id,index],"definition_id":"core:SE01","floor_id":floor_id,"cell":[52,82+index*7]})
+	suite._add_actor(sim,"guide_first","core:S49",[36,76],1)
+	suite._add_actor(sim,"guide_second","core:S49",[40,80],1)
+	suite._add_actor(sim,"guide_wide","core:S53",[43,84],1)
 	return sim
 
 func run_case(suite: RefCounted) -> Dictionary:
@@ -71,9 +71,15 @@ func run_case(suite: RefCounted) -> Dictionary:
 	var blocked: Dictionary = space.route(world,actor.id,1,target)
 	var cold_blocked: Dictionary = HospitalSpace.new(suite.content).route(world,actor.id,1,target)
 	checks.real_floor_edit_does_not_reuse_reachable_path = not blocked.ok and blocked==cold_blocked
-	var blocked_hits: int = int(space.query_counts.static_path_hits)
+	var blocked_builds: int = int(space.query_counts.static_path_builds)
 	var blocked_again: Dictionary = space.route(world,actor.id,1,target)
-	checks.repeated_unreachable_result_is_cached = blocked_again==blocked and int(space.query_counts.static_path_hits)>blocked_hits
+	checks.repeated_blocked_endpoint_needs_no_new_search = blocked_again==blocked and int(space.query_counts.static_path_builds)==blocked_builds
+	var blocked_graph: FloorNavigation = space._navigation.graph(space,world,1,actor,[],{})
+	var blocked_goal := Vector2i(ConvoyTrail.point(target).floor())
+	var raw_failure: Dictionary = space._navigation.cached_floor_path(space,world,1,actor,blocked_graph,blocked_graph.geometry,upgrade_start,blocked_goal)
+	var blocked_hits: int = int(space.query_counts.static_path_hits)
+	var repeat_failure: Dictionary = space._navigation.cached_floor_path(space,world,1,actor,blocked_graph,blocked_graph.geometry,upgrade_start,blocked_goal)
+	checks.repeated_unreachable_result_is_cached = not raw_failure.ok and repeat_failure==raw_failure and int(space.query_counts.static_path_hits)==blocked_hits+1
 	world.facts.floors.overrides["1"].blocked.erase(target)
 	world.touch()
 	var restored: Dictionary = space.route(world,actor.id,1,target)
@@ -104,28 +110,21 @@ func _movement(suite: RefCounted) -> Dictionary:
 	var observations: Array = []
 	for mode: String in ["plain","body_blocker","reserved_goal"]:
 		var sim: HospitalSimulation = suite._fixture()
-		suite._command(sim,"build_facility",{"id":"real_guidance","definition_id":"M37" if mode=="reserved_goal" else "SE01","floor_id":1,"cell":[49,78] if mode=="reserved_goal" else [49,79]})
-		suite._add_actor(sim,"guide_walker","S49",[35,80])
+		suite._command(sim,"build_facility",{"id":"real_guidance","definition_id":"core:M37" if mode=="reserved_goal" else "core:SE01","floor_id":1,"cell":[49,78] if mode=="reserved_goal" else [49,79]})
+		suite._add_actor(sim,"guide_walker","core:S49",[35,80])
 		var goal: Array = sim.space.facility_layout(sim.world,"real_guidance").patient_cell
 		var prime: Dictionary = sim.space.route(sim.world,"guide_walker",1,goal)
 		var initial_hits: int = int(sim.space.query_counts.static_path_hits)
-		if mode=="body_blocker": suite._add_actor(sim,"guide_blocker","S49",[42,80])
+		if mode=="body_blocker": suite._add_actor(sim,"guide_blocker","core:S49",[42,80])
 		var reserved: String = ""
 		if mode=="reserved_goal":
-			suite._add_actor(sim,"guide_owner","S49",sim.space.facility_layout(sim.world,"real_guidance").repair_cell)
+			suite._add_actor(sim,"guide_owner","core:S49",sim.space.facility_layout(sim.world,"real_guidance").repair_cell)
 			reserved = sim.space.reserve_facility(sim.world,"real_guidance","guide_owner","guide_owner")
 		var real_reservation: bool = mode!="reserved_goal" or sim.world.facts.adaptations.has("real_guidance") and not sim.space.at(sim.world,"guide_owner",1,goal)
 		var requested: String = sim.space.request_move(sim.world,"guide_walker",1,goal)
 		var physical: bool = true
 		var detour: bool = false
-		var unauthorized: bool = false
-		var held_before_release: bool = false
 		for tick: int in 260:
-			if mode=="reserved_goal" and tick==100:
-				held_before_release = not sim.space.at(sim.world,"guide_walker",1,goal) and sim.world.facts.moves.has("guide_walker")
-				sim.world.facts.actors.guide_owner.location = {"kind":"outside"}
-				sim.space.sync_actor(sim.world,"guide_owner")
-				sim.world.touch()
 			var from: Rect2 = sim.space.body_rectangle(sim.world.facts.actors.guide_walker)
 			suite._movement_tick(sim)
 			var to: Rect2 = sim.space.body_rectangle(sim.world.facts.actors.guide_walker)
@@ -134,11 +133,15 @@ func _movement(suite: RefCounted) -> Dictionary:
 				var blocker: Rect2 = sim.space.body_rectangle(sim.world.facts.actors.guide_blocker)
 				physical = physical and not BodySweep.intersects(from,to,blocker,blocker) and not to.intersects(blocker,false)
 				detour = detour or not is_equal_approx(float(sim.world.facts.actors.guide_walker.location.cell[1]),80.0)
-			if mode=="reserved_goal" and tick<100: unauthorized = unauthorized or sim.space.at(sim.world,"guide_walker",1,goal)
+			if not sim.world.facts.moves.has("guide_walker"): break
 		var arrived: bool = sim.space.at(sim.world,"guide_walker",1,goal) and not sim.world.facts.moves.has("guide_walker")
+		var retained: bool = true
+		if mode=="reserved_goal":
+			var denied: String = sim.space.reserve_facility(sim.world,"real_guidance","guide_walker","guide_walker")
+			retained = not denied.is_empty() and sim.world.facts.adaptations.get("real_guidance",{}).get("owner_id")=="guide_owner"
 		var hit: bool = int(sim.space.query_counts.static_path_hits)>initial_hits
-		var ok: bool = prime.ok and requested.is_empty() and reserved.is_empty() and real_reservation and physical and arrived and hit and (mode!="body_blocker" or detour) and (mode!="reserved_goal" or held_before_release and not unauthorized)
-		observations.append({"mode":mode,"ok":ok,"arrived":arrived,"dispatch_cache_hit":hit,"physical_sweeps":physical,"body_detour":detour,"reserved_goal_waited":held_before_release,"reservation_exists_with_vacant_goal":real_reservation,"unauthorized_arrival":unauthorized,"final_location":sim.world.facts.actors.guide_walker.location.duplicate(true),"remaining_move":sim.world.facts.moves.get("guide_walker",{}).duplicate(true)})
+		var ok: bool = prime.ok and requested.is_empty() and reserved.is_empty() and real_reservation and physical and arrived and hit and (mode!="body_blocker" or detour) and retained
+		observations.append({"mode":mode,"ok":ok,"arrived":arrived,"dispatch_cache_hit":hit,"physical_sweeps":physical,"body_detour":detour,"reservation_exists_with_vacant_goal":real_reservation,"owner_retained":retained,"final_location":sim.world.facts.actors.guide_walker.location.duplicate(true),"remaining_move":sim.world.facts.moves.get("guide_walker",{}).duplicate(true)})
 		sim.dispose()
 	var ok: bool = true
 	for observation: Dictionary in observations: ok = ok and observation.ok
@@ -146,11 +149,11 @@ func _movement(suite: RefCounted) -> Dictionary:
 
 func _clinical_return(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
-	var desk: CommandResult = suite._command(sim,"build_facility",{"id":"return_guidance","definition_id":"SE01","floor_id":1,"cell":[49,79]})
-	var medical: CommandResult = suite._command(sim,"build_facility",{"id":"return_medical","definition_id":"M37","floor_id":1,"cell":[36,87]})
+	var desk: CommandResult = suite._command(sim,"build_facility",{"id":"return_guidance","definition_id":"core:SE01","floor_id":1,"cell":[49,79]})
+	var medical: CommandResult = suite._command(sim,"build_facility",{"id":"return_medical","definition_id":"core:M37","floor_id":1,"cell":[36,87]})
 	var desk_goal: Array = sim.space.facility_layout(sim.world,"return_guidance").patient_cell
 	var clinical_goal: Array = sim.space.facility_layout(sim.world,"return_medical").patient_cell
-	suite._add_actor(sim,"return_walker","S49",clinical_goal)
+	suite._add_actor(sim,"return_walker","core:S49",clinical_goal)
 	var legs: Array = []
 	var ok: bool = desk.accepted and medical.accepted and sim.world.validate(suite.content).is_empty()
 	for index: int in 4:

@@ -14,7 +14,7 @@ $product = "$env:LOCALAPPDATA/Programs/oddly-good-hospital"
 $probeUnit = "$repo/.cache/formal-probe-"+[Guid]::NewGuid().ToString('N')
 New-Item -ItemType Directory -Path $probeUnit | Out-Null
 Get-ChildItem -LiteralPath $product | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $probeUnit -Recurse }
-$probeScene = "$repo/tools/performance/acceptance/probe.tscn"
+$probeScene = "$repo/perf-work/tools/acceptance/probe.tscn"
 $profile = 'OddlyGoodHospital Formal probe-'+[Guid]::NewGuid().ToString('N')
 "[application]`nrun/main_scene=`"$probeScene`"`nconfig/use_custom_user_dir=true`nconfig/custom_user_dir_name=`"$profile`"" | Set-Content -LiteralPath "$probeUnit/override.cfg" -Encoding utf8NoBOM
 Push-Location $probeUnit
@@ -26,11 +26,11 @@ try { & "$probeUnit/oddly-good-hospital.exe" -- "--output=$probeUnit/probe.json"
 `fixtures/Expand-Scenarios.ps1` 提供共用矩阵与实际输入绑定；`scenario.example.json` 是首160配置示例，须将 input_path 改为实际已验证输入的绝对路径。示例同一窗口采180现实秒以覆盖原自动保存周期，达到帧/步最低样本且操作完成后才允许结束。20步边界余量只延长收集，不冒充最终归属样本。普通场景不统一固定600秒；两小时场景另将 minimum_capture_real_seconds=7200，watchdog同时延长。
 
 ```powershell
-pwsh -NoProfile -File "$repo/tools/performance/acceptance/capture.ps1" `
+pwsh -NoProfile -File "$repo/perf-work/tools/acceptance/capture.ps1" `
   -Exe "$product/oddly-good-hospital.exe" -Pack "$product/oddly-good-hospital.pck" `
   -Scenario "$repo/.cache/formal-scenarios/B1.json" `
   -Output "$repo/.cache/formal-capture/B1-new-run" -TimeoutSeconds 900
-python -B "$repo/tools/performance/acceptance/analyze.py" "$repo/.cache/formal-capture/B1-new-run"
+python -B "$repo/perf-work/tools/acceptance/analyze.py" "$repo/.cache/formal-capture/B1-new-run"
 ```
 
 输出目录必须不存在且不能嵌在源发行目录。采集器重写本次run_id/output_dir，复制最终scenario与完整发行单元到output/product，逐文件核对源复制前/后与副本SHA256，再只在副本写本次override.cfg。标准startup custom profile在引擎启动前生效；原产品override和玩家资料不修改。product-copy.json及capture.json记录身份。一个目录仅对应一个实际工况；不能复用输出目录覆盖失败证据。NoGpuCounters仅关闭PID聚合旁证，不使图形资源验收自动通过。
@@ -56,10 +56,10 @@ input-ack.json保留send_begin_qpc/send_end_qpc/frequency、实际client/screen�
 在上述命令加 `-AllocationTrace`：采集器先启动owned DxgKrnl session并等allocation.ready.json，之后才创建游戏进程，把真实PID/start_utc_ticks绑定给trace watchdog。该顺序覆盖本次启动后的资源生命周期，不能把晚附加称启动前覆盖。已存在的共享分配仍可能需要rundown，其缺失会保留unknown。该trace是另一个需记录开销的系统级旁证，不仅过滤目标PID，因跨进程别名去重需要相关事件。
 
 ```powershell
-pwsh -NoProfile -File "$repo/tools/performance/acceptance/decode-dxgkrnl.ps1" `
+pwsh -NoProfile -File "$repo/perf-work/tools/acceptance/decode-dxgkrnl.ps1" `
   -Etl "$repo/.cache/formal-capture/B1-new-run/allocation/dxgkrnl.etl" `
   -Output "$repo/.cache/formal-capture/B1-new-run/allocation/events.ndjson"
-python -B "$repo/tools/performance/acceptance/gpu-ledger.py" `
+python -B "$repo/perf-work/tools/acceptance/gpu-ledger.py" `
   --events "$repo/.cache/formal-capture/B1-new-run/allocation/events.ndjson" `
   --trace "$repo/.cache/formal-capture/B1-new-run/allocation/trace.json" `
   --schema "$repo/.cache/formal-capture/B1-new-run/allocation/provider-schema.json" `
@@ -71,8 +71,8 @@ decode保留事件版本、opcode、header PID、命名data及ordered data_field
 ## 离线工具检查
 
 ```powershell
-python -B tools/performance/acceptance/self_check.py
-pwsh -NoProfile -Command "Add-Type -Path tools/performance/acceptance/trace-status.cs; Add-Type -Path tools/performance/acceptance/input-driver.cs"
+python -B perf-work/tools/acceptance/self_check.py
+pwsh -NoProfile -Command "Add-Type -Path perf-work/tools/acceptance/trace-status.cs; Add-Type -Path perf-work/tools/acceptance/input-driver.cs"
 ```
 
 合成自检、PS AST和C#编译仅验证工具，不是游戏运行、ETW事件可用性或性能通过证据。

@@ -7,8 +7,9 @@ func run_boundaries(database: HospitalContent) -> Dictionary:
 
 func _fractional_entry() -> Dictionary:
 	var x: Dictionary = _fixture()
-	HospitalFactory._add_room(x.world,{"id":"west","type":"rest","anchor":[34,66],"size":[10,12],"door":{"definition_id":"DR05","offset":3}},_content)
-	var actor: Dictionary = {"id":"fractional_probe","name":"fractional_probe","species_id":"S02","facing":0.0,"posture":"standing","location":{"kind":"floor","floor_id":1,"cell":[38,81],"height_m":0.0}}
+	HospitalFactory._add_room(x.world,{"id":"west","type":"core:rest","anchor":[34,66],"size":[10,12],"door":{"definition_id":"core:DR05","offset":3}},_content)
+	_facility(x,"water","core:FUR17",[38,74],"west")
+	var actor: Dictionary = {"id":"fractional_probe","name":"fractional_probe","species_id":"core:S02","facing":0.0,"posture":"standing","location":{"kind":"floor","floor_id":1,"cell":[38,81],"height_m":0.0}}
 	for binding: Dictionary in _content.catalog.treatment_bindings:
 		if binding.species_id==actor.species_id: actor.body_binding_id=binding.id;break
 	x.world.facts.actors[actor.id]=actor;x.world.touch()
@@ -18,8 +19,7 @@ func _fractional_entry() -> Dictionary:
 	# region boundary despite the integer origin being inside it.
 	for target: Array in [[38.2,77.2],[38,77]]:
 		predecessor.append(_walk_entry_leg(x,actor.id,target,100))
-	x.space.public_areas._ensure(x.world,1)
-	var area: Dictionary = x.space.public_areas._cell_region(1,Vector2i(38,76)).ref
+	var area: Dictionary = x.space.public_areas.for_facility(x.world,"water")
 	var initially_outside: bool = not x.space.public_areas.contains(x.world,area,actor.id)
 	var initial_facing: float = float(actor.facing)
 	var before: Dictionary = x.world.freeze()
@@ -46,22 +46,22 @@ func _walk_entry_leg(x: Dictionary, actor_id: String, target: Array, limit: int)
 func _fallback_waypoint() -> Dictionary:
 	var rows: Array = []
 	for foreign: bool in [false,true]:
-		var x: Dictionary = _areas()
+		var x: Dictionary = _fixture()
+		HospitalFactory._add_room(x.world,{"id":"west","type":"core:rest","anchor":[34,66],"size":[10,12],"door":{"definition_id":"core:DR05","offset":3}},_content)
 		var visit: Dictionary = _visit(x,"waypoint",[37,78])
 		var actor: Dictionary = x.world.facts.actors[visit.actor_id]
 		var blocker: Dictionary = actor.duplicate(true)
 		blocker.id="waypoint_blocker";blocker.name="waypoint_blocker";blocker.location.cell=[42,90]
 		x.world.facts.actors[blocker.id]=blocker;x.space.sync_actor(x.world,blocker.id);x.world.touch(false)
 		var unsafe: bool = not x.space.public_areas.safe_wait(x.world,actor.id,1,actor.location.cell)
-		x.l._begin_need(x.world,visit)
+		x.l._begin_need(x.world,visit,"water")
 		var need: Dictionary = x.world.facts.waiting_life.needs[visit.id]
 		var start: int = int(need.started_tick)
 		var pending: bool = need.phase=="fallback_travel" and need.remaining_ticks==0
 		# A legitimate safety trip may have a distant static waypoint which
 		# becomes occupied. The movement and safe intermediate arrival below
 		# are real; no fallback work or position is supplied by this fixture.
-		var reason: String = x.l._request_need_move(x.world,need,actor.id,1,[42,90])
-		if foreign and x.world.facts.moves.has(actor.id): x.world.facts.moves[actor.id].waiting_need_id="another_task"
+		var reason: String = x.space.request_move(x.world,actor.id,1,[42,90]) if foreign else x.l._request_need_move(x.world,need,actor.id,1,[42,90])
 		var safe_seen: bool = false
 		var completion: bool = false
 		var steps: int = 0
@@ -83,14 +83,14 @@ func _compact_entries() -> Dictionary:
 	var rows: Array = []
 	for side: int in [4,3]:
 		var x: Dictionary = _fixture()
-		HospitalFactory._add_room(x.world,{"id":"compact","type":"rest","anchor":[34,66],"size":[side,side],"door":{"definition_id":"DR05","offset":0}},_content)
-		var actor: Dictionary = {"id":"compact_probe","name":"compact_probe","species_id":"S11","body_binding_id":"","facing":PI/4.0,"posture":"standing","location":{"kind":"floor","floor_id":1,"cell":[35,76],"height_m":0.0}}
+		HospitalFactory._add_room(x.world,{"id":"compact","type":"core:rest","anchor":[34,66],"size":[side,side],"door":{"definition_id":"core:DR05","offset":0}},_content)
+		_facility(x,"water","core:FUR17",[35,66],"compact")
+		var actor: Dictionary = {"id":"compact_probe","name":"compact_probe","species_id":"core:S11","body_binding_id":"","facing":PI/4.0,"posture":"standing","location":{"kind":"floor","floor_id":1,"cell":[35,76],"height_m":0.0}}
 		for binding: Dictionary in _content.catalog.treatment_bindings:
 			if binding.species_id==actor.species_id: actor.body_binding_id=binding.id;break
 		x.world.facts.actors[actor.id]=actor
 		x.space.sync_actor(x.world,actor.id);x.world.touch()
-		x.space.public_areas._ensure(x.world,1)
-		var area: Dictionary = x.space.public_areas._cell_region(1,Vector2i(35,67)).ref
+		var area: Dictionary = x.space.public_areas.for_facility(x.world,"water")
 		var initial_valid: String = x.world.validate(_content)
 		var before: Dictionary = x.world.freeze()
 		var known_route: Dictionary = x.space.travel_quote(x.world,actor.id,1,[35,67])
@@ -103,17 +103,19 @@ func _compact_entries() -> Dictionary:
 			if not x.world.facts.moves.has(actor.id): break
 			x.space.advance(x.world);x.world.facts.sim_tick+=1;x.world.touch(false);steps+=1
 		var checks: Dictionary = {"legal_input_and_output":initial_valid.is_empty() and x.world.validate(_content).is_empty(),"known_legal_route_not_rejected":known_route.get("ok",false) and not point.is_empty(),"read_only_quote":readonly,"actual_full_body_arrival":reason.is_empty() and steps>0 and not x.world.facts.moves.has(actor.id) and x.space.public_areas.contains(x.world,area,actor.id),"departure_facing_not_required":side!=3 or not initial_facing_fits,"no_full_order":int(x.space.query_counts.get("entry_order_builds",0))==0}
-		rows.append({"side":side,"ok":checks.values().all(func(v: Variant)->bool:return v==true),"checks":checks,"point":point,"steps":steps,"final":actor.location.cell.duplicate(),"final_facing":actor.facing})
+		rows.append({"side":side,"ok":checks.values().all(func(v: Variant)->bool:return v==true),"checks":checks,"known_route":known_route,"point":point,"steps":steps,"final":actor.location.cell.duplicate(),"final_facing":actor.facing})
 		x.a.dispose()
 	return {"case":"compact_rooms_and_departure_facing","ok":rows.all(func(row: Dictionary)->bool:return row.ok),"variants":rows,"scope":"Valid 4x4 and 3x3 rooms, real 0.1-second movements from a diagonal departure pose; no manufactured arrival."}
 
 func _geometry() -> Dictionary:
-	var x: Dictionary = _areas()
+	var x: Dictionary = _fixture()
+	HospitalFactory._add_room(x.world,{"id":"west","type":"core:rest","anchor":[34,66],"size":[10,12],"door":{"definition_id":"core:DR05","offset":3}},_content)
+	_facility(x,"west_chair","core:FUR09",[38,73],"west")
 	var visit: Dictionary = _visit(x,"geometry",[38,90])
 	var actor: Dictionary = x.world.facts.actors[visit.actor_id]
 	var area: Dictionary = x.space.public_areas.for_facility(x.world,"west_chair")
 	var rows: Array = []
-	for spec: Array in [["S49",0.0,"standing"],["S02",0.0,"standing"],["S02",PI/4.0,"standing"],["S49",0.0,"seated"]]:
+	for spec: Array in [["core:S49",0.0,"standing"],["core:S02",0.0,"standing"],["core:S02",PI/4.0,"standing"],["core:S49",0.0,"seated"]]:
 		actor.species_id = spec[0];actor.body_binding_id = "";actor.facing = spec[1];actor.posture = spec[2]
 		x.space.sync_actor(x.world,actor.id);x.world.touch(false)
 		var before: Dictionary = x.world.freeze()
@@ -121,7 +123,7 @@ func _geometry() -> Dictionary:
 		var cold: Dictionary = HospitalSpace.new(_content).public_areas.arrival_point(x.world,actor.id,area)
 		var route: Dictionary = x.space.travel_quote(x.world,actor.id,1,point.cell) if not point.is_empty() else {}
 		rows.append({"species":spec[0],"facing":spec[1],"posture":spec[2],"ok":not point.is_empty() and point==cold and route.get("ok",false) and point.travel_ticks==route.travel_ticks and before==x.world.freeze(),"point":point})
-	actor.species_id = "S49";actor.posture = "standing";actor.facing = 0.0
+	actor.species_id = "core:S49";actor.posture = "standing";actor.facing = 0.0
 	x.space.sync_actor(x.world,actor.id);x.world.touch(false)
 	var original: Dictionary = x.space.public_areas.arrival_point(x.world,actor.id,area)
 	var doors: Array = x.world.facts.floors.overrides["1"].doors.duplicate(true)
@@ -136,11 +138,11 @@ func _geometry() -> Dictionary:
 	return {"case":"cold_body_and_structural_invalidation","ok":checks.values().all(func(v: Variant)->bool:return v==true),"checks":checks,"variants":rows,"scope":"Declared independent body/posture input variants and real static door removal/restoration; read-only quotes, not four physical mutation journeys."}
 
 func _roomless() -> Dictionary:
-	var x: Dictionary = _areas()
+	var x: Dictionary = _fixture()
+	HospitalFactory._add_room(x.world,{"id":"west","type":"core:rest","anchor":[34,66],"size":[10,12],"door":{"definition_id":"core:DR05","offset":3}},_content)
+	_facility(x,"lobby_chair","core:FUR09",[38,90])
 	var visit: Dictionary = _visit(x,"lobby",[38,74])
-	var lobby: Dictionary = x.space.public_areas.current_area(x.world,visit.actor_id)
-	x.space.public_areas.region(x.world,lobby)
-	lobby = x.space.public_areas._cell_region(1,Vector2i(38,90)).ref
+	var lobby: Dictionary = x.space.public_areas.for_facility(x.world,"lobby_chair")
 	var point: Dictionary = x.space.public_areas.arrival_point(x.world,visit.actor_id,lobby)
 	var reason: String = x.space.request_move(x.world,visit.actor_id,1,point.cell) if not point.is_empty() else "no ingress"
 	var moved: bool = false
@@ -160,10 +162,10 @@ func _cross_floor() -> Dictionary:
 	var plots: Array = HospitalSpace.floor_plots(x.world,1).duplicate(true)
 	x.world.facts.floors.completed_top_floor = {}
 	for plot: Array in plots: x.world.facts.floors.completed_top_floor[HospitalSpace.plot_key(plot)] = 2
-	x.world.facts.floors.height_intervals = [{"first":1,"last":2,"height_m":float(_content.balance.floors.clear_height_m)}]
+
 	x.world.facts.floors.overrides["2"] = {"plots":plots,"blocked":[],"doors":[],"paths":[]}
 	x.world.facts.actors[visit.actor_id].location.floor_id = 2
-	x.world.facts.connectors["lift"] = {"id":"lift","definition_id":"VC02","stops":[1,2],"cell":[58,84],"footprint":[4,4],"rotation":0,"anchor":[59,88],"repair_cell":[57,85],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"ticket_next":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
+	_add_lift_fixture(x.world)
 	x.world.touch();x.m.ensure(x.world)
 	var area: Dictionary = x.space.public_areas.for_facility(x.world,"west_chair")
 	var input_valid: String = x.world.validate(_content)

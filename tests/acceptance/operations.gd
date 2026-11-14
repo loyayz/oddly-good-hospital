@@ -5,6 +5,7 @@ const GuidancePrerequisite = preload("res://tests/acceptance/guidance_prerequisi
 # Requirements are fixed in operations.md before API mapping. Fixtures use the
 # production factory, definitions, commands, movement and work services.
 const CASES: Dictionary = {
+	"OPS-54":"模拟§8、临床团队§2；日末最终职称、实际在职时长、逐人持余、离职结清和恢复幂等",
 	"OPS-01":"docs/design/08-hospital-life.md §22；固定20包采购只入库20、付款400一次",
 	"OPS-02":"docs/design/08-hospital-life.md §22/22.2；资金容量单价失败整单不变",
 	"OPS-03":"docs/design/08-hospital-life.md §22/22.1；自动保留1000且不追补目标",
@@ -42,7 +43,7 @@ const CASES: Dictionary = {
 	"OPS-39":"docs/design/01-simulation.md §6；预约与实际占用释放前不得维修，恢复后真实到场开工",
 	"OPS-40":"docs/design/08-hospital-life.md §18；评价回收保护已发布窗口和下一日候选",
 	"OPS-41":"docs/design/01-simulation.md §6；维护设备索引随几何和事实失效，保留原设备顺序、当前状态及随机流",
-	"OPS-42":"docs/design/08-hospital-life.md §4、§20；施工安全查询读取当前完整身体与临床边界，清扫派工保留区域、优先级和竞争",
+	"OPS-42":"docs/design/08-hospital-life.md §4、§20；施工安全查询读取当前完整身体与临床边界，清扫派工按责任楼层、优先级和实际可达性唯一分配",
 	"OPS-43":"重复查询索引：多观察者完成批次、终态恢复、账目归属及正式布局费率失效",
 	"OPS-44":"实际动态路线批次：完整碰撞、出口授权、批次失效及公共前缀复用",
 	"OPS-45":"地污生成：完整合法格、最近排序、实际占用与原plot上限保持",
@@ -52,7 +53,8 @@ const CASES: Dictionary = {
 	"OPS-49":"日常§20；完整身体边缘可接触清扫，实际到场与每tick工具阻挡复查",
 	"OPS-50":"日常§15/§21；真实在途或施工维修员随设备收存安全释放、恢复并沿同单续做",
 	"OPS-51":"日常§4；工具搬移后真实到新位置领取，保留工时与一次材料付款",
-	"OPS-52":"日常§4；同工单外部人员连续处理单元，不进员工工资且完工实际离院"
+	"OPS-52":"日常§4；同工单外部人员连续处理单元，不进员工工资且完工实际离院",
+	"OPS-53":"日常§21；升级准备不修改布局，确认与准备释放原子提交，过时报价和取消后重放不改变事实"
 }
 
 var _content: HospitalContent
@@ -74,11 +76,14 @@ func run(t) -> void:
 		simulation.dispose()
 	_live.clear()
 
+func _case_54() -> Dictionary:
+	return preload("res://tests/acceptance/finance_daily_title.gd").new().run(_content)
+
 func _case_52() -> Dictionary:
 	var f: Dictionary = _new("外部人员连续施工与离院")
 	if not _construction_tools(f): return _result(false,f.errors)
 	var cash_before: int = HospitalLedger.balance(f.w)
-	var ordered: CommandResult = _command(f,"renovation_order",{"material_id":"MAT01","floor_id":1,"units":[{"cell":[42,80]},{"cell":[44,80]},{"cell":[46,80]}]})
+	var ordered: CommandResult = _command(f,"renovation_order",{"material_id":"core:MAT01","floor_id":1,"units":[{"cell":[42,80]},{"cell":[44,80]},{"cell":[46,80]}]})
 	if not ordered.accepted: return _result(false,ordered.reason)
 	var order: Dictionary = f.w.facts.environment.orders[ordered.changed_ids[0]]
 	for tick: int in 1000:
@@ -237,10 +242,7 @@ func _clinic_progress(f: Dictionary) -> void:
 	for id: String in f.w.ids("staff"):
 		var staff: Dictionary = f.w.facts.staff[id]
 		if not staff.role in ["doctor","nurse"]: continue
-		var base: Dictionary = staff.get("base_task",{})
 		clinicians.append({"id":id,"shift":staff.on_shift,"blocked":staff.get("block_new_work",false),
-			"prepared":staff.get("base_prepared",false),"base":base.get("phase",""),
-			"base_at":base.get("facility_id",""),"base_left":base.get("remaining_ticks",0),
 			"position":f.w.facts.actors[id].location.duplicate(true),"clinical_release":staff.get("clinical_release",{}).duplicate(true),
 			"move":_clinic_move(f,id)})
 	print("OPS_PROGRESS "+_current_case+" "+JSON.stringify({"tick":f.w.sim_tick,"patients":patients,"clinicians":clinicians}))
@@ -268,11 +270,10 @@ func _diagnosed_outpatient(f: Dictionary, key: String, waiting_cell: Array) -> S
 			return ""
 	for staff: Dictionary in f.w.facts.staff.values():
 		if f.w.facts.attempts.is_empty() and staff.role in ["doctor","nurse"] and staff.on_shift:
-			staff.base_prepared = true
-			staff.base_task = {}
+
 			staff.block_new_work = false
 	f.w.touch()
-	var arrival: CommandResult = _command(f,"clinical_arrive",{"arrival_key":key,"binding_id":"B_S49_D37_M37","personality_id":"PP01"})
+	var arrival: CommandResult = _command(f,"clinical_arrive",{"arrival_key":key,"binding_id":"core:B_S49_D37_M37","personality_id":"core:PP01"})
 	if not arrival.accepted:
 		f.errors.append({"diagnosed_input":key,"arrival_reason":arrival.reason})
 		return ""
@@ -299,13 +300,12 @@ func _diagnosed_outpatient(f: Dictionary, key: String, waiting_cell: Array) -> S
 		"service_assigned":false,"called_tick":-1,"waited_ticks":0,"pause_reasons":{}}
 	var history_id: String = visit_id+":given_gp"
 	var consultation: CommandResult = HospitalLedger.post(f.w,LedgerEntry.new(visit_id,"consultation",int(visit.doctor_fee_quote)))
-	var facility_fee: CommandResult = HospitalLedger.post(f.w,LedgerEntry.new(visit_id,"gp",_content.facility_fee("FUR02","gp")))
+	var facility_fee: CommandResult = HospitalLedger.post(f.w,LedgerEntry.new(visit_id,"gp",_content.facility_fee("core:FUR02","gp")))
 	var gp: Dictionary = f.w.facts.facilities.gp_station
 	gp.used = true
 	gp.use_receipts[history_id] = f.w.sim_tick
 	gp.condition = maxf(0.0,float(gp.condition)-2.0)
 	f.w.facts.rooms.room_gp.used = true
-	for payment: Dictionary in f.w.facts.rooms.room_gp.get("cell_payments",{}).values(): payment.used = true
 	diagnostic.completed_jobs[history_id] = "diagnosis"
 	diagnostic.practice.diagnosis += 1
 	f.s.services.research.record_diagnostic_work(f.w,visit,"gp")
@@ -318,7 +318,7 @@ func _diagnosed_outpatient(f: Dictionary, key: String, waiting_cell: Array) -> S
 	if not consultation.accepted or not facility_fee.accepted:
 		f.errors.append({"diagnosed_input":key,"reason":"给定已完成初诊及历史收费前提不成立"})
 		return ""
-	var selected_plan: CommandResult = _command(f,"clinical_select_plan",{"visit_id":visit_id,"plan_id":"P_D37_COMMON"})
+	var selected_plan: CommandResult = _command(f,"clinical_select_plan",{"visit_id":visit_id,"plan_id":"core:P_D37_COMMON"})
 	if not selected_plan.accepted:
 		f.errors.append({"diagnosed_input":key,"selection_reason":selected_plan.reason,"ticket_id":visit.ticket_id})
 		return ""
@@ -327,11 +327,11 @@ func _diagnosed_outpatient(f: Dictionary, key: String, waiting_cell: Array) -> S
 func _case_01() -> Dictionary:
 	var f: Dictionary = _new("固定数量采购")
 	var start: Dictionary = f.w.freeze()
-	var buy: CommandResult = _command(f,"purchase_supplies",{"units":20,"unit_price":20,"order_id":"ops01_order"},"ops01_buy")
+	var buy: CommandResult = _command(f,"supply_purchase",{"units":20,"unit_price":20,"order_id":"ops01_order"},"ops01_buy")
 	var after: Dictionary = f.w.freeze()
-	var again: CommandResult = _command(f,"purchase_supplies",{"units":20,"unit_price":20,"order_id":"ops01_order"},"ops01_buy")
+	var again: CommandResult = _command(f,"supply_purchase",{"units":20,"unit_price":20,"order_id":"ops01_order"},"ops01_buy")
 	var restored: Dictionary = _restore(f)
-	var replay: CommandResult = _command(restored,"purchase_supplies",{"units":20,"unit_price":20,"order_id":"ops01_order"},"ops01_buy")
+	var replay: CommandResult = _command(restored,"supply_purchase",{"units":20,"unit_price":20,"order_id":"ops01_order"},"ops01_buy")
 	return _result(buy.accepted and again.accepted and replay.accepted and int(f.w.facts.inventory.units)==int(start.inventory.units)+20 and HospitalLedger.balance(f.w)==4600 and f.w.facts.inventory.orders.size()==1 and f.w.freeze()==after and restored.w.freeze()==after,{"cash":HospitalLedger.balance(f.w),"orders":f.w.facts.inventory.orders})
 
 func _case_02() -> Dictionary:
@@ -340,7 +340,7 @@ func _case_02() -> Dictionary:
 		var f: Dictionary = _new("采购原子失败",false,399 if variant==0 else 5000)
 		if variant==1: f.w.facts.inventory.units = 190
 		var before: Dictionary = f.w.freeze()
-		var reply: CommandResult = _command(f,"purchase_supplies",{"units":20,"unit_price":21 if variant==2 else 20})
+		var reply: CommandResult = _command(f,"supply_purchase",{"units":20,"unit_price":21 if variant==2 else 20})
 		reasons.append({"variant":variant,"rejected":not reply.accepted,"unchanged":before==f.w.freeze(),"reason":reply.reason})
 	var passed: bool = true
 	for item: Dictionary in reasons: passed = passed and item.rejected and item.unchanged
@@ -350,8 +350,11 @@ func _case_03() -> Dictionary:
 	var f: Dictionary = _new("自动采购整包边界",false,1819)
 	f.w.facts.inventory.units = 19
 	f.w.facts.inventory.auto_restock = true
+	var before: Dictionary = f.w.freeze()
+	var projected: Array = f.s.services.finance.query(f.w).possible_costs
+	var pending: bool = f.w.freeze()==before and projected.size()==1 and projected[0].cost==800 and projected[0].quote.units==40
 	f.s.services.supplies.boundaries(f.w)
-	var first: bool = f.w.facts.inventory.units==59 and HospitalLedger.balance(f.w)==1019 and f.w.facts.inventory.orders.size()==1
+	var first: bool = pending and f.w.facts.inventory.units==59 and HospitalLedger.balance(f.w)==1019 and f.w.facts.inventory.orders.size()==1 and f.s.services.finance.query(f.w).possible_costs.is_empty()
 	f.s.services.supplies.boundaries(f.w)
 	first = first and f.w.facts.inventory.orders.size()==1
 	var g: Dictionary = _new("预算不足目标仍部分补",false,1200)
@@ -359,16 +362,16 @@ func _case_03() -> Dictionary:
 	g.w.facts.inventory.auto_restock = true
 	g.s.services.supplies.boundaries(g.w)
 	var second: bool = g.w.facts.inventory.units==10 and HospitalLedger.balance(g.w)==1000
-	var manual: CommandResult = _command(g,"purchase_supplies",{"units":1,"unit_price":20})
+	var manual: CommandResult = _command(g,"supply_purchase",{"units":1,"unit_price":20})
 	return _result(first and second and manual.accepted and HospitalLedger.balance(g.w)==980,{"first_cash":HospitalLedger.balance(f.w),"second_units":g.w.facts.inventory.units,"second_cash":HospitalLedger.balance(g.w)})
 
 func _case_04() -> Dictionary:
 	var f: Dictionary = _new("实际扩建采购容量",false,200000)
-	f.w.facts.research.append("R34")
+	f.w.facts.research.append("core:R34")
 	for index: int in 20:
-		_place(f,"ops04_out_%d"%index,"M09",[34+(index%5)*5,66+(index/5)*5])
+		_place(f,"ops04_out_%d"%index,"core:M09",[34+(index%5)*5,66+(index/5)*5])
 	for index: int in 2:
-		_place(f,"ops04_or_%d"%index,"EQ01",[35+index*10,88])
+		_place(f,"ops04_or_%d"%index,"core:EQ01",[35+index*10,88])
 	if not f.errors.is_empty(): return _result(false,f.errors)
 	# A lawful accrued day-end obligation of 4000; no fictitious employee budget.
 	f.w.facts.economy.daily_accumulators.operating_numerator = 4000*360000
@@ -396,14 +399,14 @@ func _case_05() -> Dictionary:
 	var f: Dictionary = _new("命令先关闭补货")
 	f.w.facts.inventory.units = 0
 	f.w.facts.inventory.auto_restock = true
-	var off: GameCommand = GameCommand.new("ops05_off",f.w.hospital_id,-1,"set_auto_restock",BusinessPayload.new({"enabled":false}))
+	var off: GameCommand = GameCommand.new("ops05_off",f.w.hospital_id,-1,"supply_auto",BusinessPayload.new({"enabled":false}))
 	var off_commands: Array[GameCommand] = [off]
 	f.s.step(null,off_commands)
 	var closed: bool = f.w.facts.inventory.units==0 and f.w.facts.inventory.orders.is_empty()
 	var g: Dictionary = _new("手动入库后再检查")
 	g.w.facts.inventory.units = 0
 	g.w.facts.inventory.auto_restock = true
-	var buy: GameCommand = GameCommand.new("ops05_manual",g.w.hospital_id,-1,"purchase_supplies",BusinessPayload.new({"units":20,"unit_price":20}))
+	var buy: GameCommand = GameCommand.new("ops05_manual",g.w.hospital_id,-1,"supply_purchase",BusinessPayload.new({"units":20,"unit_price":20}))
 	var purchase_commands: Array[GameCommand] = [buy]
 	g.s.step(null,purchase_commands)
 	return _result(closed and g.w.facts.inventory.units==20 and g.w.facts.inventory.orders.size()==1 and HospitalLedger.balance(g.w)==4600,{"off_orders":f.w.facts.inventory.orders,"manual_orders":g.w.facts.inventory.orders})
@@ -412,7 +415,7 @@ func _case_06() -> Dictionary:
 	var f: Dictionary = _new("创作基金采购",false,25)
 	f.w.facts.mode = "creative"
 	f.w.facts.inventory.units = 5
-	var buy: CommandResult = _command(f,"purchase_supplies",{"units":7,"unit_price":20,"order_id":"ops06_order"})
+	var buy: CommandResult = _command(f,"supply_purchase",{"units":7,"unit_price":20,"order_id":"ops06_order"})
 	var order: Dictionary = f.w.facts.inventory.orders.get("ops06_order",{})
 	var g: Dictionary = _new("创作基金自动采购",false,0)
 	g.w.facts.mode = "creative"
@@ -500,12 +503,23 @@ func _case_08() -> Dictionary:
 		f.s.services.supplies.advance(f.w)
 		f.w.facts.sim_tick += 1
 		var pressure_after: int = int(f.w.facts.staff[worker_id].stress_milli)
+		var availability_after: int = f.w.fact_revision("staff_availability")
 		thresholds.append(pressure_after)
 		f.s.services.supplies.advance(f.w)
 		f.w.facts.sim_tick += 1
-		warning_once = warning_once and int(f.w.facts.staff[worker_id].stress_milli)==pressure_after and int(participant.warnings)==index+1 and str(f.w.facts.inventory.shortage.id)==episode_id
+		warning_once = warning_once and int(f.w.facts.staff[worker_id].stress_milli)==pressure_after and int(participant.warnings)==index+1 and str(f.w.facts.inventory.shortage.id)==episode_id and (index<2 or f.w.fact_revision("staff_availability")==availability_after)
 	var striking: bool = f.w.facts.staff[worker_id].get("supply_strike",false)
-	var buy: CommandResult = _command(f,"purchase_supplies",{"units":1,"unit_price":20})
+	# A separate real purchase reaches the content-derived sufficient-stock
+	# boundary. The original one-pack recovery below still exercises partial restock.
+	var ample: Dictionary = _restore(f)
+	var ample_buy: CommandResult = _command(ample,"supply_purchase",{"units":_content.treatment_supply_upper_bound(),"unit_price":20})
+	ample.s.services.supplies.advance(ample.w)
+	var ample_until: int = ample.w.sim_tick+300
+	var ample_closed: bool = ample_buy.accepted and ample.w.facts.inventory.shortage.id=="" and ample.w.facts.inventory.shortage.get("last_id")==episode_id and not ample.w.facts.staff[worker_id].get("supply_strike",false) and int(ample.w.facts.staff[worker_id].stress_milli)==44000 and int(ample.w.facts.staff[worker_id].get("supply_return_tick",-1))==ample_until
+	var after_ample: Dictionary = ample.w.freeze()
+	ample.s.services.supplies.advance(ample.w)
+	ample_closed = ample_closed and ample.w.freeze()==after_ample
+	var buy: CommandResult = _command(f,"supply_purchase",{"units":1,"unit_price":20})
 	f.s.services.supplies.advance(f.w)
 	var until: int = int(f.w.facts.staff[worker_id].get("supply_return_tick",-1))
 	var closed: bool = f.w.facts.inventory.shortage.id=="" and f.w.facts.inventory.shortage.get("last_id")==episode_id and int(f.w.facts.staff[worker_id].stress_milli)==44000 and not f.w.facts.staff[worker_id].get("supply_strike",false) and until==f.w.sim_tick+300
@@ -521,7 +535,7 @@ func _case_08() -> Dictionary:
 	for tick: int in 500:
 		_clinic_tick(restored)
 		if not restored.w.facts.attempts.is_empty(): break
-	return _result(quiet and accumulated and warning_once and thresholds==[38000,44000,50000] and striking and buy.accepted and closed and no_repeat and not before_return.get("ok",true) and after_return.get("ok",false) and restored.w.facts.attempts.size()==1,{"guidance":guidance,"boundary_inputs":boundary_inputs,"accumulated":accumulated,"warning_once":warning_once,"thresholds":thresholds,"strike":striking,"return_tick":until,"closed":f.w.facts.inventory.shortage,"before_return":before_return,"after_return":after_return,"attempts_after_return":restored.w.facts.attempts.size()})
+	return _result(quiet and accumulated and warning_once and thresholds==[38000,44000,50000] and striking and ample_closed and buy.accepted and closed and no_repeat and not before_return.get("ok",true) and after_return.get("ok",false) and restored.w.facts.attempts.size()==1,{"guidance":guidance,"boundary_inputs":boundary_inputs,"accumulated":accumulated,"warning_once":warning_once,"thresholds":thresholds,"strike":striking,"sufficient_stock_closes_once":ample_closed,"return_tick":until,"closed":f.w.facts.inventory.shortage,"before_return":before_return,"after_return":after_return,"attempts_after_return":restored.w.facts.attempts.size()})
 
 func _case_09() -> Dictionary:
 	var f: Dictionary = _new("先补首项准备",true,5000)
@@ -533,14 +547,33 @@ func _case_09() -> Dictionary:
 	var suggestion: Dictionary = f.s.services.supplies.top_up(f.w)
 	var readonly: bool = before==f.w.freeze()
 	var exact: bool = suggestion.get("units")==1 and suggestion.get("cost")==20 and suggestion.get("cash_after")==15 and suggestion.get("target",{}).get("visit_id")==visit_id and f.w.facts.preparations.is_empty()
-	var buy: CommandResult = _command(f,"purchase_supplies",{"units":1,"unit_price":20})
-	return _result(readonly and exact and buy.accepted and f.w.facts.inventory.units==1 and HospitalLedger.balance(f.w)==15 and f.w.facts.preparations.is_empty() and f.s.services.supplies.top_up(f.w).is_empty(),suggestion)
+	var panel := HospitalSuppliesPanel.new()
+	panel.simulation = f.s
+	panel.build_controls()
+	var submitted: Array = []
+	panel.command_requested.connect(func(kind: String,payload: Dictionary)->void: submitted.append({"kind":kind,"payload":payload}))
+	var buy: CommandResult = _command(f,"supply_purchase",{"units":1,"unit_price":20})
+	for child in panel.get_children():
+		if child is Button and child.text=="按缺口补足": child.pressed.emit()
+	panel.free()
+	var fixed_quote: bool = submitted==[{"kind":"supply_purchase","payload":{"units":1,"unit_price":20}}]
+	return _result(readonly and exact and fixed_quote and buy.accepted and f.w.facts.inventory.units==1 and HospitalLedger.balance(f.w)==15 and f.w.facts.preparations.is_empty() and f.s.services.supplies.top_up(f.w).is_empty(),{"suggestion":suggestion,"submitted_after_stock_changed":submitted})
 
 func _case_10() -> Dictionary:
 	var f: Dictionary = _new("每天一次援助采购",true)
 	var visit_id: String = _diagnosed_outpatient(f,"ops10_request",[48,92])
 	if visit_id.is_empty(): return _result(false,f.errors)
 	f.w.facts.inventory.units = 0
+	f.w.facts.mode = "creative"
+	_cash(f.w,100)
+	var creative_before: Dictionary = f.w.freeze()
+	var creative: CommandResult = _command(f,"supply_aid",{"units":20})
+	var creative_denied: bool = not creative.accepted and f.w.freeze()==creative_before
+	f.w.facts.mode = "normal"
+	_cash(f.w,400)
+	var funded_before: Dictionary = f.w.freeze()
+	var funded: CommandResult = _command(f,"supply_aid",{"units":20})
+	var funded_denied: bool = not funded.accepted and f.w.freeze()==funded_before
 	_cash(f.w,100)
 	var buy: CommandResult = _command(f,"supply_aid",{"units":20,"unit_price":20,"order_id":"ops10_aid"},"ops10_buy")
 	var order: Dictionary = f.w.facts.inventory.orders.get("ops10_aid",{})
@@ -553,29 +586,29 @@ func _case_10() -> Dictionary:
 	var again: CommandResult = _command(restored,"supply_aid",{"units":20,"unit_price":20})
 	var none: Dictionary = _new("无需求援助拒绝",false,0)
 	var no_request: CommandResult = _command(none,"supply_aid",{"units":20})
-	return _result(first and not again.accepted and before==restored.w.freeze() and not no_request.accepted and none.w.facts.inventory.aid_orders==0,{"order":order,"initial_reason":buy.reason,"repeat_reason":again.reason,"no_request":no_request.reason})
+	return _result(first and creative_denied and funded_denied and not again.accepted and before==restored.w.freeze() and not no_request.accepted and none.w.facts.inventory.aid_orders==0,{"order":order,"initial_reason":buy.reason,"repeat_reason":again.reason,"no_request":no_request.reason,"creative_denied":creative_denied,"funded_denied":funded_denied})
 
 func _case_11() -> Dictionary:
 	var coverage: Dictionary = preload("res://tests/acceptance/environment_coverage.gd").new().run_ranges(_content)
 	var intersections: Dictionary = preload("res://tests/acceptance/environment_source_intersection.gd").new().run(_content)
 	var f: Dictionary = _new("真实环境来源")
 	var clean: Dictionary = f.s.services.environment.environment_at(f.w,1,[44,80])
-	_place(f,"ops11_plant_a","FUR25",[42,79])
+	_place(f,"ops11_plant_a","core:FUR25",[42,79])
 	var once: Dictionary = f.s.services.environment.environment_at(f.w,1,[44,80])
-	_place(f,"ops11_plant_b","FUR25",[43,79])
+	_place(f,"ops11_plant_b","core:FUR25",[43,79])
 	var twice: Dictionary = f.s.services.environment.environment_at(f.w,1,[44,80])
 	var ids: Array = []
 	for index: int in 4:
-		ids.append(f.s.services.environment.spawn_dirt(f.w,"CL01","ops11_spill_%d"%index,"ops11_fact_%d"%index,1,[43+index,81]))
+		ids.append(f.s.services.environment.spawn_dirt(f.w,"core:CL01","ops11_spill_%d"%index,"ops11_fact_%d"%index,1,[43+index,81]))
 	var dirty: Dictionary = f.s.services.environment.environment_at(f.w,1,[44,80])
 	var brief: Dictionary = f.s.services.environment.environment_at(f.w,1,[44,80],"",false)
 	var expected_brief: Dictionary = dirty.duplicate(true)
 	expected_brief.sources = []
 	var ranges: Dictionary = _new("R15仅扩大正面覆盖")
-	_place(ranges,"range_plant","FUR25",[44,80])
-	var far_dirt: String = ranges.s.services.environment.spawn_dirt(ranges.w,"CL01","ops11_far_spill","ops11_far_fact",1,[43,81])
+	_place(ranges,"range_plant","core:FUR25",[44,80])
+	var far_dirt: String = ranges.s.services.environment.spawn_dirt(ranges.w,"core:CL01","ops11_far_spill","ops11_far_fact",1,[43,81])
 	var original_range: Dictionary = ranges.s.services.environment.environment_at(ranges.w,1,[44,85])
-	ranges.w.facts.research.append("R15")
+	ranges.w.facts.research.append("core:R15")
 	var before: Dictionary = ranges.w.freeze()
 	var upgraded_range: Dictionary = ranges.s.services.environment.environment_at(ranges.w,1,[44,85])
 	var exact_ranges: bool = brief==expected_brief and not far_dirt.is_empty() and ranges.w.facts.environment.dirt[far_dirt].cell==[43,81] and original_range.value==43 and upgraded_range.value==49 and upgraded_range.dirt==0 and upgraded_range.clean and before==ranges.w.freeze()
@@ -584,7 +617,7 @@ func _case_11() -> Dictionary:
 
 func _case_12() -> Dictionary:
 	var f: Dictionary = _new("暂停付费装修")
-	var payload: Dictionary = {"material_id":"MAT01","floor_id":1,"units":[{"cell":[42,80]},{"cell":[44,80]}],"allow_waiting":true}
+	var payload: Dictionary = {"material_id":"core:MAT01","floor_id":1,"units":[{"cell":[42,80]},{"cell":[44,80]}],"allow_waiting":true}
 	var before_value: int = int(f.s.services.environment.environment_at(f.w,1,[42,80]).value)
 	var quote: Dictionary = f.s.services.environment.renovation_quote(f.w,payload)
 	var ordered: CommandResult = _command(f,"renovation_order",payload)
@@ -596,12 +629,12 @@ func _case_12() -> Dictionary:
 	return _result(quote.get("cost")==50 and quote.get("work_seconds")==16 and ordered.accepted and HospitalLedger.balance(f.w)==4950 and order.get("units",[]).size()==2 and order.units[0].remaining_milli==8000 and order.units[1].remaining_milli==8000 and paused and not denied.accepted and before==g.w.freeze(),{"quote":quote,"order":order,"rejection":denied.reason})
 
 func _construction_tools(f: Dictionary) -> bool:
-	var placed: bool = _place(f,"ops_tool","SE02",[38,80])
+	var placed: bool = _place(f,"ops_tool","core:SE02",[38,80])
 	return placed
 
 func _case_13() -> Dictionary:
 	var f: Dictionary = _new("真实装修完工")
-	var ordered: CommandResult = _command(f,"renovation_order",{"material_id":"MAT01","floor_id":1,"units":[{"cell":[42,80]}],"allow_waiting":true})
+	var ordered: CommandResult = _command(f,"renovation_order",{"material_id":"core:MAT01","floor_id":1,"units":[{"cell":[42,80]}],"allow_waiting":true})
 	if not ordered.accepted: return _result(false,ordered.reason)
 	var id: String = ordered.changed_ids[0]
 	_work_tick(f,"environment")
@@ -620,7 +653,7 @@ func _case_13() -> Dictionary:
 			var construction: Array = view.environment.get(1,[]).filter(func(row: Array) -> bool: return row[1]=="construction" and row[0]==[42,80])
 			completion.geometry_after = f.w.geometry_revision
 			completion.source_reused = is_same(completion.before.source,f.s.space._navigation.floor_source(f.s.space,f.w,1))
-			completion.same_tick_view_updated = f.w.sim_tick==completion.before.tick and completion.before.surfaces.is_empty() and completion.before.construction.size()==1 and surfaces.size()==1 and surfaces[0][2].material_id=="MAT01" and construction.is_empty()
+			completion.same_tick_view_updated = f.w.sim_tick==completion.before.tick and completion.before.surfaces.is_empty() and completion.before.construction.size()==1 and surfaces.size()==1 and surfaces[0][2]==["floor","","core:MAT01"] and construction.is_empty()
 			completion.ok = f.w.geometry_revision==completion.before.geometry and f.w.revision>completion.before.revision and completion.source_reused and completion.same_tick_view_updated
 	for tick: int in 400:
 		_work_tick(f,"environment",observe)
@@ -628,12 +661,12 @@ func _case_13() -> Dictionary:
 	var unit: Dictionary = f.w.facts.environment.orders[id].units[0]
 	var surface: Dictionary = f.w.facts.environment.surfaces.get("1:42:80:floor:",{})
 	var receipt: Dictionary = f.w.facts.environment.receipts.get(str(unit.id)+":renovation_completed",{})
-	return _result(waiting and unit.phase=="completed" and unit.remaining_milli==0 and surface.get("material_id")=="MAT01" and surface.get("paid_cost")==25 and receipt.get("standard_work_milli")==8000 and receipt.get("staff_id","").is_empty() and not unit.contributions.is_empty() and not f.w.facts.staff.has(unit.contributions.keys()[0]) and f.s.services.environment.environment_at(f.w,1,[42,80]).value==49 and completion.get("ok",false),{"unit":unit,"surface":surface,"receipt":receipt,"completion_boundary":completion})
+	return _result(waiting and unit.phase=="completed" and unit.remaining_milli==0 and surface.get("material_id")=="core:MAT01" and surface.get("paid_cost")==25 and receipt.get("standard_work_milli")==8000 and receipt.get("staff_id","").is_empty() and not unit.contributions.is_empty() and not f.w.facts.staff.has(unit.contributions.keys()[0]) and f.s.services.environment.environment_at(f.w,1,[42,80]).value==49 and completion.get("ok",false),{"unit":unit,"surface":surface,"receipt":receipt,"completion_boundary":completion})
 
 func _case_14() -> Dictionary:
 	var f: Dictionary = _new("装修取消与恢复")
 	if not _construction_tools(f): return _result(false,f.errors)
-	var ordered: CommandResult = _command(f,"renovation_order",{"material_id":"MAT01","floor_id":1,"units":[{"cell":[42,80]},{"cell":[44,80]},{"cell":[46,80]}]})
+	var ordered: CommandResult = _command(f,"renovation_order",{"material_id":"core:MAT01","floor_id":1,"units":[{"cell":[42,80]},{"cell":[44,80]},{"cell":[46,80]}]})
 	if not ordered.accepted: return _result(false,ordered.reason)
 	var id: String = ordered.changed_ids[0]
 	for tick: int in 600:
@@ -655,21 +688,21 @@ func _case_14() -> Dictionary:
 		_work_tick(restored,"environment")
 		if restored.w.facts.environment.orders[id].phase=="cancelled": break
 	var finished: bool = restored.w.facts.environment.orders[id].phase=="cancelled" and restored.w.facts.environment.orders[id].units[1].phase=="completed" and restored.w.facts.environment.surfaces.size()==2
-	var replace: CommandResult = _command(restored,"renovation_order",{"material_id":"MAT02","floor_id":1,"units":[{"cell":[42,80]}]})
+	var replace: CommandResult = _command(restored,"renovation_order",{"material_id":"core:MAT02","floor_id":1,"units":[{"cell":[42,80]}]})
 	if not replace.accepted: return _result(false,{"cancel_held":held,"finished":finished,"replace_reason":replace.reason})
 	var replace_id: String = replace.changed_ids[0]
 	var prepaid: int = HospitalLedger.balance(restored.w)
 	for tick: int in 400:
 		_work_tick(restored,"environment")
 		if restored.w.facts.environment.orders[replace_id].phase=="completed": break
-	var reclaimed: bool = HospitalLedger.balance(restored.w)==prepaid+20 and restored.w.facts.environment.surfaces["1:42:80:floor:"].material_id=="MAT02"
+	var reclaimed: bool = HospitalLedger.balance(restored.w)==prepaid+20 and restored.w.facts.environment.surfaces["1:42:80:floor:"].material_id=="core:MAT02"
 	return _result(held and finished and reclaimed,{"cancel":restored.w.facts.environment.orders[id],"replacement":restored.w.facts.environment.orders[replace_id],"cash":HospitalLedger.balance(restored.w)})
 
 func _case_15() -> Dictionary:
 	var f: Dictionary = _new("真实使用产生持久垃圾",false,20000)
-	_place(f,"ops_water","FUR17",[40,80])
-	_place(f,"ops_toilet","FUR07",[46,80])
-	_place(f,"ops_outpatient","M09",[52,80])
+	_place(f,"ops_water","core:FUR17",[40,80])
+	_place(f,"ops_toilet","core:FUR07",[46,80])
+	_place(f,"ops_outpatient","core:M09",[52,80])
 	if not f.errors.is_empty(): return _result(false,f.errors)
 	for source: Dictionary in [{"kind":"water_completed","id":"ops_water","uses":6},{"kind":"toilet_completed","id":"ops_toilet","uses":8},{"kind":"outpatient_completed","id":"ops_outpatient","uses":8}]:
 		for index: int in int(source.uses):
@@ -685,7 +718,7 @@ func _case_15() -> Dictionary:
 
 func _case_16() -> Dictionary:
 	var f: Dictionary = _new("清扫接班与真实完成")
-	var id: String = f.s.services.environment.spawn_dirt(f.w,"CL01","ops16_incident","ops16_spill_fact",1,[42,80])
+	var id: String = f.s.services.environment.spawn_dirt(f.w,"core:CL01","ops16_incident","ops16_spill_fact",1,[42,80])
 	if id.is_empty(): return _result(false,"合法地格未生成污物")
 	for tick: int in 5: _work_tick(f,"environment")
 	var unattended: bool = f.w.facts.environment.dirt[id].remaining_milli==4000
@@ -697,6 +730,7 @@ func _case_16() -> Dictionary:
 	var remaining: int = int(f.w.facts.environment.dirt[id].remaining_milli)
 	var copied: Dictionary = _restore(f)
 	var paused: bool = copied.w.facts.environment.dirt[id].remaining_milli==remaining
+	var dirt_cell: Array = copied.w.facts.environment.dirt[id].cell.duplicate()
 	copied.w.facts.staff.ops_cleaner_a.on_shift = false
 	copied.s.space.request_move(copied.w,"ops_cleaner_a",1,[39,83])
 	_staff(copied,"ops_cleaner_b","cleaner",[40,81])
@@ -706,10 +740,10 @@ func _case_16() -> Dictionary:
 			var patch: Dictionary = copied.w.facts.environment.dirt.get(id,{})
 			if str(patch.get("worker_id","")).is_empty() or int(patch.remaining_milli)>copied.s.services.environment._work_amount(copied.w,str(patch.worker_id)): return
 			var view: Dictionary = copied.s.space.public_areas._decision_view(copied.w)
-			completion.before = {"tick":copied.w.sim_tick,"geometry":copied.w.geometry_revision,"revision":copied.w.revision,"source":copied.s.space._navigation.floor_source(copied.s.space,copied.w,1),"dirt":view.environment.get(1,[]).filter(func(row: Array) -> bool: return row[1]=="dirt" and row[2].id==id),"environment":copied.s.services.environment.environment_at(copied.w,1,[42,80])}
+			completion.before = {"tick":copied.w.sim_tick,"geometry":copied.w.geometry_revision,"revision":copied.w.revision,"source":copied.s.space._navigation.floor_source(copied.s.space,copied.w,1),"dirt":view.environment.get(1,[]).filter(func(row: Array) -> bool: return row[1]=="dirt" and row[0]==dirt_cell),"environment":copied.s.services.environment.environment_at(copied.w,1,[42,80])}
 		elif completion.has("before") and not copied.w.facts.environment.dirt.has(id):
 			var view: Dictionary = copied.s.space.public_areas._decision_view(copied.w)
-			var dirt: Array = view.environment.get(1,[]).filter(func(row: Array) -> bool: return row[1]=="dirt" and row[2].id==id)
+			var dirt: Array = view.environment.get(1,[]).filter(func(row: Array) -> bool: return row[1]=="dirt" and row[0]==dirt_cell)
 			var clean: Dictionary = copied.s.services.environment.environment_at(copied.w,1,[42,80])
 			completion.geometry_after = copied.w.geometry_revision
 			completion.source_reused = is_same(completion.before.source,copied.s.space._navigation.floor_source(copied.s.space,copied.w,1))
@@ -727,9 +761,9 @@ func _case_16() -> Dictionary:
 
 func _case_17() -> Dictionary:
 	var f: Dictionary = _new("桶内垃圾合并")
-	_place(f,"ops_bin","FUR18",[42,80])
-	var first: String = f.s.services.environment.spawn_dirt(f.w,"CL02","ops17_water_a","ops17_sixth_drink",1,[40,80])
-	var second: String = f.s.services.environment.spawn_dirt(f.w,"CL02","ops17_water_b","ops17_other_drink",1,[40,82])
+	_place(f,"ops_bin","core:FUR18",[42,80])
+	var first: String = f.s.services.environment.spawn_dirt(f.w,"core:CL02","ops17_water_a","ops17_sixth_drink",1,[40,80])
+	var second: String = f.s.services.environment.spawn_dirt(f.w,"core:CL02","ops17_water_b","ops17_other_drink",1,[40,82])
 	if first.is_empty(): return _result(false,{"errors":f.errors,"dirt":f.w.facts.environment.dirt})
 	var patch: Dictionary = f.w.facts.environment.dirt[first]
 	var observation: Dictionary = f.s.services.environment.environment_at(f.w,1,[43,80])
@@ -739,8 +773,8 @@ func _case_17() -> Dictionary:
 		_work_tick(f,"environment")
 		if not f.w.facts.environment.dirt.has(first): break
 	var g: Dictionary = _new("后摆桶不吸地污")
-	var ground_id: String = g.s.services.environment.spawn_dirt(g.w,"CL02","ops17_earlier_water","ops17_old_ground",1,[40,80])
-	_place(g,"ops_later_bin","FUR18",[42,80])
+	var ground_id: String = g.s.services.environment.spawn_dirt(g.w,"core:CL02","ops17_earlier_water","ops17_old_ground",1,[40,80])
+	_place(g,"ops_later_bin","core:FUR18",[42,80])
 	return _result(f.errors.is_empty() and g.errors.is_empty() and first==second and patch.bin_id=="ops_bin" and patch.total_milli==4000 and observation.dirt==0 and observation.clean and observation.value==43 and not refused.accepted and not f.w.facts.environment.dirt.has(first) and g.w.facts.environment.dirt.has(ground_id) and g.w.facts.environment.dirt[ground_id].bin_id=="",{"bin_patch":patch,"environment":observation,"refused_store":refused.reason,"old_ground":g.w.facts.environment.dirt})
 
 func _case_18() -> Dictionary:
@@ -759,7 +793,7 @@ func _case_18() -> Dictionary:
 	var paused_query: Dictionary = f.s.services.environment.environment_at(f.w,1,[51,88])
 	var g: Dictionary = _new("施工格边隔音")
 	if not _construction_tools(g): return _result(false,g.errors)
-	var applied: CommandResult = _command(g,"renovation_order",{"material_id":"MAT01","floor_id":1,"units":[{"cell":[42,80]}]})
+	var applied: CommandResult = _command(g,"renovation_order",{"material_id":"core:MAT01","floor_id":1,"units":[{"cell":[42,80]}]})
 	if not applied.accepted: return _result(false,applied.reason)
 	var id: String = applied.changed_ids[0]
 	var queued: Dictionary = g.s.services.environment.environment_at(g.w,1,[42,84])
@@ -767,7 +801,7 @@ func _case_18() -> Dictionary:
 		_work_tick(g,"environment")
 		if g.w.facts.environment.orders[id].units[0].started: break
 	var construction: Dictionary = g.s.services.environment.environment_at(g.w,1,[42,84])
-	_place(g,"ops_noise_screen","FUR23",[42,82])
+	_place(g,"ops_noise_screen","core:FUR23",[42,82])
 	var screened: Dictionary = g.s.services.environment.environment_at(g.w,1,[42,84])
 	var screened_cell: Dictionary = g.s.services.environment.environment_at(g.w,1,[42,83])
 	var screened_fraction: Dictionary = g.s.services.environment.environment_at(g.w,1,[42.25,83.0])
@@ -801,7 +835,7 @@ func _sampling_matches(f: Dictionary, cells: Array) -> bool:
 
 func _machine(label: String) -> Dictionary:
 	var f: Dictionary = _new(label,false,10000)
-	_place(f,"ops_machine","M09",[42,80])
+	_place(f,"ops_machine","core:M09",[42,80])
 	return f
 
 func _case_19() -> Dictionary:
@@ -834,13 +868,14 @@ func _case_20() -> Dictionary:
 	f.s.services.maintenance.boundaries(f.w)
 	var above: bool = f.w.facts.maintenance.jobs.is_empty()
 	f.w.facts.facilities.ops_machine.condition = 45.0
+	f.w.fact_record_changed("equipment_condition","ops_machine")
 	f.s.services.maintenance.boundaries(f.w)
 	f.s.services.maintenance.boundaries(f.w)
 	var id: String = str(f.w.facts.facilities.ops_machine.maintenance_order_id)
 	if id.is_empty(): return _result(false,f.w.facts.maintenance)
 	var unique: bool = f.w.facts.maintenance.jobs.size()==1 and f.w.facts.maintenance.jobs[id].paid_parts==0
 	var cash: int = HospitalLedger.balance(f.w)
-	_command(f,"maintenance_policy",{"policy_id":"MP01"})
+	_command(f,"maintenance_policy",{"policy_id":"core:MP01"})
 	f.s.services.maintenance.boundaries(f.w)
 	var removed: bool = f.w.facts.maintenance.jobs[id].phase=="cancelled" and HospitalLedger.balance(f.w)==cash
 	f.w.facts.facilities.ops_machine.condition = 61.0
@@ -927,7 +962,7 @@ func _case_23() -> Dictionary:
 	if not stored.accepted: return _result(false,{"stored":stored.reason,"job":f.w.facts.maintenance.jobs[id]})
 	var restored: Dictionary = _restore(f)
 	var in_stock: bool = restored.w.facts.maintenance.jobs[id].phase=="inventory" and restored.w.facts.maintenance.jobs[id].remaining_milli==remaining
-	_place(restored,"ops_machine","M09",[42,80],"","ops_machine")
+	_place(restored,"ops_machine","core:M09",[42,80],"","ops_machine")
 	_command(restored,"maintenance_resume",{"job_id":id})
 	for tick: int in 500:
 		_work_tick(restored,"maintenance")
@@ -938,29 +973,58 @@ func _case_24() -> Dictionary:
 	var checks: Array = []
 	for variant: int in 3:
 		var f: Dictionary = _machine("升级前置原子拒绝")
-		if variant!=0: f.w.facts.research.append("R12")
+		if variant!=0: f.w.facts.research.append("core:R12")
 		if variant==1: _cash(f.w,419)
 		if variant==2:
 			f.w.facts.facilities.ops_machine.borrowed = true
 			f.w.facts.facilities.ops_machine.ownership = "borrowed"
 			f.w.facts.facilities.ops_machine.paid_cost = 0
 		var before: Dictionary = f.w.freeze()
-		var denied: CommandResult = _command(f,"upgrade_order",{"facility_id":"ops_machine","target_level":1})
+		var denied: CommandResult = _command(f,"machine_upgrade",{"facility_id":"ops_machine","target_level":1})
 		checks.append({"variant":variant,"ok":not denied.accepted and before==f.w.freeze() and f.errors.is_empty(),"reason":denied.reason})
 	var gift: Dictionary = _new("赠机可付费升级")
-	gift.w.facts.research.append("R12")
-	_place(gift,"starter_gift_M09","M09",[42,80],"","starter_gift_M09")
+	gift.w.facts.research.append("core:R12")
+	_place(gift,"starter_gift_M09","core:M09",[42,80],"","starter_gift_M09")
 	var quote: Dictionary = gift.s.services.maintenance.upgrade_quote(gift.w,{"facility_id":"starter_gift_M09","target_level":1})
 	var passed: bool = gift.errors.is_empty() and quote.ok and quote.cost==420 and gift.w.facts.facilities.starter_gift_M09.paid_cost==0
 	for check: Dictionary in checks: passed = passed and check.ok
 	return _result(passed,{"rejections":checks,"gift_quote":quote,"errors":gift.errors})
 
+func _case_53() -> Dictionary:
+	var f: Dictionary = _machine("升级安全准备")
+	if not f.errors.is_empty(): return _result(false,f.errors)
+	f.w.facts.research.append("core:R12")
+	var cash: int = HospitalLedger.balance(f.w)
+	var layout: Dictionary = {"rooms":f.w.facts.rooms.duplicate(true),"floors":f.w.facts.floors.duplicate(true),"cell":f.w.facts.facilities.ops_machine.cell.duplicate()}
+	var prepare: CommandResult = _command(f,"remodel_prepare",{"upgrade_facility_id":"ops_machine","target_level":1})
+	if not prepare.accepted: return _result(false,prepare.reason)
+	var preparation_id: String = str(prepare.changed_ids[0])
+	var payload: Dictionary = {"facility_id":"ops_machine","target_level":1,"preparation_id":preparation_id,"cost":419}
+	var before: Dictionary = f.w.freeze()
+	var denied: CommandResult = _command(f,"machine_upgrade",payload)
+	var atomic: bool = not denied.accepted and before==f.w.freeze()
+	var valid_preparation: bool = f.w.validate(_content).is_empty()
+	payload.cost = 420
+	var restored: Dictionary = _restore(f)
+	var applied: CommandResult = _command(restored,"machine_upgrade",payload)
+	var committed: bool = applied.accepted and HospitalLedger.balance(restored.w)==cash-420 and restored.w.facts.remodels[preparation_id].state=="applied" and not HospitalRemodel.blocked(restored.w,"ops_machine")
+	var geometry_kept: bool = restored.w.facts.rooms==layout.rooms and restored.w.facts.floors==layout.floors and restored.w.facts.facilities.ops_machine.cell==layout.cell
+	var cancelled: Dictionary = _machine("取消升级准备")
+	cancelled.w.facts.research.append("core:R12")
+	var pending: CommandResult = _command(cancelled,"remodel_prepare",{"upgrade_facility_id":"ops_machine","target_level":1})
+	if not pending.accepted: return _result(false,pending.reason)
+	var cancelled_id: String = str(pending.changed_ids[0])
+	_command(cancelled,"remodel_cancel",{"order_id":cancelled_id})
+	var cancel_before: Dictionary = cancelled.w.freeze()
+	var stale: CommandResult = _command(cancelled,"machine_upgrade",{"facility_id":"ops_machine","target_level":1,"preparation_id":cancelled_id,"cost":420})
+	return _result(atomic and valid_preparation and committed and geometry_kept and restored.w.validate(_content).is_empty() and not stale.accepted and cancel_before==cancelled.w.freeze() and cancelled.w.validate(_content).is_empty() and f.errors.is_empty() and restored.errors.is_empty() and cancelled.errors.is_empty(),{"quote_rejection_atomic":atomic,"preparation_current_format":valid_preparation,"one_upgrade_commit":committed,"geometry_unchanged":geometry_kept,"cancelled_preparation_rejected":not stale.accepted,"errors":[f.errors,restored.errors,cancelled.errors]})
+
 func _case_25() -> Dictionary:
 	var f: Dictionary = _machine("未开工升级取消")
 	if not f.errors.is_empty(): return _result(false,f.errors)
-	f.w.facts.research.append("R12")
+	f.w.facts.research.append("core:R12")
 	var cash: int = HospitalLedger.balance(f.w)
-	var applied: CommandResult = _command(f,"upgrade_order",{"facility_id":"ops_machine","target_level":1})
+	var applied: CommandResult = _command(f,"machine_upgrade",{"facility_id":"ops_machine","target_level":1})
 	if not applied.accepted: return _result(false,applied.reason)
 	var id: String = applied.changed_ids[0]
 	for tick: int in 5: _work_tick(f,"maintenance")
@@ -986,7 +1050,7 @@ func _case_26() -> Dictionary:
 	if visit_id.is_empty(): return _result(false,f.errors)
 	# Continue the doctor's existing plan while its previous service releases.
 	# Re-selecting it here would recheck readiness before safe handoff completes.
-	if f.w.facts.visits[visit_id].plan_decision.get("plan_id","")!="P_D37_COMMON":
+	if f.w.facts.visits[visit_id].plan_decision.get("plan_id","")!="core:P_D37_COMMON":
 		return _result(false,{"unexpected_plan":f.w.facts.visits[visit_id].plan_decision})
 	var first_wait_started: int=f.w.sim_tick
 	# The named input precedes real guidance, local arrival and team gathering.
@@ -999,7 +1063,7 @@ func _case_26() -> Dictionary:
 	var promised: Dictionary = f.w.facts.attempts[attempt_id].duplicate(true)
 	var facility_id: String = str(promised.get("facility_id",""))
 	var item: Dictionary = f.w.facts.facilities.get(facility_id,{})
-	if item.get("definition_id","")!="M37" or not promised.get("result",false):
+	if item.get("definition_id","")!="core:M37" or not promised.get("result",false):
 		return _result(false,{"prerequisite":"D37常规首试必须在实际M37上成功开工","attempt":promised})
 	var clinical_session: Dictionary = {}
 	for session: Dictionary in f.w.facts.sessions.values():
@@ -1007,10 +1071,10 @@ func _case_26() -> Dictionary:
 	if clinical_session.is_empty(): return _result(false,"原病例没有实际治疗会话")
 	var issue: Dictionary = f.w.facts.inventory.issues[attempt_id].duplicate(true)
 	item.condition = 83.0
-	f.w.facts.research.append("R12")
+	f.w.facts.research.append("core:R12")
 	var cash: int = HospitalLedger.balance(f.w)
 	# Stop at the existing safe-transfer boundary before upgrading this same asset.
-	var prepare: CommandResult = _command(f,"remodel_prepare",{"commands":[{"kind":"build_move","target_id":facility_id,"floor_id":int(item.floor_id),"cell":item.cell.duplicate()}],"safe_transfer":true})
+	var prepare: CommandResult = _command(f,"remodel_prepare",{"upgrade_facility_id":facility_id,"target_level":1,"safe_transfer":true})
 	if not prepare.accepted: return _result(false,prepare.reason)
 	var arrangement_id: String = str(prepare.changed_ids[0])
 	var released: bool = false
@@ -1022,11 +1086,8 @@ func _case_26() -> Dictionary:
 	var suspended: Dictionary = f.w.facts.clinical_suspensions.get(str(clinical_session.id),{})
 	var retained_work: bool = released and suspended.get("attempt_id","")==attempt_id and suspended.get("remaining_ticks",-1)==clinical_session.remaining_ticks and not f.w.facts.adaptations.has(facility_id) and not f.w.facts.sessions.has(clinical_session.id)
 	if not retained_work: return _result(false,{"prerequisite":"原治疗未安全停靠并释放实际设备占用","released":released,"session":clinical_session,"suspended":suspended})
-	var arrangement_quote: Dictionary = f.s.services.remodel.preview(f.w,arrangement_id)
-	var release: CommandResult = _command(f,"remodel_apply",{"order_id":arrangement_id,"quote":{"price":arrangement_quote.get("price",-1),"refund":arrangement_quote.get("refund",-1),"layout":arrangement_quote.get("layout",[])}})
-	if not release.accepted: return _result(false,release.reason)
 	item = f.w.facts.facilities[facility_id]
-	var applied: CommandResult = _command(f,"upgrade_order",{"facility_id":facility_id,"target_level":1})
+	var applied: CommandResult = _command(f,"machine_upgrade",{"facility_id":facility_id,"target_level":1,"preparation_id":arrangement_id})
 	if not applied.accepted: return _result(false,applied.reason)
 	var id: String = applied.changed_ids[0]
 	var order: Dictionary = f.w.facts.maintenance.upgrades[id]
@@ -1065,7 +1126,7 @@ func _case_26() -> Dictionary:
 	external_only = external_only and f.w.facts.maintenance.contractors[worker_id].phase=="departed" and f.w.facts.actors[worker_id].location.kind=="outside"
 	var next_visit: String = _diagnosed_outpatient(f,"ops26_after_upgrade",[48,92])
 	if next_visit.is_empty(): return _result(false,f.errors)
-	var next_selected: bool = f.w.facts.visits[next_visit].plan_decision.get("plan_id","")=="P_D37_COMMON"
+	var next_selected: bool = f.w.facts.visits[next_visit].plan_decision.get("plan_id","")=="core:P_D37_COMMON"
 	if not next_selected: return _result(false,{"unexpected_plan":f.w.facts.visits[next_visit].plan_decision})
 	var next_wait_started: int=f.w.sim_tick
 	for tick: int in 1800:
@@ -1085,8 +1146,8 @@ func _case_26() -> Dictionary:
 func _case_27() -> Dictionary:
 	var f: Dictionary = _machine("已施工升级库存接续")
 	if not f.errors.is_empty(): return _result(false,f.errors)
-	f.w.facts.research.append("R12")
-	var applied: CommandResult = _command(f,"upgrade_order",{"facility_id":"ops_machine","target_level":1})
+	f.w.facts.research.append("core:R12")
+	var applied: CommandResult = _command(f,"machine_upgrade",{"facility_id":"ops_machine","target_level":1})
 	if not applied.accepted: return _result(false,applied.reason)
 	var id: String = applied.changed_ids[0]
 	for tick: int in 300:
@@ -1100,7 +1161,7 @@ func _case_27() -> Dictionary:
 	if not stored.accepted: return _result(false,{"reason":stored.reason,"remaining":remaining})
 	var restored: Dictionary = _restore(f)
 	var retained: bool = remaining==18000 and not cancel.accepted and restored.w.facts.maintenance.upgrades[id].remaining_milli==remaining and restored.w.facts.inventory.build_items.ops_machine.grade==0 and restored.w.facts.maintenance.upgrades[id].phase=="inventory"
-	_place(restored,"ops_machine","M09",[42,80],"","ops_machine")
+	_place(restored,"ops_machine","core:M09",[42,80],"","ops_machine")
 	_command(restored,"upgrade_resume",{"order_id":id})
 	for tick: int in 500:
 		_work_tick(restored,"maintenance")
@@ -1108,7 +1169,7 @@ func _case_27() -> Dictionary:
 	return _result(retained and restored.errors.is_empty() and restored.w.facts.facilities.ops_machine.grade==1 and restored.w.facts.maintenance.upgrades[id].remaining_milli==0 and restored.w.facts.maintenance.upgrades[id].refunded==0 and HospitalLedger.balance(restored.w)==cash and restored.w.facts.maintenance.receipts.size()==1,{"retained_milli":remaining,"order":restored.w.facts.maintenance.upgrades[id],"errors":restored.errors})
 
 func _visit_stage(f: Dictionary, key: String, target: String) -> String:
-	var arrived: CommandResult = _command(f,"clinical_arrive",{"arrival_key":key,"binding_id":"B_S49_D37_M37","personality_id":"PP01"})
+	var arrived: CommandResult = _command(f,"clinical_arrive",{"arrival_key":key,"binding_id":"core:B_S49_D37_M37","personality_id":"core:PP01"})
 	if not arrived.accepted:
 		f.errors.append(arrived.reason)
 		return ""
@@ -1122,31 +1183,33 @@ func _visit_stage(f: Dictionary, key: String, target: String) -> String:
 
 func _case_40() -> Dictionary:
 	var f: Dictionary = _new("已发布评价窗口回收",true)
-	var departments: HospitalExperience = f.s.services.experience
+	var experience: HospitalExperience = f.s.services.experience
 	var limit: int = int(_content.balance.ratings.case_window_limit)
-	var admitted: CommandResult = _command(f,"clinical_arrive",{"arrival_key":"rating_template","binding_id":"B_S49_D37_M37","personality_id":"PP01"})
+	var admitted: CommandResult = _command(f,"clinical_arrive",{"arrival_key":"rating_template","binding_id":"core:B_S49_D37_M37","personality_id":"core:PP01"})
 	if not admitted.accepted: return _result(false,admitted.reason)
 	var prototype: Dictionary = f.w.facts.visits[admitted.changed_ids[0]]
 	# Archived rating facts are calculation inputs, not newly executed Visits.
 	for index: int in limit:
-		_rating_input(f,prototype,"past_"+str(index),1000+index,75.0)
+		_rating_input(f,prototype,"past_"+str(index),1000+index,100.0)
 	f.w.facts.sim_tick = 18000
-	var published: Dictionary = departments.aggregate_rating(f.w)
+	var published: Dictionary = experience.aggregate_rating(f.w)
 	for index: int in limit+3:
-		_rating_input(f,prototype,"today_"+str(index),18000+index,25.0)
-		departments._prune(f.w)
+		_rating_input(f,prototype,"today_"+str(index),18000+index,0.0)
+		experience._prune(f.w)
 	_zero_arrivals(f.w)
 	var validation: String = f.w.validate(_content)
-	var current: Dictionary = departments.aggregate_rating(f.w)
-	var hospital: Dictionary = departments.aggregate_rating(f.w)
+	var current: Dictionary = experience.aggregate_rating(f.w)
 	var restored: WorldState = WorldState.new(f.w.freeze())
-	var restored_current: Dictionary = HospitalExperience.new(_content,f.s.space).aggregate_rating(restored)
+	var restored_current: Dictionary = HospitalExperience.new(_content).aggregate_rating(restored)
 	f.w.facts.sim_tick = 36000
-	departments._prune(f.w)
-	var next: Dictionary = departments.aggregate_rating(f.w)
-	return _result(validation.is_empty() and current==published and current==restored_current and int(current.samples)==limit and int(hospital.samples)==limit and int(next.samples)==limit and float(next.parts.patient)==25.0,{"validation":validation,"published":published,"current":current,"next":next,"retained":f.w.facts.patient_experience.cases.size()})
+	experience._prune(f.w)
+	var next: Dictionary = experience.aggregate_rating(f.w)
+	f.w.facts.sim_tick = 5*WorldState.TICKS_PER_DAY
+	experience._prune(f.w)
+	var expired: Dictionary = experience.aggregate_rating(f.w)
+	return _result(validation.is_empty() and current==published and current==restored_current and current.samples==limit and current.parts.patient==81.875 and next.samples==limit and next.parts.patient==44.375 and expired.samples==0 and expired.stars==null,{"validation":validation,"published":published,"current":current,"next":next,"expired":expired})
 
-func _rating_input(f: Dictionary, prototype: Dictionary, id: String, tick: int, score: float) -> void:
+func _rating_input(f: Dictionary, prototype: Dictionary, id: String, tick: int, flow: float) -> void:
 	f.w.facts.sim_tick = tick
 	var actor: Dictionary = f.w.facts.actors[prototype.actor_id].duplicate(true)
 	actor.id = id+"_actor"
@@ -1162,7 +1225,9 @@ func _rating_input(f: Dictionary, prototype: Dictionary, id: String, tick: int, 
 	f.w.facts.actors[actor.id] = actor
 	f.w.facts.visits[id] = visit
 	f.w.facts.arrival_receipts[id] = id
-	f.w.facts.patient_experience.cases.append({"visit_id":id,"tick":tick,"day":tick/WorldState.TICKS_PER_DAY,"department_id":"general","result":"referred","treated":false,"rating":{"score":score,"parts":{"flow":score,"environment":score}}})
+	var parts: Dictionary = {"outcome":65.0,"flow":flow,"care":80.0}
+	var rating: Dictionary = {"score":(65.0*30+flow*30+80.0*20)/80.0,"samples":1,"parts":parts,"status":"已离院"}
+	f.w.facts.patient_experience.cases.append({"visit_id":id,"tick":tick,"day":tick/WorldState.TICKS_PER_DAY,"result":"referred","treated":false,"rating":rating})
 
 func _case_32() -> Dictionary:
 	var f: Dictionary = _new("真实完成评分与无数据状态")
@@ -1170,7 +1235,7 @@ func _case_32() -> Dictionary:
 	_staff(f,"ops_rating_cleaner","cleaner",[40,80])
 	var no_jobs: Dictionary = f.s.services.experience.staff_rating(f.w,"ops_rating_cleaner")
 	for index: int in 5:
-		var id: String = f.s.services.environment.spawn_dirt(f.w,"CL01","ops32_source_%d"%index,"ops32_fact_%d"%index,1,[42,80])
+		var id: String = f.s.services.environment.spawn_dirt(f.w,"core:CL01","ops32_source_%d"%index,"ops32_fact_%d"%index,1,[42,80])
 		if id.is_empty(): return _result(false,"评分前提污物未生成")
 		for tick: int in 200:
 			_work_tick(f,"environment")
@@ -1219,9 +1284,6 @@ func _case_33() -> Dictionary:
 		f.w.facts.sim_tick = day*18000-1
 		_zero_arrivals(f.w)
 		f.w.facts.economy.operating_accrued_tick = f.w.sim_tick
-		for staff: Dictionary in f.w.facts.staff.values():
-			staff.wage_numerator += finance.wage(staff)*ticks
-			staff.wage_accrued_tick = f.w.sim_tick
 		finance.settle(f.w)
 		var entry: Dictionary = f.w.facts.ledger.entries.get(f.w.hospital_id+":operations_day_%d"%day,{})
 		var cost: int = int(entry.get("cost",-1))
@@ -1236,18 +1298,16 @@ func _case_33() -> Dictionary:
 	restored.s.services.finance.settle(restored.w)
 	var duplicate: bool = restored.w.freeze()==before
 	var g: Dictionary = _new("逐员工工资舍入")
+	g.w.facts.sim_tick = 17872
 	_staff(g,"ops33_doctor_a","doctor",[40,80])
 	_staff(g,"ops33_doctor_b","doctor",[42,80])
 	g.w.facts.sim_tick = 17999
 	_zero_arrivals(g.w)
 	g.w.facts.economy.operating_accrued_tick = 17999
-	for staff: Dictionary in g.w.facts.staff.values():
-		staff.wage_numerator = 17900
-		staff.wage_accrued_tick = 17999
 	g.s.services.finance.settle(g.w)
 	var wage_a: Dictionary = g.w.facts.ledger.entries.get("ops33_doctor_a:wages_day_1",{})
 	var wage_b: Dictionary = g.w.facts.ledger.entries.get("ops33_doctor_b:wages_day_1",{})
-	return _result(rate==expected_rate and actual_accrual and expected and total==1434 and f.w.facts.economy.daily_accumulators.operating_numerator==0 and duplicate and wage_a.get("cost")==0 and wage_b.get("cost")==0 and g.w.facts.staff.ops33_doctor_a.wage_numerator==17900 and g.w.facts.staff.ops33_doctor_b.wage_numerator==17900,{"per_tick_numerator":rate,"daily_costs":costs,"daily_remainders":remainders,"total":total,"wages":[wage_a,wage_b],"duplicate_unchanged":duplicate})
+	return _result(rate==expected_rate and actual_accrual and expected and total==1434 and f.w.facts.economy.daily_accumulators.operating_numerator==0 and duplicate and wage_a.get("cost")==0 and wage_b.get("cost")==0 and g.w.facts.staff.ops33_doctor_a.wage_remainder==17920 and g.w.facts.staff.ops33_doctor_b.wage_remainder==17920,{"per_tick_numerator":rate,"daily_costs":costs,"daily_remainders":remainders,"total":total,"wages":[wage_a,wage_b],"duplicate_unchanged":duplicate})
 
 func _case_34() -> Dictionary:
 	var f: Dictionary = _new("补助医院日周期",false,10000)
@@ -1283,8 +1343,8 @@ func _case_35() -> Dictionary:
 	f.w.facts.economy.operating_accrued_tick = 35999
 	f.w.facts.economy.daily_accumulators.operating_numerator = 200*360000
 	for staff: Dictionary in f.w.facts.staff.values():
-		staff.wage_numerator = f.s.services.finance.wage(staff)*18000
-		staff.wage_accrued_tick = 35999
+		staff.wage_remainder = 0
+		staff.wage_settled_tick = 17999
 	f.s.services.finance.settle(f.w)
 	var query: Dictionary = f.s.services.finance.query(f.w,2)
 	var totals: Dictionary = query.today
@@ -1297,7 +1357,7 @@ func _case_35() -> Dictionary:
 		paid += int(entry.get("hospital_paid",0))
 		aid += int(entry.get("direct_paid",0))
 	var before: Dictionary = f.w.freeze()
-	var denied: CommandResult = _command(f,"build_facility",{"id":"ops35_unfunded","definition_id":"M09","floor_id":1,"cell":[34,66]})
+	var denied: CommandResult = _command(f,"build_facility",{"id":"ops35_unfunded","definition_id":"core:M09","floor_id":1,"cell":[34,66]})
 	return _result(HospitalLedger.balance(f.w)==0 and cost==890 and paid==100 and aid==790 and cost==paid+aid and totals.operating_surplus==-890 and totals.cash_change==-100 and totals.direct_support==790 and not denied.accepted and f.w.freeze()==before,{"cost":cost,"hospital_paid":paid,"direct_paid":aid,"today":totals,"construction_rejection":denied.reason})
 
 func _case_36() -> Dictionary:
@@ -1334,7 +1394,7 @@ func _case_36() -> Dictionary:
 	var funded_summary: String = funding_panel.payment_summary(int(funding_quote.hospital_paid))
 	var funding_correct: bool = funding_quote.cost==140 and funding_quote.hospital_paid==25 and funding_quote.direct_paid==115 and funded_summary=="购买后现金 0" and funding_before==funded.w.freeze()
 	funding_panel.free()
-	var buy: CommandResult = _command(f,"purchase_supplies",{"units":1,"unit_price":20})
+	var buy: CommandResult = _command(f,"supply_purchase",{"units":1,"unit_price":20})
 	var after_buy: Dictionary = f.s.services.finance.query(f.w)
 	var invalid_before: Dictionary = f.w.freeze()
 	var invalid: CommandResult = _command(f,"finance_note",{"text":"错误目标","target_amount":0})
@@ -1343,6 +1403,12 @@ func _case_36() -> Dictionary:
 	invalid_unchanged = invalid_unchanged and not long_note.accepted and invalid_before==f.w.freeze()
 	var negative: CommandResult = _command(f,"finance_note",{"text":"错误目标","target_amount":-1})
 	invalid_unchanged = invalid_unchanged and not negative.accepted and invalid_before==f.w.freeze()
+	var combined: String = "e\u0301".repeat(40)
+	var combined_note: CommandResult = _command(f,"finance_note",{"text":combined,"target_amount":6000})
+	var combined_before: Dictionary = f.w.freeze()
+	var at_limit: bool = combined_note.accepted and f.w.facts.economy.saving_note==combined and f.s.services.finance.validate(f.w).is_empty()
+	var extra: CommandResult = _command(f,"finance_note",{"text":combined+"字","target_amount":6000})
+	invalid_unchanged = invalid_unchanged and at_limit and not extra.accepted and f.w.freeze()==combined_before
 	var clear: CommandResult = _command(f,"finance_note",{"text":"","target_amount":0})
 	var cleared: Dictionary = f.s.services.finance.query(f.w)
 	var cleared_before: Dictionary = f.w.freeze()
@@ -1355,6 +1421,13 @@ func _case_37() -> Dictionary:
 	var f: Dictionary = _new("基础救援箱按实际缺岗",false,2500)
 	_staff(f,"ops37_existing_nurse","nurse",[40,80])
 	_staff(f,"ops37_existing_doctor","doctor",[42,80])
+	_staff(f,"ops37_second_doctor","doctor",[44,80])
+	f.w.facts.staff.ops37_existing_nurse.abilities.care = 0
+	f.w.facts.staff.ops37_existing_nurse.certificates.clear()
+	f.w.facts.staff.ops37_existing_doctor.abilities.treatment = 0
+	f.w.facts.staff.ops37_existing_doctor.primary_track = "diagnosis"
+	f.w.facts.staff.ops37_second_doctor.abilities.treatment = 0
+	f.w.facts.staff.ops37_second_doctor.primary_track = "diagnosis"
 	var claimed: CommandResult = _command(f,"finance_rescue",{})
 	if not claimed.accepted: return _result(false,claimed.reason)
 	var counts: Dictionary = {"doctor":0,"nurse":0}
@@ -1372,17 +1445,24 @@ func _case_37() -> Dictionary:
 	var restored: Dictionary = _restore(f)
 	var before: Dictionary = restored.w.freeze()
 	var again: CommandResult = _command(restored,"finance_rescue",{})
-	return _result(counts=={"doctor":2,"nurse":1} and f.w.facts.staff.size()==3 and paid_staff and zero_cost and borrowed==["FUR02","M37","SE01"] and f.w.facts.economy.get("rescue_blueprint_id")=="BP03" and f.w.facts.facilities.is_empty() and HospitalLedger.balance(f.w)==2500 and not again.accepted and before==restored.w.freeze(),{"counts":counts,"borrowed":borrowed,"staff_count":f.w.facts.staff.size(),"cash":HospitalLedger.balance(f.w),"repeat":again.reason})
+	var eligible_guides: int = 0
+	var eligible_therapists: int = 0
+	for staff: Dictionary in f.w.facts.staff.values():
+		if staff.role=="nurse" and staff.abilities.care>0: eligible_guides += 1
+		if staff.role=="doctor" and staff.abilities.treatment>0: eligible_therapists += 1
+	return _result(counts=={"doctor":3,"nurse":2} and eligible_guides==1 and eligible_therapists==1 and paid_staff and zero_cost and borrowed==["core:FUR02","core:M37","core:SE01"] and f.w.facts.economy.get("rescue_blueprint_id")=="core:BP03" and f.w.facts.facilities.is_empty() and HospitalLedger.balance(f.w)==2500 and not again.accepted and before==restored.w.freeze(),{"counts":counts,"borrowed":borrowed,"eligible_guides":eligible_guides,"eligible_therapists":eligible_therapists,"cash":HospitalLedger.balance(f.w),"repeat":again.reason})
 
 func _case_38() -> Dictionary:
 	var f: Dictionary = _machine("无患者仍按设备停机用途派工")
-	_place(f,"ops_older_tool","SE02",[37,80])
+	_place(f,"ops_older_tool","core:SE02",[37,80])
 	if not f.errors.is_empty(): return _result(false,f.errors)
 	f.w.facts.facilities.ops_older_tool.failed = true
+	f.w.fact_record_changed("equipment_condition","ops_older_tool")
 	f.s.services.maintenance.boundaries(f.w)
 	var tool_job: String = str(f.w.facts.facilities.ops_older_tool.maintenance_order_id)
 	var pin_tool: CommandResult = _command(f,"maintenance_pin",{"job_id":tool_job})
 	f.w.facts.facilities.ops_machine.failed = true
+	f.w.fact_record_changed("equipment_condition","ops_machine")
 	f.s.services.maintenance.boundaries(f.w)
 	var medical_job: String = str(f.w.facts.facilities.ops_machine.maintenance_order_id)
 	var before: Dictionary = f.w.freeze()
@@ -1391,13 +1471,15 @@ func _case_38() -> Dictionary:
 	f.s.services.maintenance.dispatch(f.w)
 	var category_first: bool = pin_tool.accepted and f.w.facts.visits.is_empty() and f.w.facts.maintenance.contractors.size()==1 and not str(f.w.facts.maintenance.jobs[medical_job].worker_id).is_empty() and str(f.w.facts.maintenance.jobs[tool_job].worker_id).is_empty()
 	var g: Dictionary = _machine("同级置顶与已开工保护")
-	_place(g,"ops_second","M09",[50,80])
+	_place(g,"ops_second","core:M09",[50,80])
 	if not g.errors.is_empty(): return _result(false,g.errors)
 	g.w.facts.facilities.ops_machine.failed = true
+	g.w.fact_record_changed("equipment_condition","ops_machine")
 	g.s.services.maintenance.boundaries(g.w)
 	var older: String = str(g.w.facts.facilities.ops_machine.maintenance_order_id)
 	g.w.facts.sim_tick += 1
 	g.w.facts.facilities.ops_second.failed = true
+	g.w.fact_record_changed("equipment_condition","ops_second")
 	g.s.services.maintenance.boundaries(g.w)
 	var later: String = str(g.w.facts.facilities.ops_second.maintenance_order_id)
 	var pin_later: CommandResult = _command(g,"maintenance_pin",{"job_id":later})
@@ -1455,13 +1537,13 @@ func _case_39() -> Dictionary:
 
 func _case_41() -> Dictionary:
 	var f: Dictionary = _new("维护设备定义索引",false,100000)
-	_place(f,"ops41_z_tool","SE02",[37,80])
-	_place(f,"ops41_a_machine","M09",[42,80])
-	_place(f,"ops41_middle_bin","FUR18",[60,92])
-	_place(f,"ops41_inventory","M37",[52,80])
+	_place(f,"ops41_z_tool","core:SE02",[37,80])
+	_place(f,"ops41_a_machine","core:M09",[42,80])
+	_place(f,"ops41_middle_bin","core:FUR18",[60,92])
+	_place(f,"ops41_inventory","core:M37",[52,80])
 	var stored: CommandResult = _command(f,"build_store",{"target_id":"ops41_inventory"})
-	var first: CommandResult = _command(f,"connector_build",{"definition_id":"VC02","floor_id":1,"cell":[36,72]})
-	var second: CommandResult = _command(f,"connector_build",{"definition_id":"VC02","floor_id":1,"cell":[48,70]})
+	var first: CommandResult = _command(f,"connector_build",{"definition_id":"core:VC03","floor_id":1,"cell":[36,69]})
+	var second: CommandResult = _command(f,"connector_build",{"definition_id":"core:VC03","floor_id":1,"cell":[48,67]})
 	if not f.errors.is_empty() or not stored.accepted or not first.accepted or not second.accepted:
 		return _result(false,{"errors":f.errors,"stored":stored.to_record(),"connectors":[first.to_record(),second.to_record()]})
 	var service: HospitalMaintenance = f.s.services.maintenance
@@ -1487,13 +1569,12 @@ func _case_41() -> Dictionary:
 	f.w.facts.facilities.ops41_a_machine.failed = true
 	var current: Dictionary = service._equipment(f.w)
 	live = live and current.get("ops41_a_machine",{}).get("condition")==73.0 and current.get("ops41_a_machine",{}).get("failed")==true
-	# Reuse a legal placed record at the same location. Only the public geometry
-	# invalidation boundary, not a collection-size change, can invalidate this index.
+	# Replace through the fact owner without changing the collection size.
 	var count: int = f.w.facts.facilities.size()
 	var replacement: Dictionary = f.w.facts.facilities.ops41_a_machine.duplicate(true)
 	replacement.id = "ops41_b_machine"
-	f.w.facts.facilities.erase("ops41_a_machine")
-	f.w.facts.facilities[replacement.id] = replacement
+	f.w.erase("facilities","ops41_a_machine")
+	f.w.put("facilities",replacement.id,replacement)
 	f.w.invalidate_geometry()
 	var after_geometry: Dictionary = service._equipment(f.w)
 	var geometry_invalidated: bool = f.w.facts.facilities.size()==count and after_geometry.keys()==["ops41_b_machine","ops41_z_tool"]+connector_ids+inventory_ids

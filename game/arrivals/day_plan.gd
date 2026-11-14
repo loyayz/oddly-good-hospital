@@ -32,8 +32,6 @@ static func slot_tick(plan: Dictionary, global_index: int) -> int:
 		return -1
 	var day: int = int(plan.day_index)
 	var seed: String = str(plan.schedule_seed)
-	if plan.schedule_algorithm == "arrival-slot-v1":
-		return _window_tick(day,seed,global_index,int(plan.opportunity_count),WorldState.TICKS_PER_DAY,"arrival-slot-v1",-1)
 	if plan.schedule_algorithm != "arrival-load-slot-v1":
 		return -1
 	var local: int = global_index
@@ -104,7 +102,7 @@ static func validate(plan: Variant) -> String:
 	for capacity: Variant in plan.shift_capacities:
 		if not F.valid(capacity):
 			return "来客冻结能力必须是约分非负整数分数"
-	if not plan.get("schedule_algorithm") in ["arrival-load-slot-v1","arrival-slot-v1"]:
+	if plan.get("schedule_algorithm") != "arrival-load-slot-v1":
 		return "未知来客时刻算法"
 	if not plan.get("shift_opportunity_counts") is Array or plan.shift_opportunity_counts.size() != 3:
 		return "来客三班机会数缺失"
@@ -113,7 +111,7 @@ static func validate(plan: Variant) -> String:
 		var amount: Variant = plan.shift_opportunity_counts[shift]
 		if not _natural(amount):
 			return "来客班次机会数无效"
-		if plan.schedule_algorithm == "arrival-load-slot-v1" and plan.shift_capacities[shift].n == "0" and int(amount) != 0:
+		if plan.shift_capacities[shift].n == "0" and int(amount) != 0:
 			return "零能力班不能拥有机会"
 		total += int(amount)
 	if total != int(plan.opportunity_count):

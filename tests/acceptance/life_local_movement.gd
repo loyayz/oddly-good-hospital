@@ -15,22 +15,22 @@ class ObserveMovement extends HospitalMovement:
 		watched=id
 	func _move_step(world: WorldState, actor: Dictionary, movement: Dictionary, segment: Dictionary) -> MotionResult:
 		var result: MotionResult=super._move_step(world,actor,movement,segment)
-		if actor.id==PROBE and result.blocked:
-			contacts.append({"tick":world.sim_tick,"requested":[result.requested_motion.x,result.requested_motion.y],"actual":[result.actual_motion.x,result.actual_motion.y],"body_blockers":Array(result.blocker_actor_ids),"reservations":Array(result.reservation_ids),"static_reason":result.static_reason})
+		if actor.id==PROBE and result!=null and result.blocked:
+			contacts.append({"tick":world.sim_tick,"requested":[result.requested_motion.x,result.requested_motion.y],"actual":[result.actual_motion.x,result.actual_motion.y],"body_blockers":Array(result.blocker_actor_ids),"static_reason":result.static_reason})
 		return result
 	func _local_movable(world: WorldState, actor: Dictionary, journey: Dictionary) -> bool:
 		var result: bool=super._local_movable(world,actor,journey)
 		if actor.id==watched: eligibility.append({"tick":world.sim_tick,"movable":result,"posture":actor.posture,"has_ground_move":_local_floor_segment(actor,journey),"convoy":journey.has("convoy")})
 		return result
-	func _local_choose_options(world: WorldState, actor: Dictionary, movement: Dictionary, motion: Vector2, fixed: Array) -> bool:
-		if actor.id!=watched: return super._local_choose_options(world,actor,movement,motion,fixed)
+	func _local_choose_options(world: WorldState, actor: Dictionary, movement: Dictionary, motion: Vector2, fixed: Array, allow_retreat: bool = true) -> bool:
+		if actor.id!=watched: return super._local_choose_options(world,actor,movement,motion,fixed,allow_retreat)
 		var before: Dictionary=movement.duplicate(true)
 		var body: Dictionary=actor.duplicate(true)
 		var staff: Dictionary=world.facts.staff.get(watched,{}).duplicate(true)
 		var releases: Dictionary=world.facts.floor_guidance.releases.duplicate(true)
 		var reservations: Dictionary=world.facts.adaptations.duplicate(true)
 		var tickets: Dictionary=world.facts.tickets.duplicate(true)
-		var result: bool=super._local_choose_options(world,actor,movement,motion,fixed)
+		var result: bool=super._local_choose_options(world,actor,movement,motion,fixed,allow_retreat)
 		var after: Dictionary=movement.duplicate(true)
 		before.erase("local_move"); after.erase("local_move")
 		choices.append({"tick":world.sim_tick,"accepted":result,"local":movement.get("local_move",{}).duplicate(true),"original_move_unchanged":before==after,"body_not_moved_by_choice":body==actor,"staff_owner_unchanged":staff==world.facts.staff.get(watched,{}),"release_owner_unchanged":releases==world.facts.floor_guidance.releases,"reservations_unchanged":reservations==world.facts.adaptations,"clinical_tickets_unchanged":tickets==world.facts.tickets})
@@ -54,7 +54,7 @@ func run_local(database: HospitalContent, selected: Array = []) -> Dictionary:
 	return {"ok":not rows.is_empty() and rows.all(func(row: Dictionary)->bool:return row.ok),"cases":rows,"scope":"Actual collision and complete original obligations from legal pre-contact boundaries. A declared pending retreat is input, never evidence of an earlier completed move. No synthetic MotionResult or forced navigation result."}
 
 func _actor_input(x: Dictionary, id: String, point: Vector2, floor_id: int = 1) -> void:
-	x.world.facts.actors[id]={"id":id,"name":id,"species_id":"S49","location":{"kind":"floor","floor_id":floor_id,"cell":[point.x,point.y],"height_m":0.0},"facing":0.0,"posture":"standing"}
+	x.world.facts.actors[id]={"id":id,"name":id,"species_id":"core:S49","location":{"kind":"floor","floor_id":floor_id,"cell":[point.x,point.y],"height_m":0.0},"facing":0.0,"posture":"standing"}
 	x.world.touch()
 	x.sim.space.sync_actor(x.world,id)
 
@@ -101,7 +101,7 @@ func _walking_need(releasing: bool) -> Dictionary:
 	var x: Dictionary=_input("landing") if releasing else _base()
 	var id: String=NURSE if releasing else "amenity_employee"
 	if not releasing:
-		x.checks.water=_facility(x,"water","FUR17",[37,82])
+		x.checks.water=_facility(x,"water","core:FUR17",[37,82])
 		var layout: Dictionary=x.sim.space.facility_layout(x.world,"water")
 		var point: Vector2=ConvoyTrail.point(layout.patient_cell)+Vector2(6,0)
 		_staff(x,id,"cleaner",[point.x,point.y])
@@ -148,7 +148,7 @@ func _walking_need(releasing: bool) -> Dictionary:
 				release_point=actor.location.duplicate(true)
 				var prior: Rect2=Rect2(ConvoyTrail.point(original_release.cell),Vector2.ONE*int(original_release.clearance))
 				x.checks.release_only_after_safe_walk=x.checks.release_only_after_safe_walk and release_walks>0 and actor.location.kind=="floor" and int(actor.location.floor_id)==1 and not x.sim.space.body_rectangle(actor).intersects(prior,false) and x.sim.space.public_areas.safe_wait(x.world,id,1,actor.location.cell)
-		if releasing: x.checks.original_work_segment=x.checks.original_work_segment and staff.base_prepared and staff.get("base_task",{}).is_empty() and int(staff.last_rest_end_tick)==int(x.before_rest)
+		if releasing: x.checks.original_work_segment=x.checks.original_work_segment and int(staff.last_rest_end_tick)==int(x.before_rest)
 		var worked: int=0
 		if task.get("phase","")=="using": worked=int(task.remaining_ticks)-int(current.get("remaining_ticks",0))
 		elif current.get("phase","")=="using": worked=80-int(current.remaining_ticks)
@@ -175,7 +175,7 @@ func _walking_need(releasing: bool) -> Dictionary:
 # receives a fabricated Move or a body placed inside its service.
 func _approach_fixed(x: Dictionary, id: String) -> bool:
 	var origin: Vector2=ConvoyTrail.point(x.world.facts.actors[id].location.cell)
-	var sample: Dictionary={"id":PROBE,"species_id":"S49","posture":"standing","facing":0.0,"location":{"kind":"floor","floor_id":1,"cell":[origin.x,origin.y],"height_m":0.0}}
+	var sample: Dictionary={"id":PROBE,"species_id":"core:S49","posture":"standing","facing":0.0,"location":{"kind":"floor","floor_id":1,"cell":[origin.x,origin.y],"height_m":0.0}}
 	var query: RouteClearance=x.sim.space.navigation.structural_clearance(x.world,sample,1)
 	for direction: Vector2 in [Vector2.RIGHT,Vector2.DOWN,Vector2.LEFT,Vector2.UP]:
 		for distance: float in [1.2,1.5,2.0,2.5]:
@@ -189,7 +189,7 @@ func _approach_fixed(x: Dictionary, id: String) -> bool:
 
 func _fixed_clinical() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.room=_room(x,"gp","gp",[34,66]) and _facility(x,"desk","FUR02",[38,69],"gp")
+	x.checks.room=_room(x,"gp","core:gp",[34,66]) and _facility(x,"desk","core:FUR02",[38,69],"gp")
 	_staff(x,"doctor","doctor",[55,90],"gp")
 	var visit: Dictionary=_patient(x,"fixed_work",[38,79])
 	_arranged(x,visit,"desk")
@@ -229,8 +229,8 @@ func _fixed_clinical() -> Dictionary:
 
 func _seated_use() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.room=_room(x,"gp","gp",[34,66]) and _facility(x,"desk","FUR02",[38,69],"gp")
-	x.checks.chair=_facility(x,"chair","FUR09",[44,76])
+	x.checks.room=_room(x,"gp","core:gp",[34,66]) and _facility(x,"desk","core:FUR02",[38,69],"gp")
+	x.checks.chair=_facility(x,"chair","core:FUR09",[44,76])
 	_staff(x,"doctor","doctor",[55,90],"gp")
 	var first: Dictionary=_patient(x,"first_gp",[38,79])
 	# A lawful slower explanation is input before the original GP starts.
@@ -288,7 +288,7 @@ func _convoy() -> Dictionary:
 	x.world.facts.actors.leader.facing=PI/2.0
 	x.world.facts.actors.follower.facing=PI/2.0
 	x.sim.space.sync_actor(x.world,"leader"); x.sim.space.sync_actor(x.world,"follower")
-	x.checks.real_group_request=x.sim.space.request_group_move(x.world,"leader",["leader","follower"],{},1,[46,84]).is_empty()
+	x.checks.real_group_request=x.sim.space.request_group_move(x.world,"leader",["leader","follower"],1,[46,84]).is_empty()
 	x.sim.space.movement._dispatch_routes(x.world,x.world.present_actor_count())
 	x.checks.probe_route=_retreat_input(x,Vector2(41.2,84),Vector2.RIGHT,1.2)
 	x.checks.legal_precontact=x.world.validate(content).is_empty()

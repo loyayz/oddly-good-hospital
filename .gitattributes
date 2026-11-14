@@ -1,4 +1,5 @@
 # Retain the byte identity used by feasibility measurements and frozen specs.
+script_templates/*.bin binary
 game/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 assets/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 art-source/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

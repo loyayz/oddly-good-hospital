@@ -63,7 +63,7 @@
     "species_id": "S08",
     "symptom_envelope": {
       "depth_m": 2.8,
-      "height_m": 4.6,
+      "height_m": 3.1,
       "width_m": 3.2
     },
     "symptom_variant": "@zh:core.treatment_bindings.B_S08_D04_M04.symptom_variant",

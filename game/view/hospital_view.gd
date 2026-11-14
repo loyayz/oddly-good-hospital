@@ -3,6 +3,9 @@ extends Node3D
 
 const Palette = preload("res://game/view/hospital_palette.gd")
 const SharedResources = preload("res://game/view/view_resources.gd")
+const WALL_DEPTH_M: float = 0.12
+const DOOR_FRAME_M: float = 0.12
+const DOOR_DEPTH_M: float = 0.15
 
 var world: WorldState
 var content: HospitalContent
@@ -35,6 +38,9 @@ var _bindings: Dictionary = {}
 var _binding_next: int = 0
 var _pending_resources: Array[Dictionary] = []
 var _geometry_signature: String = ""
+var _decoration_nodes: Dictionary = {}
+var _floor_facilities: Array[String] = []
+var _facility_signatures: Dictionary = {}
 var _camera_target: Vector3 = Vector3(24,0,24)
 var _retiring: Array[WeakRef] = []
 var _selection_outline: Node3D
@@ -46,16 +52,23 @@ var _heatmap_subjects: Array[String] = []
 var _equipment_marks: Dictionary = {}
 var _entity_frustum: Array[Plane] = []
 var _visual_sources: Dictionary = {}
+var _presentation_basis: Array = []
+var _presentation: Dictionary = {}
 var _current_heatmap_stamp: String = ""
 var _publishing_resources: bool = false
 var _publishing_visits: Dictionary = {}
 var _skin_bindings_dirty: bool = false
 var _upgradable_content: String = ""
 var _upgradable_definitions: Dictionary = {}
+var _near_wall_material: StandardMaterial3D
 
 func _init(database: HospitalContent) -> void:
 	content = database
 	_geometry = HospitalSpace.new(database)
+	_near_wall_material = StandardMaterial3D.new()
+	_near_wall_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_near_wall_material.albedo_color = Color(Palette.WALL,0.28)
+	_near_wall_material.roughness = 0.9
 
 func bind(state: WorldState, floor_id: int = 1, session_id: String = "") -> void:
 	bind_error = ""
@@ -80,12 +93,17 @@ func bind(state: WorldState, floor_id: int = 1, session_id: String = "") -> void
 	_actor_labels.clear()
 	_bindings.clear()
 	_geometry_signature = ""
+	_decoration_nodes.clear()
+	_floor_facilities.clear()
+	_facility_signatures.clear()
 	_environment_marks_signature = ""
 	_environment_heatmap = null
 	_heatmap_stamp = ""
 	_heatmap_subjects.clear()
 	_equipment_marks.clear()
 	_visual_sources.clear()
+	_presentation_basis.clear()
+	_presentation.clear()
 	_current_heatmap_stamp = ""
 	_publishing_resources = false
 	_publishing_visits = {}
@@ -125,94 +143,144 @@ func set_floor(floor_id: int) -> void:
 		bind(world,floor_id,hospital_session)
 
 func _sync_geometry() -> void:
-	# Only fields consumed by the decorations belong to this read view. Room
-	# usage and connector transport clocks remain live business facts elsewhere.
-	var rooms: Array = []
-	for room: Dictionary in world.facts.get("rooms",{}).values():
-		if int(room.floor_id)==observed_floor and room.get("structure_valid",true):
-			var shape: Dictionary = {"kind":room.kind,"wall_edges":room.get("wall_edges",[])}
-			if room.has("cells"):
-				shape.cells = room.cells
-			else:
-				shape.origin = room.origin
-				shape.size = room.size
-			rooms.append(shape)
+	if _same_visual_sources("geometry",[world,observed_floor,world.geometry_revision]): return
+	var doors: Array = []
+	var floor: FloorStaticGeometry = _geometry._navigation.floor_geometry(_geometry,world,observed_floor)
+	for shape: Dictionary in floor.doors:
+		var door: Dictionary = shape.door
+		var span: int = int(door.span)
+		while floor.opening_reason(observed_floor,door,_geometry._door_rect(door,span+1),1).is_empty():
+			span += 1
+		doors.append({"id":door.id,"cell":door.cell,"axis":door.axis,"span":span})
+	_floor_facilities.clear()
+	_facility_signatures.clear()
+	for id: String in world.ids("facilities"):
+		var facility: Dictionary = world.facts.facilities[id]
+		if int(facility.floor_id)!=observed_floor: continue
+		_floor_facilities.append(id)
+		_facility_signatures[id] = str(facility.definition_id)+":"+JSON.stringify(facility.footprint)+":"+str(facility.get("rotation",0))
 	var connectors: Array = []
 	for connector: Dictionary in world.facts.connectors.values():
 		if HospitalTransit.has_stop(connector,observed_floor):
 			var definition: Dictionary = content.definition("vertical_connectors",connector.definition_id)
-			connectors.append({"cell":connector.cell,"anchor":connector.anchor,"footprint":connector.footprint,
-				"clear_width_m":definition.clear_width_m,"clear_height_m":definition.clear_height_m,"name":definition.name})
-	var doors: Array = []
-	for door: Dictionary in world.facts.floors.overrides.get(str(observed_floor),{}).get("doors",[]):
-		var adapted: Dictionary = world.facts.adaptations.get(door.id,{})
-		doors.append({"id":door.id,"cell":door.cell,"axis":door.axis,"span":adapted.get("span",door.span)})
+			connectors.append({"id":connector.id,"cell":connector.cell,"anchor":connector.anchor,"footprint":connector.footprint,
+				"rotation":connector.get("rotation",0),"cabin_size":definition.cabin_size,
+				"clear_width_m":definition.clear_width_m,"clear_height_m":definition.clear_height_m,"max_clearance_cells":definition.max_clearance_cells,"name":definition.name})
 	var plots: Array = HospitalSpace.floor_plots(world,observed_floor)
 	var blocked: Array = world.facts.floors.overrides.get(str(observed_floor),{}).get("blocked",[])
 	var walls: Array = world.facts.floors.overrides.get(str(observed_floor),{}).get("wall_edges",[])
-	var shapes: Array = [plots,blocked,walls,doors,rooms,connectors]
-	if _same_visual_sources("geometry",[world,observed_floor,shapes]): return
-	var signature: String = JSON.stringify(shapes,"",true,true)
-	if signature==_geometry_signature:
-		return
+	var signature: String = JSON.stringify([plots,blocked,walls,doors,connectors],"",true,true)
+	if signature==_geometry_signature: return
 	var started: int = Time.get_ticks_usec()
 	_geometry_signature = signature
-	for child: Node in _decorations.get_children():
-		_retire(child)
-	_wall_nodes.clear()
-	_door_frames.clear()
-	for plot: Array in plots:
-		var floor_mesh: MeshInstance3D = _box(Vector3(48,0.15,48),Palette.FLOOR)
-		floor_mesh.position = _cell_position([int(plot[0])*32,int(plot[1])*32],24)+Vector3(0,-0.075,0)
-		_decorations.add_child(floor_mesh)
-	for obstacle: Array in blocked:
-		var wall: MeshInstance3D = _box(Vector3(1.5,0.7,1.5),Palette.WALL)
-		wall.position = _cell_position(obstacle,0.75)+Vector3(0,0.35,0)
-		_decorations.add_child(wall)
-		_wall_nodes[Vector2i(int(obstacle[0]),int(obstacle[1]))] = wall
-	for door: Dictionary in doors:
-		var frame: Node3D = Node3D.new()
-		frame.position = _cell_position(door.cell,0)
-		if door.axis=="y":
-			frame.rotation.y = -PI/2
-		_decorations.add_child(frame)
-		for index: int in 3:
-			frame.add_child(_box(Vector3.ONE,Palette.OAK))
-		_door_frames[door.id] = frame
-	# Room formation does not install flooring. Purchased finishes are drawn
-	# from SurfaceFinish by _sync_environment; every wall exists independently.
+	var wanted: Dictionary = {}
+	for plot: Array in plots: wanted["plot:"+str(plot)] = {"kind":"plot","value":plot}
+	for cell: Array in blocked: wanted["blocked:"+str(cell)] = {"kind":"blocked","value":cell}
+	for door: Dictionary in doors: wanted["door:"+JSON.stringify(door,"",true)] = {"kind":"door","value":door}
 	for edge: Dictionary in walls:
 		for along: int in range(int(edge.low),int(edge.high)):
 			var opening: bool = false
 			for door: Dictionary in doors:
 				var coordinate: int = int(door.cell[0] if door.axis=="x" else door.cell[1])
 				var line: int = int(door.cell[1] if door.axis=="x" else door.cell[0])
-				var span: int = int(door.span)
-				if door.axis==edge.axis and line==int(edge.line) and along>=coordinate and along<coordinate+span: opening = true
-			if opening: continue
-			var wall: MeshInstance3D = _box(Vector3(1.5,0.7,0.12) if edge.axis=="x" else Vector3(0.12,0.7,1.5),Palette.WALL)
-			wall.position = _cell_position([along,edge.line] if edge.axis=="x" else [edge.line,along],0)+(Vector3(0.75,0.35,0) if edge.axis=="x" else Vector3(0,0.35,0.75))
-			wall.set_meta("wall_edge",edge)
-			_decorations.add_child(wall)
-	for connector: Dictionary in connectors:
-		var base: Vector3 = _cell_position(connector.cell,0)
-		var w: float = float(connector.footprint[0])*HospitalSpace.CELL_METERS
-		var d: float = float(connector.footprint[1])*HospitalSpace.CELL_METERS
-		var platform: MeshInstance3D = _box(Vector3(w,0.16,d),Palette.PLATFORM)
-		platform.position = base+Vector3(w*0.5,0.08,d*0.5)
-		_decorations.add_child(platform)
-		var opening: Vector3 = _cell_position(connector.anchor,0)+Vector3(0.75,0,0)
-		var net_width: float = float(connector.clear_width_m)
-		var net_height: float = float(connector.clear_height_m)
-		for side: float in [-0.1,net_width+0.1]:
-			var post: MeshInstance3D = _box(Vector3(0.2,net_height,0.2),Palette.STRUCTURE)
-			post.position = opening+Vector3(side,net_height*0.5,0)
-			_decorations.add_child(post)
-		var header: MeshInstance3D = _box(Vector3(net_width+0.4,0.2,0.2),Palette.STRUCTURE)
-		header.position = opening+Vector3(net_width*0.5,net_height+0.1,0)
-		_decorations.add_child(header)
-		_label(header,str(connector.name),Vector3(0,0.5,0))
+				if door.axis==edge.axis and line==int(edge.line) and along>=coordinate and along<coordinate+int(door.span): opening = true
+			if not opening:
+				var unit: Dictionary = {"axis":edge.axis,"line":int(edge.line),"along":along}
+				wanted["wall:"+str([edge.axis,edge.line,along])] = {"kind":"wall","value":unit}
+	for connector: Dictionary in connectors: wanted["connector:"+JSON.stringify(connector,"",true)] = {"kind":"connector","value":connector}
+	for key: String in _decoration_nodes.keys():
+		if not wanted.has(key):
+			_retire(_decoration_nodes[key])
+			_decoration_nodes.erase(key)
+	_wall_nodes.clear()
+	_door_frames.clear()
+	for key: String in wanted:
+		if not _decoration_nodes.has(key):
+			var node: Node3D = _make_decoration(wanted[key].kind,wanted[key].value)
+			_decorations.add_child(node)
+			_decoration_nodes[key] = node
+		var node: Node3D = _decoration_nodes[key]
+		if wanted[key].kind=="blocked":
+			var cell: Array = wanted[key].value
+			_wall_nodes[Vector2i(int(cell[0]),int(cell[1]))] = node
+		elif wanted[key].kind=="door": _door_frames[wanted[key].value.id] = node
 	if work_budget!=null: work_budget.spend(Time.get_ticks_usec()-started)
+
+func _make_decoration(kind: String, value: Variant) -> Node3D:
+	match kind:
+		"plot":
+			var mesh: MeshInstance3D = _box(Vector3(48,0.15,48),Palette.FLOOR)
+			mesh.position = _cell_position([int(value[0])*32,int(value[1])*32],24)+Vector3(0,-0.075,0)
+			return mesh
+		"blocked":
+			var mesh: MeshInstance3D = _box(Vector3(1.5,0.7,1.5),Palette.WALL)
+			mesh.position = _cell_position(value,0.75)+Vector3(0,0.35,0)
+			return mesh
+		"door":
+			var frame: Node3D = Node3D.new()
+			frame.set_meta("span",value.span)
+			frame.position = _cell_position(value.cell,0)
+			if value.axis=="y": frame.rotation.y = -PI/2
+			for _index: int in 3: frame.add_child(_box(Vector3.ONE,Palette.OAK))
+			for _index: int in 3:
+				var fill: MeshInstance3D = _box(Vector3.ONE,Palette.WALL)
+				if _near_wall(value.axis,Vector2i(int(value.cell[0]),int(value.cell[1]))):
+					fill.material_override = _near_wall_material
+				frame.add_child(fill)
+			return frame
+		"wall":
+			var height: float = float(content.balance.floors.height_m)
+			var horizontal: bool = value.axis=="x"
+			var mesh: MeshInstance3D = _box(Vector3(1.5,height,WALL_DEPTH_M) if horizontal else Vector3(WALL_DEPTH_M,height,1.5),Palette.WALL)
+			var cell: Array = [value.along,value.line] if horizontal else [value.line,value.along]
+			mesh.position = _cell_position(cell,0)+(Vector3(0.75,height*0.5,0) if horizontal else Vector3(0,height*0.5,0.75))
+			if _near_wall(value.axis,Vector2i(int(cell[0]),int(cell[1]))): mesh.material_override = _near_wall_material
+			mesh.set_meta("wall_edge",value)
+			return mesh
+	# Each connector owns its small platform/frame subtree, so only a changed
+	# connector retires it; unrelated floor and wall nodes retain their identity.
+	var root: Node3D = Node3D.new()
+	var base: Vector3 = _cell_position(value.cell,0)
+	var w: float = float(value.footprint[0])*HospitalSpace.CELL_METERS
+	var d: float = float(value.footprint[1])*HospitalSpace.CELL_METERS
+	var platform: MeshInstance3D = _box(Vector3(w,0.16,d),Palette.PLATFORM)
+	platform.position = base+Vector3(w*0.5,0.08,d*0.5)
+	root.add_child(platform)
+	var entrance := Node3D.new()
+	var doorway: Vector2 = LiftLandingQueue.door_origin(value,int(value.max_clearance_cells))
+	entrance.position = _cell_position([doorway.x,doorway.y],0)
+	entrance.rotation.y = -float(value.rotation)*PI/2
+	root.add_child(entrance)
+	var net_width: float = float(value.clear_width_m)
+	var net_height: float = float(value.clear_height_m)
+	for side: float in [-0.1,net_width+0.1]:
+		var post: MeshInstance3D = _box(Vector3(0.2,net_height,0.2),Palette.STRUCTURE)
+		post.position = Vector3(side,net_height*0.5,0)
+		entrance.add_child(post)
+	var header: MeshInstance3D = _box(Vector3(net_width+0.4,0.2,0.2),Palette.STRUCTURE)
+	header.position = Vector3(net_width*0.5,net_height+0.1,0)
+	entrance.add_child(header)
+	if value.cabin_size!=null:
+		var cabin_x: float = float(value.cabin_size[0])*HospitalSpace.CELL_METERS
+		var cabin_z: float = float(value.cabin_size[1])*HospitalSpace.CELL_METERS
+		var cabin: MeshInstance3D = _box(Vector3(cabin_x,0.16,cabin_z),Palette.SURFACE)
+		cabin.position = Vector3(cabin_x*0.5,0.09,-cabin_z*0.5)
+		entrance.add_child(cabin)
+		var back: MeshInstance3D = _box(Vector3(cabin_x,net_height,WALL_DEPTH_M),Palette.STRUCTURE)
+		back.position = Vector3(cabin_x*0.5,net_height*0.5,-cabin_z)
+		entrance.add_child(back)
+	_label(header,str(value.name),Vector3(0,0.5,0))
+	return root
+
+func _near_wall(axis: String, cell: Vector2i) -> bool:
+	var facing: Vector3 = camera.transform.basis.z
+	var along_x: bool = axis=="x"
+	var near_side: Vector2i = Vector2i.DOWN if along_x else Vector2i.RIGHT
+	var negative: Vector2i = cell-near_side
+	var near_is_positive: bool = (facing.z if along_x else facing.x)>0.0
+	var near_cell: Vector2i = cell if near_is_positive else negative
+	var far_cell: Vector2i = negative if near_is_positive else cell
+	return not _geometry.room_use.room_at(world,observed_floor,far_cell).is_empty() or _geometry.room_use.room_at(world,observed_floor,near_cell).is_empty()
 
 func update_facts(interpolation_alpha: float = 1.0) -> void:
 	if world == null:
@@ -244,7 +312,9 @@ func update_facts(interpolation_alpha: float = 1.0) -> void:
 			binding.sample_tick = world.sim_tick
 		wrapper.position = (binding.previous_position as Vector3).lerp(current,clampf(interpolation_alpha,0,1))
 		var model: Node3D = _actor_models[actor_id]
-		model.rotation = Vector3(-PI/2 if actor.get("posture","standing")=="lying" else 0.0,float(actor.facing),0)
+		var lying: bool = actor.get("posture","standing")=="lying"
+		model.rotation = Vector3(-PI/2 if lying else 0.0,float(actor.facing),0)
+		model.scale.z = _reclined_thickness(actor)/float(projected.dimensions.depth_m) if lying else 1.0
 		var pose: Dictionary = _pose(actor_id,presentation)
 		wrapper.set_meta("business_pose",pose.name)
 		if world.facts.staff.has(actor_id):
@@ -307,7 +377,7 @@ func update_facts(interpolation_alpha: float = 1.0) -> void:
 			player.seek(local_time,true)
 		if _machine_props.has(facility_id):
 			_seek_prop(_machine_props[facility_id],"low_motion" if low_motion else ("paused" if requested in ["idle","pause"] else "work"),local_time)
-	_update_space_geometry()
+	_update_space_geometry(actor_samples)
 	if not follow_actor.is_empty() and _actors.has(follow_actor) and (_actors[follow_actor] as Node3D).visible:
 		var target: Vector3 = (_actors[follow_actor] as Node3D).position+Vector3.UP*1.5
 		camera.look_at_from_position(target+Vector3(50,50,50),target)
@@ -333,7 +403,7 @@ func _sync_entities() -> Dictionary:
 		var projection: Dictionary = _project_location(actor)
 		if not projection.visible:
 			continue
-		var dimensions: Dictionary = content.actor_body(actor)
+		var dimensions: Dictionary = _geometry.body(actor)
 		var bounds: AABB = AABB(projection.position-Vector3(float(dimensions.width_m)*0.5,0,float(dimensions.depth_m)*0.5),Vector3(float(dimensions.width_m),float(dimensions.height_m),float(dimensions.depth_m)))
 		if not _in_view(bounds):
 			continue
@@ -341,7 +411,7 @@ func _sync_entities() -> Dictionary:
 		# observed afresh by the next call, without a revision/tick cache.
 		projection.dimensions = dimensions
 		visible_actors[actor_id] = projection
-		var signature: String = str(actor.species_id)+":"+str(actor.get("body_binding_id",""))+":"+JSON.stringify(dimensions,"",true,true)
+		var signature: String = str(actor.species_id)+":"+str(actor.get("body_binding_id",""))
 		var key: String = "actor:"+actor_id
 		if _bindings.has(key) and _bindings[key].signature!=signature:
 			_remove_actor(actor_id)
@@ -355,23 +425,23 @@ func _sync_entities() -> Dictionary:
 			wrapper.add_child(model)
 			_actor_models[actor_id] = model
 			_actor_labels[actor_id] = _label(wrapper,str(actor.name),Vector3(0,float(dimensions.height_m)+0.35,0))
-			_bind_entity(key,signature,wrapper,"res://assets/models/core_"+str(actor.species_id).to_lower()+"_body.glb")
+			var asset: Dictionary = content._assets.get(actor.species_id,{})
+			var path: String = "" if asset.is_empty() else "res://"+str(asset.asset_path)
+			_bind_entity(key,signature,wrapper,path)
 			if work_budget!=null: work_budget.spend(Time.get_ticks_usec()-started)
 	for actor_id: String in _actors.keys():
 		if not visible_actors.has(actor_id):
 			_remove_actor(actor_id)
 	var visible_facilities: Dictionary = {}
-	for facility_id: String in world.ids("facilities"):
+	for facility_id: String in _floor_facilities:
 		var facility: Dictionary = world.facts.facilities[facility_id]
-		if int(facility.floor_id)!=observed_floor:
-			continue
-		var layout: Dictionary = _geometry.facility_layout(world,facility_id)
-		var size: Vector3 = Vector3(float(layout.footprint[0])*1.5,3.0,float(layout.footprint[1])*1.5)
+		var footprint: Array = world.facts.adaptations.get(facility_id,{}).get("footprint",facility.footprint)
+		var size: Vector3 = Vector3(float(footprint[0])*1.5,3.0,float(footprint[1])*1.5)
 		if not _in_view(AABB(_cell_position(facility.cell,0),size)):
 			continue
 		visible_facilities[facility_id] = true
 		var key: String = "facility:"+facility_id
-		var signature: String = str(facility.definition_id)+":"+JSON.stringify(facility.footprint)+":"+str(facility.get("rotation",0))
+		var signature: String = _facility_signatures[facility_id]
 		if _bindings.has(key) and _bindings[key].signature!=signature:
 			_remove_facility(facility_id)
 		if not _facilities.has(facility_id):
@@ -385,7 +455,8 @@ func _sync_entities() -> Dictionary:
 			proxy.name = "ResourceProxy"
 			wrapper.add_child(proxy)
 			_label(wrapper,str(content.facility_definition(facility.definition_id).get("name",facility.definition_id)),Vector3(1.5,3.0,1.5))
-			_bind_entity(key,signature,wrapper,"res://assets/models/core_"+str(facility.definition_id).to_lower()+"_machine.glb")
+			var asset: Dictionary = content._assets.get(facility.definition_id,{})
+			_bind_entity(key,signature,wrapper,"" if asset.is_empty() else "res://"+str(asset.asset_path))
 			if work_budget!=null: work_budget.spend(Time.get_ticks_usec()-started)
 	for facility_id: String in _facilities.keys():
 		if not visible_facilities.has(facility_id):
@@ -400,7 +471,7 @@ func _bind_entity(key: String, signature: String, wrapper: Node3D, path: String)
 	wrapper.set_meta("part_role","body" if key.begins_with("actor:") else "facility")
 	wrapper.set_meta("binding_generation",_binding_next)
 	wrapper.set_meta("resource_proxy",true)
-	if ResourceLoader.exists(path):
+	if not path.is_empty() and ResourceLoader.exists(path):
 		_pending_resources.append(resource_ticket(key))
 
 func resource_ticket(key: String) -> Dictionary:
@@ -418,8 +489,8 @@ func accepts_resource(ticket: Dictionary) -> bool:
 			return false
 		var actor: Dictionary = world.facts.actors[id]
 		var current: Dictionary = _project_location(actor)
-		var body: Dictionary = content.actor_body(actor)
-		var signature: String = str(actor.species_id)+":"+str(actor.get("body_binding_id",""))+":"+JSON.stringify(body,"",true,true)
+		var body: Dictionary = _geometry.body(actor)
+		var signature: String = str(actor.species_id)+":"+str(actor.get("body_binding_id",""))
 		return current.visible and signature==_bindings[key].signature and _in_view(AABB(current.position-Vector3(float(body.width_m)*0.5,0,float(body.depth_m)*0.5),Vector3(float(body.width_m),float(body.height_m),float(body.depth_m))))
 	if not world.facts.facilities.has(id):
 		return false
@@ -470,6 +541,12 @@ func publish_resource(ticket: Dictionary, model: Node3D) -> bool:
 			_skin_bindings_dirty = true
 		_retire(_actor_models[id])
 		wrapper.add_child(model)
+		var actor: Dictionary = world.facts.actors[id]
+		var asset: Dictionary = content._assets.get(actor.species_id,{})
+		if not asset.is_empty():
+			var bounds: Dictionary = asset.rest_mesh_bounds_engine_m
+			var authored_height: float = float(bounds.maximum_m[1])-float(bounds.minimum_m[1])
+			model.scale.y = float(_geometry.body(actor).height_m)/authored_height
 		_actor_models[id] = model
 		(_actor_labels[id] as Label3D).text = str(world.facts.actors[id].name)
 		var visits: Array = _publishing_visits.get(id,[]) if _publishing_resources else world.facts.visits.values().filter(func(visit: Dictionary) -> bool: return visit.actor_id==id)
@@ -485,7 +562,7 @@ func publish_resource(ticket: Dictionary, model: Node3D) -> bool:
 		for child: Node in wrapper.get_children():
 			if child is Label3D:
 				child.text = str(content.facility_definition(world.facts.facilities[id].definition_id).get("name",world.facts.facilities[id].definition_id))
-		if world.facts.facilities[id].definition_id=="M37":
+		if world.facts.facilities[id].definition_id=="core:M37":
 			var props: Node3D = _load_scene("res://assets/gags/device_m37_filter.glb")
 			if props!=null:
 				props.position = Vector3(1.5,1.3,1.5)
@@ -514,11 +591,11 @@ func _orient_facility_part(node: Node3D, facility: Dictionary) -> void:
 func _bind_case_props(actor_id: String, visits: Array) -> void:
 	var model: Node3D = _actor_models[actor_id]
 	for visit: Dictionary in visits:
-		var filename: String = {"B_S49_D37_M37":"case_d37_tissue.glb","B_S49_D23_M23":"case_d23_dream.glb"}.get(visit.binding_id,"")
+		var filename: String = {"core:B_S49_D37_M37":"case_d37_tissue.glb","core:B_S49_D23_M23":"case_d23_dream.glb"}.get(visit.binding_id,"")
 		if filename.is_empty():
 			continue
 		var skeleton: Skeleton3D = _skeleton(model)
-		var slot: String = "hand_l" if visit.binding_id=="B_S49_D37_M37" else "head"
+		var slot: String = "hand_l" if visit.binding_id=="core:B_S49_D37_M37" else "head"
 		if skeleton==null or _bone_index(skeleton,slot)<0:
 			continue
 		var props: Node3D = _load_scene("res://assets/gags/"+filename)
@@ -617,6 +694,29 @@ func _project_location(actor: Dictionary) -> Dictionary:
 	if actor.location.kind=="transit" and world.facts.connectors.has(actor.location.connector_id):
 		var connector: Dictionary = world.facts.connectors[actor.location.connector_id]
 		var definition: Dictionary = content.definition("vertical_connectors",connector.definition_id)
+		if definition.kind=="lift":
+			var floor_id: int = int(connector.floor_id)
+			var floor_position: float = float(floor_id)
+			if connector.phase=="riding":
+				var travel: float = absf(float(connector.to)-float(connector.from))*float(definition.travel_seconds_per_floor)/WorldState.TICK_SECONDS
+				var progress: float = 1.0-float(connector.remaining_ticks)/maxf(1.0,travel)
+				floor_position = lerpf(float(connector.from),float(connector.to),progress)
+			var position: Vector3
+			if actor.location.has("crossing_cell"):
+				position = _cell_position(actor.location.crossing_cell,float(k)*HospitalSpace.CELL_METERS*0.5)
+			else:
+				var inward: Vector2 = Vector2.UP.rotated(float(connector.get("rotation",0))*PI*0.5).round()
+				var side := Vector2(-inward.y,inward.x)
+				var count: int = int(definition.max_passengers)
+				var ordinal: int = connector.riders.find(actor.id)
+				var columns: int = mini(3,count)
+				var rows: int = ceili(float(count)/columns)
+				var slot := Vector2((float(ordinal%columns)+0.5)*float(definition.cabin_size[0])/columns,
+					(float(floori(float(ordinal)/columns))+0.5)*float(definition.cabin_size[1])/rows)
+				var cell: Vector2 = LiftLandingQueue.door_origin(connector,int(definition.max_clearance_cells))+side*slot.x+inward*slot.y
+				position = _cell_position([cell.x,cell.y],0)
+			position.y = (floor_position-float(observed_floor))*float(content.balance.floors.height_m)
+			return {"visible":floor_id==observed_floor or connector.phase=="riding" and int(connector.to)==observed_floor,"position":position}
 		var progress: float = 0.0
 		if connector.phase in ["riding","alighting"]:
 			progress = 1.0 if connector.phase=="alighting" else 1.0-float(connector.remaining_ticks)/maxf(1.0,abs(int(connector.to)-int(connector.from))*float(definition.travel_seconds_per_floor)*10)
@@ -632,7 +732,7 @@ func _project_location(actor: Dictionary) -> Dictionary:
 			position = inside.lerp(entry,alighting)
 		else:
 			position = inside
-		position.y = (floor_position-float(observed_floor))*7.5
+		position.y = (floor_position-float(observed_floor))*float(content.balance.floors.height_m)
 		return {"visible":observed_floor in [int(connector.from),int(connector.to)],"position":position}
 	return {"visible":false,"position":Vector3.ZERO}
 
@@ -664,21 +764,20 @@ func _actor_pick_bounds(id: String) -> AABB:
 	if actor.location.kind=="floor":
 		var rect: Rect2 = _geometry.body_rectangle(actor)
 		var lying: bool = actor.get("posture","standing")=="lying"
-		box = AABB(Vector3((rect.position.x-32)*1.5,position.y-(float(body.depth_m)*0.5 if lying else 0.0),(rect.position.y-64)*1.5),Vector3(rect.size.x*1.5,float(body.depth_m) if lying else float(body.height_m),rect.size.y*1.5))
+		var height: float = _reclined_thickness(actor) if lying else float(body.height_m)
+		box = AABB(Vector3((rect.position.x-32)*1.5,position.y-(height*0.5 if lying else 0.0),(rect.position.y-64)*1.5),Vector3(rect.size.x*1.5,height,rect.size.y*1.5))
 	return box
 
 func pick_entity(screen: Vector2) -> Dictionary:
 	if camera==null:
 		return {}
 	var actor_id: String = pick(screen)
+	if not actor_id.is_empty():
+		return {"kind":"actor","id":actor_id}
 	var origin: Vector3 = camera.project_ray_origin(screen)
 	var direction: Vector3 = camera.project_ray_normal(screen)
 	var nearest: float = INF
-	var selected: Dictionary = {"kind":"actor","id":actor_id} if not actor_id.is_empty() else {}
-	if not actor_id.is_empty():
-		var hit: Variant = _actor_pick_bounds(actor_id).intersects_ray(origin,direction)
-		if hit is Vector3:
-			nearest = origin.distance_to(hit)
+	var selected: Dictionary = {}
 	for id: String in _facilities:
 		var facility: Dictionary = _geometry.facility_layout(world,id)
 		var bounds: AABB = AABB(_cell_position(facility.cell,0),Vector3(float(facility.footprint[0])*1.5,3,float(facility.footprint[1])*1.5))
@@ -686,6 +785,13 @@ func pick_entity(screen: Vector2) -> Dictionary:
 		if hit is Vector3 and origin.distance_to(hit)<nearest:
 			nearest = origin.distance_to(hit)
 			selected = {"kind":"facility","id":id}
+	if selected.is_empty():
+		var cell: Array = cell_at_screen(screen)
+		if not cell.is_empty():
+			for room: Dictionary in world.facts.rooms.values():
+				if int(room.floor_id)==observed_floor and BuildGeometry.contains(room,cell):
+					selected = {"kind":"room","id":room.id}
+					break
 	_selected = str(selected.get("id",""))
 	return selected
 
@@ -793,14 +899,16 @@ func _update_selection() -> void:
 		vertical.position.x = side*(size.x*0.5+0.03)
 
 func _presentation_index() -> Dictionary:
-	# This projection belongs to one update only. Commands may change facts
-	# while paused or within the same simulation tick.
-	var result: Dictionary = {"moving":{},"paused":{},"working":{},"visits_by_actor":{},"sessions_by_facility":{},"sessions_by_visit":{}}
+	var basis: Array = [world,world.revision,world.geometry_revision,world.safety_revision]
+	if basis==_presentation_basis: return _presentation
+	_presentation_basis = basis
+	var result: Dictionary = {"moving":{},"paused":{},"working":{},"visits_by_actor":{},"sessions_by_facility":{},"sessions_by_visit":{},"upgrades":{}}
 	for actor_id: String in world.facts.moves:
 		result.moving[actor_id] = true
 		for member: String in world.facts.moves[actor_id].get("members",[]):
 			result.moving[member] = true
-	for visit: Dictionary in world.facts.visits.values():
+	for id: String in world.active_visit_ids(false):
+		var visit: Dictionary = world.facts.visits[id]
 		if not result.visits_by_actor.has(visit.actor_id):
 			result.visits_by_actor[visit.actor_id] = []
 		result.visits_by_actor[visit.actor_id].append(visit)
@@ -821,14 +929,18 @@ func _presentation_index() -> Dictionary:
 	for patch: Dictionary in world.facts.get("environment",{}).get("dirt",{}).values():
 		if patch.get("phase","")=="working":
 			result.working[patch.get("worker_id","")] = true
-	for order: Dictionary in world.facts.get("environment",{}).get("orders",{}).values():
+	for id: String in world.active_operation_ids("environment","orders",["completed","cancelled"]):
+		var order: Dictionary = world.facts.environment.orders[id]
 		for unit: Dictionary in order.units:
 			if unit.phase=="working":
 				result.working[unit.get("worker_id","")] = true
 	for collection: String in ["jobs","upgrades"]:
-		for job: Dictionary in world.facts.get("maintenance",{}).get(collection,{}).values():
+		for id: String in world.active_operation_ids("maintenance",collection,["completed","cancelled"]):
+			var job: Dictionary = world.facts.maintenance[collection][id]
+			if collection=="upgrades": result.upgrades[job.facility_id] = "升级施工中" if job.phase=="working" else ("升级暂停" if job.paused else "等待升级施工")
 			if job.phase=="working":
 				result.working[job.get("worker_id","")] = true
+	_presentation = result
 	return result
 
 func _pose(actor_id: String, presentation: Dictionary = {}) -> Dictionary:
@@ -907,7 +1019,7 @@ func _build_environment_marks(sources: Array) -> void:
 			mark.position = _cell_position(patch[1],0.75)+Vector3.UP*(0.9 if not str(patch[3]).is_empty() else 0.07)
 			mark.set_meta("dirt_id",patch[0])
 			var color: Color = Palette.ACTION if str(patch[4])=="working" else Palette.OAK
-			var scrap: MeshInstance3D = _box(Vector3(0.65,0.025,0.43),color if patch[2]!="CL03" else Palette.FURNITURE)
+			var scrap: MeshInstance3D = _box(Vector3(0.65,0.025,0.43),color if patch[2]!="core:CL03" else Palette.FURNITURE)
 			scrap.rotation.y = 0.28
 			mark.add_child(scrap)
 			var fold: MeshInstance3D = _box(Vector3(0.22,0.11,0.18),Palette.SURFACE)
@@ -937,9 +1049,9 @@ func _surface_mark(cell: Array, surface: String, edge: String, color: Color) -> 
 	return mark
 
 func _finish_color(material_id: String) -> Color:
-	return {"MAT01":Palette.SURFACE.lerp(Palette.OAK,0.24),"MAT02":Palette.FLOOR.lerp(Palette.FURNITURE,0.35),
-		"MAT03":Color("aabdad"),"MAT04":Palette.WARD_FLOOR,"MAT05":Palette.SURFACE,
-		"MAT06":Color("b4c9b7"),"MAT07":Palette.STRUCTURE,"MAT08":Palette.FURNITURE}.get(material_id,Palette.WALL)
+	return {"core:MAT01":Palette.SURFACE.lerp(Palette.OAK,0.24),"core:MAT02":Palette.FLOOR.lerp(Palette.FURNITURE,0.35),
+		"core:MAT03":Color("aabdad"),"core:MAT04":Palette.WARD_FLOOR,"core:MAT05":Palette.SURFACE,
+		"core:MAT06":Color("b4c9b7"),"core:MAT07":Palette.STRUCTURE,"core:MAT08":Palette.FURNITURE}.get(material_id,Palette.WALL)
 
 func show_environment_heatmap(heatmap: Array) -> void:
 	var started: int = Time.get_ticks_usec()
@@ -1019,11 +1131,7 @@ func _same_visual_sources(name: String, inputs: Array) -> bool:
 	return false
 
 func _upgrade_states() -> Dictionary:
-	var states: Dictionary = {}
-	for order: Dictionary in world.facts.get("maintenance",{}).get("upgrades",{}).values():
-		if order.phase not in ["completed","cancelled"]:
-			states[order.facility_id] = "升级施工中" if order.phase=="working" else ("升级暂停" if order.paused else "等待升级施工")
-	return states
+	return _presentation_index().upgrades
 
 func _update_equipment_mark(facility_id: String, upgrade_states: Variant = null) -> void:
 	var item: Dictionary = world.facts.facilities[facility_id]
@@ -1150,7 +1258,7 @@ func _update_case_props(actor_id: String, sessions_by_visit: Dictionary) -> void
 		pose = "recovery_hold"
 		time = 0.5
 	elif visit.phase in ["wake","transfer","recovery"]:
-		pose = "awaiting_result" if visit.binding_id=="B_S49_D23_M23" else "paused"
+		pose = "awaiting_result" if visit.binding_id=="core:B_S49_D23_M23" else "paused"
 	elif visit.phase in ["outpatient","surgery"]:
 		pose = "work"
 		for session: Dictionary in sessions_by_visit.get(visit.id,[]):
@@ -1208,28 +1316,80 @@ func _bone_index(skeleton: Skeleton3D, name: String) -> int:
 func _forget_bone_indices(skeleton: Skeleton3D) -> void:
 	if skeleton.has_meta("_hospital_bone_indices"): skeleton.remove_meta("_hospital_bone_indices")
 
-func _update_space_geometry() -> void:
+func _reclined_thickness(actor: Dictionary) -> float:
+	var support: Vector3 = _geometry.support_anchor(world,str(actor.support_facility_id))
+	return _geometry.reclined_thickness(actor,support.y)
+
+func _update_space_geometry(actor_samples: Dictionary) -> void:
 	for cell: Vector2i in _wall_nodes:
 		(_wall_nodes[cell] as Node3D).visible = not walls_cut
 	for child: Node in _decorations.get_children():
 		if child is Node3D and child.has_meta("wall_edge"):
 			child.visible = not walls_cut
-	for door: Dictionary in world.facts.floors.overrides.get(str(observed_floor),{}).get("doors",[]):
-		var reservation: Dictionary = world.facts.adaptations.get(door.id,{})
-		var definition: Dictionary = content.definition("doors",door.definition_id)
-		var span: int = int(reservation.get("span",door.span))
-		var width: float = float(reservation.get("clear_width_m",definition.clear_width_m))
-		var height: float = float(reservation.get("clear_height_m",definition.clear_height_m))
+	var doors: Array = world.facts.floors.overrides.get(str(observed_floor),{}).get("doors",[])
+	var floor_height: float = float(content.balance.floors.height_m)
+	var margin_m: float = float(content.balance.door_safety_margin_m)
+	var passing_bodies: Array[Dictionary] = []
+	for id: String in actor_samples:
+		if doors.is_empty(): break
+		var actor: Dictionary = world.facts.actors[id]
+		var wrapper: Node3D = _actors[id]
+		if actor.location.kind=="transit" and (not actor.location.has("crossing_cell") or not is_zero_approx(wrapper.position.y)): continue
+		var top: float = wrapper.position.y+float(actor_samples[id].dimensions.height_m)
+		if actor.get("posture","standing")=="lying":
+			top = wrapper.position.y+_reclined_thickness(actor)*0.5
+		var center: float = float(_geometry.clearance(actor))*0.5
+		var origin := Vector2(wrapper.position.x,wrapper.position.z)/HospitalSpace.CELL_METERS+Vector2(32,64)-Vector2.ONE*center
+		passing_bodies.append({"rect":_geometry._actor_rect(actor,origin),"opening_height":top+margin_m})
+	for door: Dictionary in doors:
 		var frame: Node3D = _door_frames[door.id]
+		var definition: Dictionary = content.definition("doors",door.definition_id)
+		var span: int = int(frame.get_meta("span"))
+		var width: float = float(definition.clear_width_m)
+		var height: float = float(definition.clear_height_m)
+		var span_m: float = float(span)*HospitalSpace.CELL_METERS
+		var margin: float = (float(door.span)*HospitalSpace.CELL_METERS-width)*0.5
+		var opening_start: float = margin
+		var opening_end: float = margin+width
+		var depth: float = DOOR_DEPTH_M/HospitalSpace.CELL_METERS
+		var point := Vector2(float(door.cell[0]),float(door.cell[1]))
+		var horizontal: bool = door.axis=="x"
+		var wall_span: Rect2 = Rect2(point+Vector2(0,-depth*0.5),Vector2(span,depth)) if horizontal else Rect2(point+Vector2(-depth*0.5,0),Vector2(depth,span))
+		for body: Dictionary in passing_bodies:
+			var rect: Rect2 = body.rect
+			if not wall_span.intersects(rect,false): continue
+			var low: float = (rect.position.x-point.x if horizontal else rect.position.y-point.y)*HospitalSpace.CELL_METERS
+			var high: float = (rect.end.x-point.x if horizontal else rect.end.y-point.y)*HospitalSpace.CELL_METERS
+			opening_start = minf(opening_start,maxf(0.0,minf(margin,low)-margin_m*0.5))
+			opening_end = maxf(opening_end,minf(span_m,maxf(margin+width,high)+margin_m*0.5))
+			height = maxf(height,float(body.opening_height))
+		height = minf(height,floor_height-float(content.balance.floors.door_structure_m))
 		frame.visible = not walls_cut
-		var margin: float = (float(span)*1.5-width)*0.5
+		var side_margins: Array[float] = [opening_start,span_m-opening_end]
 		for index: int in 2:
 			var post: MeshInstance3D = frame.get_child(index) as MeshInstance3D
-			(post.mesh as BoxMesh).size = Vector3(0.12,height,0.15)
-			post.position = Vector3(margin if index==0 else margin+width,height*0.5,0.75)
+			var post_width: float = minf(DOOR_FRAME_M,side_margins[index])
+			post.visible = post_width>0.0
+			if post.visible:
+				(post.mesh as BoxMesh).size = Vector3(post_width,height,DOOR_DEPTH_M)
+				var x: float = opening_start-post_width*0.5 if index==0 else opening_end+post_width*0.5
+				post.position = Vector3(x,height*0.5,0)
 		var lintel: MeshInstance3D = frame.get_child(2) as MeshInstance3D
-		(lintel.mesh as BoxMesh).size = Vector3(width+0.12,0.12,0.15)
-		lintel.position = Vector3(float(span)*0.75,height+0.06,0.75)
+		var lintel_start: float = maxf(0.0,opening_start-DOOR_FRAME_M)
+		var lintel_end: float = minf(span_m,opening_end+DOOR_FRAME_M)
+		(lintel.mesh as BoxMesh).size = Vector3(lintel_end-lintel_start,DOOR_FRAME_M,DOOR_DEPTH_M)
+		lintel.position = Vector3((lintel_start+lintel_end)*0.5,height+DOOR_FRAME_M*0.5,0)
+		var cap: MeshInstance3D = frame.get_child(3) as MeshInstance3D
+		var cap_height: float = floor_height-height-DOOR_FRAME_M
+		(cap.mesh as BoxMesh).size = Vector3(span_m,cap_height,WALL_DEPTH_M)
+		cap.position = Vector3(span_m*0.5,floor_height-cap_height*0.5,0)
+		for index: int in 2:
+			var fill: MeshInstance3D = frame.get_child(4+index) as MeshInstance3D
+			var side_width: float = maxf(0.0,side_margins[index]-DOOR_FRAME_M)
+			fill.visible = side_width>0.0
+			if fill.visible:
+				(fill.mesh as BoxMesh).size = Vector3(side_width,height+DOOR_FRAME_M,WALL_DEPTH_M)
+				fill.position = Vector3(side_width*0.5 if index==0 else span_m-side_width*0.5,(height+DOOR_FRAME_M)*0.5,0)
 		for offset: int in span:
 			var cell: Vector2i = Vector2i(int(door.cell[0]),int(door.cell[1]))+(Vector2i(offset,0) if door.axis=="x" else Vector2i(0,offset))
 			if _wall_nodes.has(cell):
@@ -1247,7 +1407,7 @@ func _update_space_geometry() -> void:
 			_extension_nodes[id] = pad
 		var pad: MeshInstance3D = _extension_nodes[id]
 		var dimensions: Dictionary = content.actor_body(world.facts.actors[reservation.actor_id])
-		var reclined: bool = facility.definition_id in ["EQ01","EQ05"]
+		var reclined: bool = facility.definition_id in ["core:EQ01","core:EQ05"]
 		(pad.mesh as BoxMesh).size = Vector3(float(dimensions.width_m),0.16,maxf(float(dimensions.depth_m),float(dimensions.height_m)) if reclined else float(dimensions.depth_m))
 		pad.position = _geometry.support_anchor(world,id)-Vector3.UP*0.08
 		pad.visible = true

@@ -60,4 +60,52 @@ func run_case() -> Dictionary:
 	for input: Array in invalid:
 		for floor_id: int in [1,20000]: rejected = rejected and native.query_many(floor_id,input).has("error")
 	var readonly_failure: bool = native.query_many(1,[[4,4,2,2]]).ids==["seed"] and native.query_many(1,[]).ids.is_empty()
-	return {"ok":rows.all(func(row: Dictionary)->bool:return row.ok) and unicode_order and boundary and moved and removed and rejected and readonly_failure,"geometry":rows,"unicode_ids_preserved_and_engine_sorted":unicode_order,"boundary_lifetime":boundary,"floor_change":moved,"removed":removed,"malformed_inputs_rejected_atomically":rejected,"valid_query_after_failure":readonly_failure}
+	var notifications: Dictionary = _notifications()
+	return {"ok":rows.all(func(row: Dictionary)->bool:return row.ok) and unicode_order and boundary and moved and removed and rejected and readonly_failure and notifications.ok,"geometry":rows,"unicode_ids_preserved_and_engine_sorted":unicode_order,"boundary_lifetime":boundary,"floor_change":moved,"removed":removed,"malformed_inputs_rejected_atomically":rejected,"valid_query_after_failure":readonly_failure,"notifications":notifications}
+
+func _notifications() -> Dictionary:
+	var dependencies: RefCounted = preload("res://game/life/waiting_dependencies.gd").new()
+	var values: Dictionary = {"a":[0],"q":[0],"r":[0],"1":[0]}
+	var reads: Array = []
+	dependencies.remember("actor",{"actor:a":{"kind":"actor","id":"a","value":[0]}},1,[] as Array[Rect2])
+	dependencies.remember("queue",{"queue:q":{"kind":"queue","id":"q","value":[0]}},1,[] as Array[Rect2])
+	dependencies.remember("reservation",{"reservation:r":{"kind":"reservation","id":"r","value":[0]}},1,[] as Array[Rect2])
+	dependencies.remember("floor",{"floor:1":{"kind":"floor","id":"1","value":[0]}},1,[] as Array[Rect2])
+	dependencies.remember("near",{},1,[Rect2(0,0,2,2)] as Array[Rect2])
+	dependencies.remember("far",{},1,[Rect2(10,10,2,2)] as Array[Rect2])
+	var read: Callable = func(source: Dictionary) -> Array:
+		reads.append(source.kind+":"+source.id)
+		return values[source.id]
+	var checks: Dictionary = {}
+	checks.unchanged_resources_are_not_polled = dependencies.refresh(read)==0 and reads.is_empty()
+	# Facing/posture and movement ownership remain dependencies even when the
+	# physical rectangle does not move.
+	values.a = [1]
+	dependencies.actor_changed("a",1,Rect2(0,0,1,1),1,Rect2(0,0,1,1))
+	checks.equal_rectangle_still_checks_actor_attributes = dependencies.refresh(read)==1 and reads==["actor:a"] and dependencies.dirty("actor") and not dependencies.dirty("near") and not dependencies.dirty("queue")
+	_reset_notifications(dependencies,reads)
+	dependencies.actor_changed("new",1,Rect2(0,0,1,1),1,Rect2(10,10,1,1))
+	checks.new_actor_marks_old_and_new_bounds_without_global_reads = dependencies.dirty("near") and dependencies.dirty("far") and not dependencies.dirty("actor") and dependencies.refresh(read)==0 and reads.is_empty()
+	_reset_notifications(dependencies,reads)
+	values.q = [1]
+	dependencies.invalidate_kind("queue")
+	checks.only_changed_resource_kind_is_read = dependencies.refresh(read)==1 and reads==["queue:q"] and dependencies.dirty("queue") and not dependencies.dirty("actor") and not dependencies.dirty("reservation")
+	_reset_notifications(dependencies,reads)
+	values.r = [1]
+	dependencies.reservation_changed("r",{"floor_id":1,"kind":"facility","regions":[[10,10,1,1]]},[])
+	checks.current_permission_and_region_are_observed = dependencies.refresh(read)==1 and reads==["reservation:r"] and dependencies.dirty("reservation") and dependencies.dirty("far") and not dependencies.dirty("near")
+	_reset_notifications(dependencies,reads)
+	values.r = []
+	dependencies.reservation_changed("r",{},[{"floor_id":1,"rect":Rect2(10,10,1,1),"kind":"facility"}])
+	checks.removed_facility_reservation_marks_previous_bounds = dependencies.refresh(read)==1 and reads==["reservation:r"] and dependencies.dirty("reservation") and dependencies.dirty("far") and not dependencies.dirty("near") and not dependencies.dirty("floor")
+	_reset_notifications(dependencies,reads)
+	dependencies.invalidate("actor:a")
+	dependencies.remove("actor")
+	checks.removed_subscription_has_no_pending_read = dependencies.refresh(read)==0 and reads.is_empty()
+	dependencies.clear()
+	checks.clear_drops_all_reverse_subscriptions = dependencies.resources.is_empty() and dependencies.waiters.is_empty() and dependencies.pending_count()==0
+	return {"ok":not checks.values().has(false),"checks":checks}
+
+func _reset_notifications(dependencies: RefCounted, reads: Array) -> void:
+	reads.clear()
+	for waiter: Dictionary in dependencies.waiters.values(): waiter.dirty = false

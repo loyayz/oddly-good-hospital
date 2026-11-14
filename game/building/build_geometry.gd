@@ -39,7 +39,7 @@ static func room_walls(room: Dictionary) -> Array:
 		occupied[Vector2i(int(cell[0]),int(cell[1]))] = true
 	return walls(occupied)
 
-static func shape(draft: Dictionary, _minimum: Array = [1,1]) -> Dictionary:
+static func shape(draft: Dictionary) -> Dictionary:
 	var actual: Array = []
 	if draft.has("cells"):
 		if not draft.cells is Array or draft.cells.is_empty() or draft.cells.size()>9216:
@@ -85,13 +85,6 @@ static func shape(draft: Dictionary, _minimum: Array = [1,1]) -> Dictionary:
 		var id: int = order[index]
 		actual[index] = occupied[Vector2i(id%96,id/96)]
 	return {"ok":true,"cells":actual,"origin":[low.x,low.y],"size":[high.x-low.x+1,high.y-low.y+1],"wall_edges":walls(occupied)}
-
-static func _rectangle_inside(occupied: Dictionary, origin: Vector2i, dimensions: Vector2i) -> bool:
-	for y: int in range(origin.y,origin.y+dimensions.y):
-		for x: int in range(origin.x,origin.x+dimensions.x):
-			if not occupied.has(Vector2i(x,y)):
-				return false
-	return true
 
 static func _flood(occupied: Dictionary, start: Vector2i, filled: bool, low: Vector2i, high: Vector2i) -> Dictionary:
 	var cells: Array = []

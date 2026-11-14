@@ -13,9 +13,8 @@ adapter. Windows PowerShell entry points are unchanged.
 - Separately supplied upstream archives matching `dependencies.lock.json` and
   their extracted sources. These tools do not download, install or obtain login
   credentials. Archive provenance URLs are reference metadata, not network calls.
-- A dependency cache with `downloads/`, `deps/`, `prefix/` and `build/` laid out
-  below. GMP development headers/shared libraries and PIC MPFR 4.2.2 in `prefix/`
-  must be supplied. System GMP is resolved using the installed G++ search path.
+- A dependency cache with `downloads/` and `deps/` and a system GMP development
+  package. G++ resolves the GMP header and shared library used at build time.
 - A fresh product export additionally needs verified Godot 4.7.2 Linux release
   export templates, complete license/source inputs and runtime-library mapping.
 
@@ -24,54 +23,26 @@ selected checks are input-integrity rejection, ABI validation, command planning,
 argument validation and fail-closed release prerequisites. A native build is not
 functional regression, target-host graphics validation or a performance result.
 
-## Dependency cache layout and clean dependency build
+## Dependency cache layout
 
 `deps/` contains these extracted upstream roots:
 
-- `soplex-a00610534e044f35aa298059eb963312336c4c9c`
-- `scip-10.1.0`
 - `boost_1_92_0`
 - `rapidjson-24b5e7a8b27f42fa16b96fc70aade9106cf7102f`
 - `sqlite-amalgamation-3540000`
 - `minizip-ng-4.2.2`
 - `zlib-1.3.2`
 
-The MPFR source archive is also pinned; supply its built `prefix/include/mpfr.h`
-and `prefix/lib/libmpfr.so`. Supply a GMP development package and its provenance.
-MPFR/GMP bootstrap and operating-system provisioning are explicit external
-prerequisites, not hidden network/install steps. For a clean dependency build
-from reviewed extracted inputs, with a supplied CMake and Ninja:
-
-```sh
-bash tools/linux/build-dependencies.sh "$CACHE" "$CMAKE" "$NINJA" 1
-```
-
-This compiles static PIC SoPlex and SCIP using GMP/MPFR and exact solving, with
-unneeded integrations disabled. It deliberately does not build MPFR/GMP or
-extract unreviewed archives. Resulting archives are
-`build/soplex/lib/libsoplex.a` and `build/scip/lib/libscip.a`. CMake-generated
-headers, CMake caches and configure logs remain alongside them. The script
-verifies all source archive pins first and disables CMake FetchContent network
-population. Run in an offline environment to enforce the no-network contract
-for all third-party CMake code as well.
-
-A previously built cache may instead be explicitly captured:
+Capture the supplied archives, extracted sources and system GMP build inputs:
 
 ```sh
 python tools/build-platform-linux.py capture-cache \
   --cache "$CACHE" --output "$WORK/linux-dependency-inputs.json"
 ```
 
-Capture records streaming SHA-256 hashes of all pinned archives, dependency
-source/header inputs, generated headers, static/shared library artifacts,
-CMake configuration files, available historical build records, and current
-compiler/binutils executables and versions, plus GMP C/C++ headers and their
-actual transitive system includes. It is a local inventory, **not**
-proof that historical static archives were produced by the current compiler or
-that extracted source trees exactly correspond to their archives. Audit the
-supplied build records or rebuild in a clean, controlled environment when that
-stronger guarantee is needed. Subsequent builds reject changed captured inputs.
-No copied static libraries or source trees are required.
+Capture records the SHA-256 hashes of the pinned archives, extracted source and
+header files, GMP headers and their transitive includes, the GMP shared library,
+and the compiler and binutils executables. Subsequent builds verify these inputs.
 
 ## Native build and dry-run
 
@@ -98,8 +69,7 @@ registration expects the default production location for export.
 The built manifest contains exact commands, source hashes, dependency inventory,
 ABI-file hashes, output hash, builder/lock hashes, and ELF DT_NEEDED/RPATH
 inspection. Before publishing the output, all recorded candidate source and
-builder files are rehashed; changed-during-build inputs reject publication. Dynamic MPFR,
-GMP and compiler runtimes are not silently installed or bundled. RPATH is
+builder files are rehashed; changed-during-build inputs reject publication. Dynamic GMP and compiler runtimes are not silently installed or bundled. RPATH is
 `$ORIGIN`, allowing explicitly bundled, replaceable LGPL shared libraries.
 Source paths are prefix-mapped in the native compile commands. This is a
 repeatable, source-identified procedure; byte-identical cross-toolchain builds
@@ -128,10 +98,10 @@ Missing inputs fail explicitly; an incomplete directory is not a release.
 The distribution JSON has two maps:
 
 1. `components`: exactly `project`, `godot`, `sqlite`, `rapidjson`, `boost`,
-   `scip`, `soplex`, `minizip-ng`, `zlib`, `gmp`, `mpfr`, `compiler-runtime`,
+   `minizip-ng`, `zlib`, `gmp`, `compiler-runtime`,
    `glibc`. Each entry has a nonempty `licenses` list and an optional `sources`
    list. Each file record contains an absolute `path` and its `sha256`.
-   For GMP, MPFR, compiler runtime and glibc, an explicit `distribution` of
+   For GMP, compiler runtime and glibc, an explicit `distribution` of
    `bundled` or `system` is mandatory. Bundled components require corresponding
    `sources` and applicable build materials. System-only components instead
    require a documented `requirement`; their source archives are not required.
@@ -189,7 +159,6 @@ python tools/linux/test_export.py
 # Add an independently generated API fixture to exercise ABI generation:
 OGH_TEST_EXTENSION_API=/verified/extension_api.json python tools/linux/test_build.py
 python -m py_compile tools/linux/*.py tools/build-platform-linux.py tools/build-game-linux.py
-bash -n tools/linux/build-dependencies.sh
 ```
 
 The initial Linux product preparation validated the existing offline cache,
@@ -251,8 +220,8 @@ Headless/Dummy-audio tests do not validate display, input or audio. See the
 [driver options](https://docs.godotengine.org/en/stable/tutorials/editor/command_line_tutorial.html),
 and [pinned Linux build configuration](https://raw.githubusercontent.com/godotengine/godot/4.7.2-stable/platform/linuxbsd/detect.py).
 
-The current native build's versioned symbols require GLIBC_2.38,
-GLIBCXX_3.4.32 and CXXABI_1.3.15. The current host reports Debian 13 with
+The previously measured Linux build's versioned symbols require GLIBC_2.38,
+GLIBCXX_3.4.32 and CXXABI_1.3.15. That host reported Debian 13 with
 glibc 2.41, GMP 6.3.0 and MPFR 4.2.2. These are audited host facts, not a promise
 that the game works on every distribution satisfying these symbols. Declare
 system runtime requirements and validate the intended desktop separately.
@@ -264,9 +233,7 @@ all entry bounds, canonical paths, duplicate paths, overlapping contents, MD5
 integrity and per-entry SHA-256. Unknown/encrypted/sparse formats are rejected.
 `pck-resources.json` records the actual payload, not only exporter log claims.
 Reports, tests, tools, art sources, native C/C++ headers/source, Windows binaries
-and build objects are forbidden. Linux-specific exclusion changes leave the
-Windows export preset unchanged. Four explicitly required docs/data JSON inputs
-are permitted; unrelated feasibility/history data is excluded.
+and build objects are forbidden. Both release presets package the compiled content under `content/core/`. Design-source JSON stays in the repository.
 
 The full release output is an internal build directory: logs, package-manifest
 and PCK audit files can contain machine-local paths. **Do not distribute the
@@ -280,13 +247,6 @@ including unverified GUI/audio and successful saves, and the production refusal
 to save when complete cgroup resource limits cannot be established.
 
 Focused parser tests: `python tools/linux/test_pck.py`.
-
-Dependency builds apply `-ffile-prefix-map` in both C and C++ compilation,
-covering the selected cache root and resolved source/prefix symlink targets.
-This is necessary because native linking or stripping cannot remove embedded
-`__FILE__` strings from precompiled static dependencies. A focused command/cache
-probe uses real small CMake caches without compiling solver code:
-`OGH_TEST_DEPENDENCY_CACHE=/verified/cache python tools/linux/test_dependency_flags.py`.
 
 PCK policy is a runtime-resource allowlist, not a general directory blacklist:
 unknown roots/files such as `debug.log` or `private/report.json` fail. Selected

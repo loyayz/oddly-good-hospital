@@ -2,36 +2,55 @@ class_name HospitalSpace
 extends RefCounted
 
 signal reservation_updated(world: WorldState, id: String)
+signal facility_vacated(world: WorldState, facility_id: String)
 
 const CELL_METERS: float = 1.5
-const GuidanceQueueLayout = preload("res://game/operations/guidance_queue_layout.gd")
+const PhysicalQueue = preload("res://game/building/physical_queue.gd")
 var content: HospitalContent
 var _convoy_owner: Dictionary = {}
 var _convoy_members: Dictionary = {}
 
 var _bodies: Dictionary = {}
+# A cached physical rectangle has fixed fields. No dictionary or default
+# container is allocated on a hit; pose/source changes still rebuild it.
+class ActorShape:
+	extends RefCounted
+	var species_id: String
+	var binding: String
+	var posture: String
+	var facing: float
+	var cells: int
+	var content_dimensions: bool
+	var walking_speed: float
+	var center: Vector2
+	var offset: Vector2
+	var size: Vector2
+	var cardinal_square: bool = false
+	func rectangle(origin: Vector2) -> Rect2:
+		if posture=="lying":
+			return Rect2(origin+center-offset,size)
+		return Rect2(origin+offset,size)
+
+const CARDINAL_FACINGS: Array[float] = [0.0,PI*0.5,-PI*0.5,PI,-PI]
 var _actor_shapes: Dictionary = {}
 var _actor_index: BodyIndex = BodyIndex.new()
+var _queue_obstructions: Dictionary = {}
+var _queue_bodies: Dictionary = {}
 var _indexed_world: WorldState
 var _indexed_facts: Dictionary = {}
 var _indexed_revision: int = -1
 var _indexed_actor_scope: Dictionary = {}
-# Derived traversal profiles, updated by the same physical fact handoffs as
-# BodyIndex. Coordinates/counts do not invalidate the profile-set signature.
-var _passage_actor_profiles: Dictionary = {}
-var _passage_floor_profiles: Dictionary = {}
-var _passage_signatures: Dictionary = {}
-var _passage_profile_world: WorldState
-var _passage_profile_facts: Dictionary = {}
-var passage_profile_changes: int = 0
 var _navigation: NavigationCache = NavigationCache.new()
-var _envelope_next: int = 0
 var _route_queries: Array[Dictionary] = []
 var _reservation_views: Dictionary = {}
+var _candidate_reservation_index: BodyIndex
+var _candidate_reservation_revision: int = -1
+var _candidate_reservations: Dictionary = {}
 var reservation_revision: int = 0
 var _facility_geometry: Dictionary = {}
 var guidance_queue_provider: WeakRef
 var movement: HospitalMovement
+var lift_landings: LiftLandingQueue = LiftLandingQueue.new()
 var navigation: HospitalNavigation
 var public_areas: HospitalPublicAreas
 var room_use: HospitalRoomUse
@@ -53,33 +72,21 @@ func begin_route_query(world: WorldState, reference: Dictionary = {}, inherit_re
 	if not reference.is_empty() and not reference.has("routes"):
 		reference.routes = {}
 		reference.fits = {}
-		reference.journeys = {}
-	if not _route_queries.is_empty() and not reference.is_empty() and is_same(reference,_route_queries.back().reference):
-		# Nested scopes belong to the same sealed read-only transport batch.
-		_route_queries.append({"world":world,"routes":reference.routes,"exits":exits,"views":views,"reference":reference,"journeys_allowed":_route_queries.back().journeys_allowed})
-		return
 	if not parent.is_empty() and parent.get("dynamic",false) and reference.is_empty():
 		# Child helpers are part of this same sealed enumeration. A projected
 		# world has no parent here and must build its own access/occupancy views.
-		_route_queries.append({"world":world,"routes":parent.routes,"exits":exits,"views":views,"reference":reference,"journeys_allowed":false,"dynamic":true,"transport":parent.transport})
+		_route_queries.append({"world":world,"routes":parent.routes,"exits":exits,"views":views,"reference":reference,"dynamic":true,"transport":parent.transport})
 		return
-	var journeys_allowed: bool = not reference.is_empty()
-	_route_queries.append({"world":world,"routes":reference.get("routes",parent.get("routes",{})),"exits":exits,"views":views,"reference":reference,"journeys_allowed":journeys_allowed})
+	_route_queries.append({"world":world,"routes":reference.get("routes",parent.get("routes",{})),"exits":exits,"views":views,"reference":reference})
 
 func end_route_query() -> void:
 	var finished: Dictionary = _route_queries.pop_back()
 	if is_same(_indexed_actor_scope,finished): _indexed_actor_scope = {}
-	if _route_queries.is_empty(): return
-	var child: Dictionary = finished.reference
-	var parent: Dictionary = _route_queries.back().reference
-	if not child.is_empty() and not parent.is_empty() and not is_same(child,parent) and child.get("transport_dependent",false):
-		_mark_transport_dependency(parent)
 
-func begin_dynamic_route_query(world: WorldState, refresh_actors: bool = true) -> void:
+func begin_dynamic_route_query(world: WorldState) -> void:
 	# A single real actor's sealed candidate enumeration. This never enables
 	# nominal transport, and ends before any task/reservation/move is committed.
-	if refresh_actors: _indexed_revision = -1
-	_route_queries.append({"world":world,"routes":{},"exits":{},"views":{},"reference":{},"journeys_allowed":false,"dynamic":true,"transport":{}})
+	_route_queries.append({"world":world,"routes":{},"exits":{},"views":{},"reference":{},"dynamic":true,"transport":{}})
 	_ensure_actor_index(world)
 
 func in_dynamic_route_query(world: WorldState) -> bool:
@@ -88,8 +95,7 @@ func in_dynamic_route_query(world: WorldState) -> bool:
 func begin_actor_exclusion_query(source: WorldState, projected: WorldState, excluded_ids: Array) -> void:
 	# This projection owns only departures: the listed private actor records
 	# are outside, and every other actor record is shared with the source.
-	# An independent caller still refreshes raw input before borrowing bodies.
-	if _route_queries.is_empty() or _route_queries.back().world!=source: _indexed_revision = -1
+	# The original owner has already published actual pose and membership changes.
 	_ensure_actor_index(source)
 	begin_route_query(projected,{},false)
 	var query: Dictionary = _route_queries.back()
@@ -116,10 +122,6 @@ func dynamic_transport_view(world: WorldState, actor_id: String, members: Array,
 	if not views.has(key): views[key] = {}
 	return views[key]
 
-func _mark_transport_dependency(reference: Dictionary) -> void:
-	reference.transport_dependent = true
-	reference.dependency_revision = int(reference.get("dependency_revision",0))+1
-
 func read_view(world: WorldState, name: String, build: Callable) -> Dictionary:
 	if _route_queries.is_empty() or _route_queries.back().world!=world: return build.call()
 	var views: Dictionary = _route_queries.back().views
@@ -133,19 +135,11 @@ func prepare_projection(world: WorldState, projected: WorldState, facility_ids: 
 		var floors: Dictionary = HospitalTransit._routing_candidates(world,int(route_floors[0]),int(route_floors.back()))
 		for floor_id: int in route_floors: floors[floor_id] = true
 		for floor_id: int in floors: _navigation.floor_source(self,world,floor_id)
-	_navigation.inherit_projection(self,world,projected,facility_ids)
+	_navigation.inherit_projection(world,projected,facility_ids)
 	navigation.inherit_projection(world,projected)
 
 func nominal_query(world: WorldState) -> bool:
 	return not _route_queries.is_empty() and _route_queries.back().world==world and not _route_queries.back().reference.is_empty()
-
-func transport_search(world: WorldState) -> void:
-	query_counts.transport_searches += 1
-	if not _route_queries.is_empty() and _route_queries.back().world==world:
-		var reference: Dictionary = _route_queries.back().reference
-		if not reference.is_empty():
-			_mark_transport_dependency(reference)
-			reference.transport_searches = int(reference.get("transport_searches",0))+1
 
 # Optional geometry is borrowed only within one synchronous call for the same
 # world and floor; never retain it across world mutations or query boundaries.
@@ -160,15 +154,24 @@ func _blocking_facility(world: WorldState, floor_id: int, rect: Rect2, except_id
 		if id in hits: return id
 	return ""
 
-func _blocking_actor(world: WorldState, floor_id: int, rect: Rect2, allowed: Array) -> String:
+func _blocking_actor(world: WorldState, floor_id: int, rect: Rect2, allowed: Array, raw_bodies: Variant = null) -> String:
 	if not _route_queries.is_empty() and _route_queries.back().world==world:
 		_ensure_actor_index(world)
 		var projection: Dictionary = _actor_exclusion_scope(world)
 		var ignored: Array = allowed if projection.is_empty() else allowed+projection.actor_exclusions
 		var hits: Array[String] = _actor_index.candidates(floor_id,rect,ignored)
 		return "" if hits.is_empty() else hits[0]
+	# A following region is reached only when the previous one visited every
+	# eligible body. Dictionary order is the original raw fact order.
+	if raw_bodies!=null and not raw_bodies.is_empty():
+		for id: String in raw_bodies:
+			if rect.intersects(raw_bodies[id],false): return id
+		return ""
 	for actor: Dictionary in world.facts.actors.values():
-		if not actor.id in allowed and actor.location.kind=="floor" and int(actor.location.floor_id)==floor_id and rect.intersects(body_rectangle(actor),false): return actor.id
+		if actor.id in allowed or actor.location.kind!="floor" or int(actor.location.floor_id)!=floor_id: continue
+		var rectangle: Rect2 = body_rectangle(actor)
+		if raw_bodies!=null: raw_bodies[actor.id]=rectangle
+		if rect.intersects(rectangle,false): return actor.id
 	return ""
 
 func _init(database: HospitalContent) -> void:
@@ -182,10 +185,17 @@ func _init(database: HospitalContent) -> void:
 
 func body(actor: Dictionary) -> Dictionary:
 	if actor.has("_convoy_body"): return actor._convoy_body
-	var key: String = str(actor.species_id)+":"+str(actor.get("body_binding_id",""))
-	if not _bodies.has(key):
-		_bodies[key] = content.actor_body(actor)
-	return _bodies[key]
+	var species: String = actor.species_id
+	var binding: String = actor.get("body_binding_id","")
+	var variants: Variant = _bodies.get(species)
+	if variants==null:
+		variants = {}
+		_bodies[species] = variants
+	var dimensions: Variant = variants.get(binding)
+	if dimensions==null:
+		dimensions = content.actor_body(actor)
+		variants[binding] = dimensions
+	return dimensions
 
 func _ensure_actor_index(world: WorldState) -> void:
 	# A facts replacement may preserve the numeric revision (restore/projection).
@@ -194,6 +204,9 @@ func _ensure_actor_index(world: WorldState) -> void:
 	# An existing binding belongs to an active read-only scope; popping that
 	# scope clears it. Equal source/revision needs no repeated owner lookup.
 	if world==_indexed_world and same_facts and world.revision==_indexed_revision and (not _indexed_actor_scope.is_empty() or _route_queries.is_empty()): return
+	if _route_queries.is_empty() and world==_indexed_world and same_facts and _indexed_revision>=world.body_refresh_revision and _indexed_revision<world.revision:
+		_indexed_revision = world.revision
+		return
 	if not _actor_exclusion_scope(world).is_empty(): return
 	var scope: Dictionary = _actor_index_scope(world)
 	if world==_indexed_world and same_facts and world.revision==_indexed_revision:
@@ -206,12 +219,13 @@ func _ensure_actor_index(world: WorldState) -> void:
 	if world!=_indexed_world or not same_facts:
 		if not shared: _actor_shapes.clear()
 	if not shared:
-		_passage_actor_profiles.clear()
-		_passage_floor_profiles.clear()
-		_passage_signatures.clear()
-		_passage_profile_world=world
-		_passage_profile_facts=world.facts
-		_actor_index.clear()
+		_actor_index.sensing_directions = movement._sensing_directions if is_same(movement._route_actors,world.facts.actors) else {}
+		# A refresh still visits every current actor. Reuse unchanged native
+		# entries only while the world and facts owner are unchanged.
+		if world==_indexed_world and same_facts:
+			_actor_index.begin_boundary(world.facts.actors)
+		else:
+			_actor_index.clear(true)
 		_convoy_owner.clear()
 		_convoy_members.clear()
 	_indexed_world = world
@@ -220,64 +234,18 @@ func _ensure_actor_index(world: WorldState) -> void:
 	_indexed_actor_scope = scope
 	if not shared:
 		query_counts.actor_index_builds += 1
-		for id: String in world.ids("actors"):
-			query_counts.actor_index_actor_visits += 1
-			_sync_actor(world,id,false)
+		var actors: Dictionary = world.facts.actors
+		var ordered: Array = world.ids("actors")
+		query_counts.actor_index_actor_visits += ordered.size()
+		for id: String in ordered:
+			var actor: Dictionary = actors[id]
+			# Every floor body is published before convoy footprints replace
+			# their individual entries. No movement notifications run here.
+			if actor.location.kind=="floor":
+				world.actor_location_changed(id,actor)
+				_actor_index.update(id,int(actor.location.floor_id),body_rectangle(actor))
+			else: _sync_actor(world,id,false)
 		_sync_convoys(world)
-
-func _sync_passage_profile(world: WorldState, id: String) -> void:
-	var actor: Dictionary=world.facts.actors[id]
-	var floor_id: int=int(actor.location.floor_id) if actor.location.kind=="floor" else 0
-	var journey: Dictionary=world.facts.moves.get(id,{})
-	var convoy: Dictionary=journey.get("convoy",{})
-	var source: Array=[floor_id,str(actor.species_id),str(actor.get("body_binding_id","")),convoy.get("size",0),convoy.get("height",0.0)]
-	var old: Dictionary=_passage_actor_profiles.get(id,{})
-	if old.get("source",[])==source: return
-	if not old.is_empty() and int(old.floor)>0:
-		var entries: Dictionary=_passage_floor_profiles[int(old.floor)]
-		var entry: Dictionary=entries[old.profile]
-		entry.ids.erase(id)
-		if entry.ids.is_empty():
-			entries.erase(old.profile)
-			_passage_signatures.erase(int(old.floor))
-			passage_profile_changes+=1
-		elif str(entry.actor.id)==id:
-			var other_id: String=str(entry.ids.keys()[0])
-			var other_move: Dictionary=world.facts.moves.get(other_id,{})
-			entry.actor=ConvoyTrail.proxy(world,other_move) if other_move.has("convoy") else world.facts.actors[other_id].duplicate(true)
-	var record: Dictionary={"source":source,"floor":floor_id,"profile":""}
-	if floor_id>0:
-		var proxy: Dictionary=ConvoyTrail.proxy(world,journey) if journey.has("convoy") else actor
-		var profile: String=JSON.stringify([clearance(proxy),body(proxy)],"",true,true)
-		record.profile=profile
-		if not _passage_floor_profiles.has(floor_id): _passage_floor_profiles[floor_id]={}
-		var entries: Dictionary=_passage_floor_profiles[floor_id]
-		if not entries.has(profile):
-			entries[profile]={"ids":{},"actor":proxy.duplicate(true)}
-			_passage_signatures.erase(floor_id)
-			passage_profile_changes+=1
-		entries[profile].ids[id]=true
-	_passage_actor_profiles[id]=record
-
-func _ensure_passage_profiles(world: WorldState) -> void:
-	_ensure_actor_index(world)
-	# Sealed spatial projections may share the BodyIndex while their Move
-	# collection differs. Never share traversal profiles across those worlds.
-	if _passage_profile_world!=world or not is_same(_passage_profile_facts,world.facts):
-		_passage_actor_profiles.clear();_passage_floor_profiles.clear();_passage_signatures.clear()
-		_passage_profile_world=world;_passage_profile_facts=world.facts
-		for id: String in world.ids("actors"): _sync_passage_profile(world,id)
-
-func passage_profiles(world: WorldState, floor_id: int) -> Dictionary:
-	_ensure_passage_profiles(world)
-	return _passage_floor_profiles.get(floor_id,{})
-
-func passage_profile_signature(world: WorldState, floor_id: int) -> Array:
-	_ensure_passage_profiles(world)
-	if not _passage_signatures.has(floor_id):
-		var keys: Array=_passage_floor_profiles.get(floor_id,{}).keys()
-		keys.sort();_passage_signatures[floor_id]=keys
-	return _passage_signatures[floor_id]
 
 func _actor_index_scope(world: WorldState) -> Dictionary:
 	for active: Dictionary in _route_queries:
@@ -287,6 +255,7 @@ func _actor_index_scope(world: WorldState) -> Dictionary:
 func sync_actor(world: WorldState, id: String) -> void:
 	_ensure_actor_index(world)
 	_sync_actor(world,id)
+	movement.actor_body_changed(world,world.facts.actors[id])
 
 # The fact owner calls this only after real departure, while the outside actor
 # still exists. Remove its derived spatial identity before deleting that fact.
@@ -296,11 +265,13 @@ func forget_actor(world: WorldState, id: String) -> bool:
 	if actor.location.kind!="outside" or world.facts.moves.has(id) or _convoy_owner.has(id) or not movement._member_owner(world,id).is_empty(): return false
 	_sync_actor(world,id)
 	_actor_shapes.erase(id)
+	_queue_obstructions.erase(id)
 	return true
 
 func _sync_actor(world: WorldState, id: String, notify: bool = true) -> void:
 	var actor: Dictionary = world.facts.actors[id]
-	_sync_passage_profile(world,id)
+	world.actor_location_changed(id,actor)
+	if actor.location.kind=="outside": _navigation.actor_departed(id)
 	var previous: BodyIndex.Record = _actor_index._records.get(id)
 	var old_floor: int = previous.floor_id if previous!=null else 0
 	var old_rect: Rect2 = previous.rect if previous!=null else Rect2()
@@ -311,22 +282,16 @@ func _sync_actor(world: WorldState, id: String, notify: bool = true) -> void:
 		floor_id = int(actor.location.floor_id)
 		if not _convoy_owner.has(id): _actor_index.update(id,floor_id,rectangle)
 	elif not _convoy_owner.has(id):
-		# Independent family alighting remains a real, indexed body even
-		# before it is handed back to its ordinary floor movement. This is
-		# also used by cold index reconstruction, not only the live step.
+		# A rider crossing the open door remains a physical body before the
+		# handoff between floor movement and the cabin is complete.
 		var connection: Dictionary=world.facts.connectors.get(actor.location.get("connector_id",""),{})
-		var handoff: Dictionary={}
-		for group: Dictionary in connection.get("passenger_groups",[]):
-			var portal: Dictionary=group.get("companion_portals",{}).get(id,{})
-			if not portal.is_empty() and portal.get("stage","")=="alighting": handoff=portal;break
-		if handoff.is_empty(): _actor_index.remove(id)
-		else:
-			var cursor: int=int(handoff.cursor)
-			var pose: Dictionary=handoff.plan.seated_pose if cursor==0 else handoff.plan.alighting[cursor-1].poses[id]
-			var r: Array=pose.region
-			rectangle=Rect2(float(r[0]),float(r[1]),float(r[2]),float(r[3]))
-			floor_id=int(connection.floor_id)
-			_actor_index.update(id,floor_id,rectangle)
+		if actor.location.has("crossing_cell") and connection.get("phase","") in ["boarding","alighting"]:
+			rectangle=LiftLandingQueue.outside(connection,_actor_rect(actor,ConvoyTrail.point(actor.location.crossing_cell)))
+			if rectangle.has_area():
+				floor_id=int(connection.floor_id)
+				_actor_index.update(id,floor_id,rectangle)
+			else: _actor_index.remove(id)
+		else: _actor_index.remove(id)
 	if notify and public_areas!=null: public_areas.actor_changed(world,id,old_floor,old_rect,floor_id,rectangle)
 
 func finish_boundary(world: WorldState) -> void:
@@ -334,15 +299,28 @@ func finish_boundary(world: WorldState) -> void:
 
 func clearance(actor: Dictionary) -> int:
 	if actor.has("_convoy_size"): return int(actor._convoy_size)
+	if not actor.has("_convoy_body"):
+		var shape: ActorShape = _actor_shapes.get(actor.get("id",""))
+		if shape!=null and shape.content_dimensions and shape.species_id==actor.species_id and shape.binding==actor.get("body_binding_id",""):
+			return shape.cells
 	var dimensions: Dictionary = body(actor)
 	return ceili(maxf(float(dimensions.width_m), float(dimensions.depth_m)) / CELL_METERS)
+
+func passage_width(actor: Dictionary) -> float:
+	var dimensions: Dictionary = body(actor)
+	var depth: float = float(dimensions.height_m if actor.get("posture","standing")=="lying" else dimensions.depth_m)
+	return maxf(float(dimensions.width_m),depth)
 
 func owned(world: WorldState, floor_id: int, cell: Vector2i) -> bool:
 	if floor_id<1 or cell.x<0 or cell.y<0 or cell.x>=96 or cell.y>=96:
 		return false
-	for plot: Array in floor_plots(world,floor_id):
-		if cell.x >= int(plot[0]) * 32 and cell.x < (int(plot[0]) + 1) * 32 and cell.y >= int(plot[1]) * 32 and cell.y < (int(plot[1]) + 1) * 32:
-			return true
+	var floors: Dictionary = world.facts.floors
+	var completed: Variant = floors.get("completed_top_floor")
+	var layout_floor: String = str(floor_id) if completed==null else "1"
+	var plot_cell: Vector2i = Vector2i(cell.x/32,cell.y/32)
+	for plot: Array in floors.overrides.get(layout_floor,{}).get("plots",[]):
+		if int(plot[0])==plot_cell.x and int(plot[1])==plot_cell.y:
+			return completed==null or floor_id<=int(completed.get(plot_key(plot),1))
 	return false
 
 static func plot_key(plot: Array) -> String:
@@ -367,16 +345,25 @@ static func materialize_layout(world: WorldState, floor_id: int) -> void:
 		world.facts.floors.overrides[str(floor_id)] = {"doors":[],"blocked":[],"paths":[]}
 
 func static_reason(world: WorldState, actor: Dictionary, floor_id: int, origin: Vector2i, members: Array = [], offsets: Dictionary = {}) -> String:
+	if members.is_empty() and _route_queries.is_empty():
+		var geometry: RouteClearance = _navigation.cached_static_geometry(self,world,floor_id,actor,true)
+		# A reservation can affect this integer point check only inside the
+		# complete clearance square. Preserve the original reason ordering on a hit.
+		var bounds := Rect2(Vector2(origin),Vector2.ONE*geometry._size)
+		if _reservation_regions(world,floor_id,bounds).is_empty(): return geometry.reason(origin)
+	return static_clearance(world,actor,floor_id,members,offsets).reason(origin)
+
+func static_clearance(world: WorldState, actor: Dictionary, floor_id: int, members: Array = [], offsets: Dictionary = {}) -> RouteClearance:
 	# A transport unit containing only its primary has no additional body.
 	# Keep the primary's current reservation permissions in the single-body query.
 	if members.size()==1 and members[0]==actor.id: members = []
 	if members.is_empty() and not _route_queries.is_empty() and _route_queries.back().world==world:
-		return _navigation.clearance(self,world,floor_id,actor).reason(origin)
+		return _navigation.clearance(self,world,floor_id,actor)
 	if members.is_empty():
-		var geometry: RouteClearance = _navigation.cached_static_geometry(self,world,floor_id,actor)
+		var geometry: RouteClearance = _navigation.cached_static_geometry(self,world,floor_id,actor,true)
 		if geometry!=null:
-			return RouteClearance.new(self,world,actor,floor_id,[],{},true,_navigation.floor_source(self,world,floor_id),geometry).reason(origin)
-	return RouteClearance.new(self,world,actor,floor_id,members,offsets,true,_navigation.floor_source(self,world,floor_id)).reason(origin)
+			return RouteClearance.new(self,world,actor,floor_id,[],{},true,_navigation.floor_source(self,world,floor_id),geometry)
+	return RouteClearance.new(self,world,actor,floor_id,members,offsets,true,_navigation.floor_source(self,world,floor_id))
 
 func route(world: WorldState, actor_id: String, floor_id: int, target: Array, members: Array = [], offsets: Dictionary = {}, ignore_people: bool = false, route_filter: Dictionary = {}) -> Dictionary:
 	return _route_result(world,actor_id,floor_id,target,members,offsets,ignore_people,false,route_filter)
@@ -404,7 +391,10 @@ func request_floor_move(world: WorldState, actor_id: String, floor_id: int, targ
 	var actor: Dictionary = world.facts.actors.get(actor_id,{})
 	if actor.get("location",{}).get("kind","")!="floor" or int(actor.location.floor_id)!=floor_id: return "本层移动不能跨楼层"
 	var reason: String = movement.request_move(world,actor_id,floor_id,target)
-	if reason.is_empty() and world.facts.moves.has(actor_id): world.facts.moves[actor_id].floor_only = true
+	# An identical queued request can still report its last waiting error.
+	# It retains this caller's floor constraint without becoming a new request.
+	var retained: Variant=world.facts.moves.get(actor_id)
+	if retained!=null and ConvoyTrail._finite_point(target) and retained.target_floor==floor_id and retained.target_cell[0]==target[0] and retained.target_cell[1]==target[1]:retained.floor_only=true
 	return reason
 
 func cancel_ground_move(world: WorldState, actor_id: String) -> bool:
@@ -435,8 +425,8 @@ func at(world: WorldState, actor_id: String, floor_id: int, target: Array) -> bo
 	var location: Dictionary = world.facts.actors[actor_id].location
 	return location.kind == "floor" and int(location.floor_id) == floor_id and Vector2(float(location.cell[0]),float(location.cell[1])).distance_to(Vector2(float(target[0]),float(target[1]))) < 0.001
 
-func request_group_move(world: WorldState, primary_id: String, members: Array, offsets: Dictionary, floor_id: int, target: Array) -> String:
-	return self.movement.request_group_move(world,primary_id,members,offsets,floor_id,target)
+func request_group_move(world: WorldState, primary_id: String, members: Array, floor_id: int, target: Array) -> String:
+	return self.movement.request_group_move(world,primary_id,members,floor_id,target)
 
 func advance(world: WorldState, present_at_start: int = -1) -> void:
 	self.movement.advance(world,present_at_start)
@@ -447,16 +437,7 @@ func _floor_route(world: WorldState, actor: Dictionary, floor_id: int, start: Ve
 func _route_envelope(world: WorldState, actor: Dictionary, members: Array, offsets: Dictionary) -> Array:
 	return self.navigation._route_envelope(world,actor,members,offsets)
 
-func _unit_step_dynamic_clear(world: WorldState, actor: Dictionary, floor_id: int, from: Vector2i, to: Vector2i, members: Array, offsets: Dictionary, prepared: Dictionary = {}) -> bool:
-	# A prepared projection belongs only to one synchronous A* invocation.
-	# The common single standing body keeps the original addition order.
-	if prepared.has("shape"):
-		var shape: Rect2 = prepared.shape
-		var origin: Vector2 = prepared.origin if prepared.on_floor and from==prepared.start else Vector2(from)
-		var from_rect: Rect2 = Rect2(origin+shape.position,shape.size)
-		var to_rect: Rect2 = Rect2(Vector2(to)+shape.position,shape.size)
-		return not (prepared.index as BodyIndex).intersects(floor_id,from_rect.merge(to_rect),"")
-
+func _unit_step_dynamic_clear(world: WorldState, actor: Dictionary, floor_id: int, from: Vector2i, to: Vector2i, members: Array, offsets: Dictionary) -> bool:
 	var unit_ids: Array = [actor.id]
 	for member_id: String in members:
 		if member_id!=actor.id:
@@ -474,83 +455,56 @@ func _unit_step_dynamic_clear(world: WorldState, actor: Dictionary, floor_id: in
 		var from_rect: Rect2 = _actor_rect(member,from_origin+offset)
 		var to_rect: Rect2 = _actor_rect(member,Vector2(to)+offset)
 		var swept: Rect2 = from_rect.merge(to_rect)
-		if prepared.is_empty():
-			if not _dynamic_clear(world,actor.id,floor_id,swept,members,false,true): return false
-		elif (prepared.index as BodyIndex).intersects(floor_id,swept,""):
-			return false
+		if not _dynamic_clear(world,actor.id,floor_id,swept,members,false,true): return false
 	return true
 
-
-# Freeze only the forbidden dynamic rectangles for one synchronous A* search.
-# Boost remains the broadphase and Godot Rect2 retains strict intersections.
-# The projection is discarded before another query or any real move commits.
-func _dynamic_route_query(world: WorldState, actor: Dictionary, floor_id: int, members: Array, offsets: Dictionary) -> Dictionary:
-	_ensure_actor_index(world)
-	var index: BodyIndex = BodyIndex.new()
-	var projection: Dictionary = _actor_exclusion_scope(world)
-	var ignored: Array = members+[actor.id]
-	for source_id: int in 2:
-		var source: BodyIndex = _actor_index if source_id==0 else movement._sweep_index
-		var excluded: Array = ignored+projection.get("actor_exclusions",[]) if source_id==0 else ignored
-		for id: String in source._records:
-			var record: BodyIndex.Record = source._records[id]
-			if record.boundary!=source._boundary or record.floor_id!=floor_id or id in excluded: continue
-			var key: String = str(source_id)+":"+id
-			if record.regions.is_empty(): index.update(key,floor_id,record.rect)
-			else: index.update_compound(key,floor_id,record.regions)
-	var reservations: Dictionary = reservation_view(world).regions
-	for key: String in reservations:
-		var region: Dictionary = reservations[key]
-		if not bool(region.blocks_passage): continue
-		var reservation: Dictionary = region.reservation
-		if int(reservation.floor_id)==floor_id and not RouteClearance.reservation_allows(reservation,actor.id,members):
-			index.update("r:"+key,floor_id,region.rect)
-	var prepared: Dictionary = {"index":index}
-	if (members.is_empty() or members==[actor.id]) and offsets.is_empty() and actor.get("posture","standing")!="lying":
-		var on_floor: bool = actor.location.kind=="floor" and int(actor.location.floor_id)==floor_id
-		var origin: Vector2 = Vector2(float(actor.location.cell[0]),float(actor.location.cell[1])) if on_floor else Vector2.ZERO
-		prepared.merge({"shape":_actor_rect(actor,Vector2.ZERO),"on_floor":on_floor,"origin":origin,"start":Vector2i(roundi(origin.x),roundi(origin.y))})
-	query_counts["dynamic_route_projections"] = int(query_counts.get("dynamic_route_projections",0))+1
-	return prepared
 
 func queue_waypoint(world: WorldState, movement: Dictionary, floor_id: int, cell: Array) -> void:
 	self.movement.queue_waypoint(world,movement,floor_id,cell)
 
-func _actor_rect(actor: Dictionary, origin: Vector2) -> Rect2:
+func _actor_rect(actor: Dictionary, origin: Vector2, proposed_facing: float = NAN) -> Rect2:
 	if actor.has("_convoy_size"): return Rect2(origin,Vector2.ONE*int(actor._convoy_size))
+	return _actor_shape(actor,proposed_facing).rectangle(origin)
+
+func _actor_shape(actor: Dictionary, proposed_facing: float) -> ActorShape:
 	var posture: String = actor.get("posture","standing")
 	var binding: String = actor.get("body_binding_id","")
-	var facing: float = float(actor.facing)
-	var shape: Dictionary = _actor_shapes.get(actor.id,{})
-	if shape.is_empty() or shape.species_id!=actor.species_id or shape.binding!=binding or shape.posture!=posture or shape.facing!=facing:
-		var token: int = int(shape.get("token",0))
-		if shape.is_empty() or shape.species_id!=actor.species_id or shape.binding!=binding or shape.posture!=posture:
-			_envelope_next += 1
-			token = _envelope_next
-		var dimensions: Dictionary = body(actor)
-		var cells: int = ceili(maxf(float(dimensions.width_m),float(dimensions.depth_m))/CELL_METERS)
-		shape = {"species_id":actor.species_id,"binding":binding,"posture":posture,"facing":facing,"token":token}
-		if posture=="lying":
-			shape.center = Vector2.ONE*cells*0.5
-			var low: Vector2 = Vector2(INF,INF)
-			var high: Vector2 = Vector2(-INF,-INF)
-			for x: float in [-float(dimensions.width_m)*0.5,float(dimensions.width_m)*0.5]:
-				for z: float in [-float(dimensions.height_m),0.0]:
-					var point: Vector2 = Vector2(x*cos(facing)+z*sin(facing),-x*sin(facing)+z*cos(facing))/CELL_METERS
-					low = low.min(point)
-					high = high.max(point)
-			shape.offset = -low
-			shape.size = high-low
-		else:
-			var size: Vector2 = Vector2(float(dimensions.width_m),float(dimensions.depth_m))/CELL_METERS
-			var cosine: float = absf(cos(facing))
-			var sine: float = absf(sin(facing))
-			shape.size = Vector2(size.x*cosine+size.y*sine,size.x*sine+size.y*cosine)
-			shape.offset = (Vector2.ONE*cells-shape.size)*0.5
-		_actor_shapes[actor.id] = shape
+	var facing: float = float(actor.facing) if is_nan(proposed_facing) else proposed_facing
+	var shape: ActorShape = _actor_shapes.get(actor.id)
+	var same_body: bool = shape!=null and shape.species_id==actor.species_id and shape.binding==binding and shape.posture==posture
+	if same_body and shape.facing==facing: return shape
+	# A square at an exact cardinal heading has the same AABB after a quarter
+	# turn. Other angles and all lying bodies keep the original trig calculation.
+	if same_body and shape.cardinal_square and facing in CARDINAL_FACINGS:
+		shape.facing=facing
+		return shape
+	var dimensions: Dictionary = body(actor)
+	var cells: int = ceili(maxf(float(dimensions.width_m),float(dimensions.depth_m))/CELL_METERS)
+	shape = ActorShape.new()
+	shape.species_id=actor.species_id;shape.binding=binding;shape.posture=posture;shape.facing=facing
+	shape.cells = cells
+	shape.content_dimensions = not actor.has("_convoy_body")
+	shape.walking_speed = float(content.balance.movement_speeds.get(str(cells),0.0))
+	shape.cardinal_square=posture!="lying" and float(dimensions.width_m)==float(dimensions.depth_m) and facing in CARDINAL_FACINGS
 	if posture=="lying":
-		return Rect2(origin+shape.center-shape.offset,shape.size)
-	return Rect2(origin+shape.offset,shape.size)
+		shape.center = Vector2.ONE*cells*0.5
+		var low: Vector2 = Vector2(INF,INF)
+		var high: Vector2 = Vector2(-INF,-INF)
+		for x: float in [-float(dimensions.width_m)*0.5,float(dimensions.width_m)*0.5]:
+			for z: float in [-float(dimensions.height_m),0.0]:
+				var point: Vector2 = Vector2(x*cos(facing)+z*sin(facing),-x*sin(facing)+z*cos(facing))/CELL_METERS
+				low = low.min(point)
+				high = high.max(point)
+		shape.offset = -low
+		shape.size = high-low
+	else:
+		var size: Vector2 = Vector2(float(dimensions.width_m),float(dimensions.depth_m))/CELL_METERS
+		var cosine: float = absf(cos(facing))
+		var sine: float = absf(sin(facing))
+		shape.size = Vector2(size.x*cosine+size.y*sine,size.x*sine+size.y*cosine)
+		shape.offset = (Vector2.ONE*cells-shape.size)*0.5
+	_actor_shapes[actor.id] = shape
+	return shape
 
 func overlaps_facility(world: WorldState, actor_id: String, facility_id: String) -> bool:
 	var actor: Dictionary = world.facts.actors[actor_id]
@@ -560,7 +514,7 @@ func overlaps_facility(world: WorldState, actor_id: String, facility_id: String)
 	return _actor_rect(actor,Vector2(float(actor.location.cell[0]),float(actor.location.cell[1]))).intersects(Rect2(float(facility.cell[0]),float(facility.cell[1]),float(facility.footprint[0]),float(facility.footprint[1])),false)
 
 func body_rectangle(actor: Dictionary) -> Rect2:
-	return _actor_rect(actor,Vector2(float(actor.location.cell[0]),float(actor.location.cell[1])))
+	return _actor_rect(actor,ConvoyTrail.point(actor.location.cell))
 
 func intersects_actor_body(world: WorldState, floor_id: int, rect: Rect2, ignored_id: String = "") -> bool:
 	_ensure_actor_index(world)
@@ -576,17 +530,9 @@ func intersects_actor_body(world: WorldState, floor_id: int, rect: Rect2, ignore
 			if actor.location.kind=="floor" and int(actor.location.floor_id)==floor_id and rect.intersects(body_rectangle(actor),false): return true
 	return false
 
-func _unit_rect(world: WorldState, actor: Dictionary, origin: Vector2, members: Array, offsets: Dictionary) -> Rect2:
-	var rect: Rect2 = _actor_rect(actor,origin)
-	for member_id: String in members:
-		if member_id != actor.id:
-			var offset: Array = offsets[member_id]
-			rect = rect.merge(_actor_rect(world.facts.actors[member_id],origin+Vector2(float(offset[0]),float(offset[1]))))
-	return rect
-
 func _build_reservation_view(world: WorldState) -> Dictionary:
 	query_counts.reservation_index_builds += 1
-	var view: Dictionary = {"index":BodyIndex.new(),"regions":{},"reservation_keys":{},"destination_claims":{},"destination_claim_floors":{}}
+	var view: Dictionary = {"index":BodyIndex.new(),"regions":{},"reservation_keys":{},"facility_floors":{},"facility_ids":{},"facility_order":{},"next_order":0,"ordered_facility_ids":{}}
 	for id: String in world.facts.adaptations: _index_reservation(world,view,id,world.facts.adaptations[id])
 	return view
 
@@ -601,34 +547,29 @@ func reservation_view(world: WorldState) -> Dictionary:
 	return cached.view
 
 func reservation_changed(world: WorldState, id: String) -> void:
-	# Temporary door spans change environmental propagation without changing
-	# the structural floor. All reservation owners already publish here.
 	reservation_revision += 1
+	world.fact_record_changed("adaptations",id)
 	var cached: Dictionary = _reservation_views.get(world.get_instance_id(),{})
+	var previous: Array = []
+	if not cached.is_empty():
+		for key: String in cached.view.reservation_keys.get(id,[]):
+			var region: Dictionary = cached.view.regions[key]
+			previous.append({"floor_id":int(cached.view.index.record(key).floor_id),"rect":region.rect,"kind":str(region.reservation.kind)})
 	if not cached.is_empty(): _index_reservation(world,cached.view,id,world.facts.adaptations.get(id,{}))
+	var facility: Variant = world.facts.facilities.get(id)
+	if facility!=null: _navigation.facility_reservation_changed(self,world,facility)
 	reservation_updated.emit(world,id)
-	if public_areas!=null: public_areas.reservation_changed(world,id)
+	if public_areas!=null: public_areas.reservation_changed(world,id,previous)
 
-# Optional geometry has the same world/floor synchronous borrowing contract
-# as _blocking_facility; reservations below are always queried live.
-func movement_doors(world: WorldState, actor: Dictionary, swept: Rect2, members: Array = [], floor_id: int = 0, geometry: FloorStaticGeometry = null) -> Array[Dictionary]:
-	if floor_id==0: floor_id = int(actor.location.floor_id)
-	if geometry==null: geometry = _navigation.floor_geometry(self,world,floor_id)
+# Geometry and optional reservation candidates belong to one synchronous
+# spatial read. A reservation write ends that borrowing before body contacts.
+func doorways_near(world: WorldState, actor: Dictionary, bounds: Rect2) -> Array[Dictionary]:
+	var floor_id: int = int(actor.location.floor_id)
+	var geometry: FloorStaticGeometry = _navigation.floor_geometry(self,world,floor_id)
 	var door_index: BodyIndex = geometry.door_index
 	var door_order: Dictionary = geometry.door_order
-	var ids: Dictionary = {}
-	# A door may grow from its fixed anchor to fit this body's envelope.
-	var reach: float = float(clearance(actor))+1.0
-	for id: String in members:
-		if is_same(world.facts.actors[id],actor): continue
-		reach = maxf(reach,float(clearance(world.facts.actors[id]))+1.0)
-	for id: String in door_index.candidates(floor_id,swept.grow(reach)): ids[id] = true
-	for region: Dictionary in _reservation_regions(world,floor_id,swept):
-		if region.reservation.kind=="door" and door_order.has(region.reservation_id): ids[region.reservation_id] = true
-	# All live index and reservation checks above still run. An empty
-	# union has no ordering or floor-record projection work to perform.
-	if ids.is_empty(): return []
-	var ordered: Array = ids.keys()
+	var ordered: Array[String] = door_index.candidates(floor_id,bounds.grow(float(clearance(actor))+1.0))
+	if ordered.is_empty(): return []
 	ordered.sort_custom(func(a: String,b: String) -> bool: return int(door_order[a])<int(door_order[b]))
 	var result: Array[Dictionary] = []
 	var actual: Array = world.facts.floors.overrides.get(str(floor_id),{}).get("doors",[])
@@ -638,12 +579,21 @@ func movement_doors(world: WorldState, actor: Dictionary, swept: Rect2, members:
 
 func _index_reservation(world: WorldState, view: Dictionary, id: String, reservation: Dictionary) -> void:
 	query_counts.reservation_index_updates += 1
-	var previous_floor: int = int(view.destination_claims.get(id,0))
-	if previous_floor>0:
-		var remaining: int = int(view.destination_claim_floors[previous_floor])-1
-		if remaining==0: view.destination_claim_floors.erase(previous_floor)
-		else: view.destination_claim_floors[previous_floor] = remaining
-	view.destination_claims.erase(id)
+	var old_floor: int = int(view.facility_floors.get(id,0))
+	var new_floor: int = int(reservation.floor_id) if reservation.get("kind","")=="facility" else 0
+	if old_floor!=new_floor:
+		if old_floor>0:
+			view.facility_ids[old_floor].erase(id)
+			view.ordered_facility_ids.erase(old_floor)
+		view.facility_floors.erase(id)
+		if new_floor>0:
+			view.facility_floors[id] = new_floor
+			if not view.facility_order.has(id):
+				view.facility_order[id] = int(view.next_order)
+				view.next_order += 1
+			view.facility_ids.get_or_add(new_floor,{})[id] = true
+			view.ordered_facility_ids.erase(new_floor)
+	if reservation.is_empty(): view.facility_order.erase(id)
 	for key: String in view.reservation_keys.get(id,[]):
 		view.index.remove(key)
 		view.regions.erase(key)
@@ -651,7 +601,6 @@ func _index_reservation(world: WorldState, view: Dictionary, id: String, reserva
 		view.reservation_keys.erase(id)
 		return
 	var keys: Array = []
-	var destination_claim: bool = false
 	for ordinal: int in reservation.get("regions",[]).size():
 		var area: Array = reservation.regions[ordinal]
 		var rect: Rect2 = Rect2(float(area[0]),float(area[1]),float(area[2]),float(area[3]))
@@ -659,21 +608,35 @@ func _index_reservation(world: WorldState, view: Dictionary, id: String, reserva
 		view.index.update(key,int(reservation.floor_id),rect)
 		var blocks_passage: bool=ordinal==0 or not RouteClearance.is_soft_bed(world,reservation)
 		view.regions[key] = {"reservation":reservation,"reservation_id":id,"rect":rect,"blocks_passage":blocks_passage}
-		if not blocks_passage: destination_claim = true
 		keys.append(key)
 	view.reservation_keys[id] = keys
-	if destination_claim:
-		var floor_id: int = int(reservation.floor_id)
-		view.destination_claims[id] = floor_id
-		view.destination_claim_floors[floor_id] = int(view.destination_claim_floors.get(floor_id,0))+1
 
 func _reservation_regions(world: WorldState, floor_id: int, rect: Rect2) -> Array:
 	if world.facts.adaptations.is_empty(): return []
 	query_counts.reservation_candidate_queries += 1
 	var view: Dictionary = reservation_view(world)
+	if _candidate_reservation_index!=view.index or _candidate_reservation_revision!=view.index.revision:
+		_candidate_reservation_index = view.index
+		_candidate_reservation_revision = view.index.revision
+		_candidate_reservations.clear()
+	var floor_candidates: Dictionary = _candidate_reservations.get_or_add(floor_id,{})
+	var cached: Variant = floor_candidates.get(rect)
+	if cached!=null: return cached
+	# The same index revision guards the ordered IDs and their region records.
 	var regions: Array = []
 	for key: String in view.index.candidates(floor_id,rect): regions.append(view.regions[key])
+	regions.make_read_only()
+	floor_candidates[rect] = regions
 	return regions
+
+# Ordered identities borrow the original reservations; permission is read live.
+func facility_reservation_ids(world: WorldState, floor_id: int) -> Array:
+	var view: Dictionary = reservation_view(world)
+	if not view.ordered_facility_ids.has(floor_id):
+		var ids: Array = view.facility_ids.get(floor_id,{}).keys()
+		ids.sort_custom(func(a: String,b: String)->bool: return int(view.facility_order[a])<int(view.facility_order[b]))
+		view.ordered_facility_ids[floor_id] = ids
+	return view.ordered_facility_ids[floor_id]
 
 func _reservation_regions_many(world: WorldState, floor_id: int, bounds: Array[Rect2]) -> Array:
 	if bounds.is_empty() or world.facts.adaptations.is_empty(): return []
@@ -683,53 +646,29 @@ func _reservation_regions_many(world: WorldState, floor_id: int, bounds: Array[R
 	for key: String in view.index.candidates_in_regions(floor_id,bounds): regions.append(view.regions[key])
 	return regions
 
-func _dynamic_clear(world: WorldState, actor_id: String, floor_id: int, rect: Rect2, members: Array = [], actors_checked: bool = false, passing: bool = false) -> bool:
+func _dynamic_clear(world: WorldState, actor_id: String, floor_id: int, rect: Rect2, members: Array = [], actors_checked: bool = false, passing: bool = false, standing: Variant = null) -> bool:
 	if not actors_checked: _ensure_actor_index(world)
-	for region: Dictionary in _reservation_regions(world,floor_id,rect):
-		if passing and not bool(region.blocks_passage): continue
-		var reservation: Dictionary = region.reservation
-		if int(reservation.floor_id)!=floor_id or RouteClearance.reservation_allows(reservation,actor_id,members):
-			continue
-		if rect.intersects(region.rect,false):
-			return false
+	if not passing:
+		# Taking a position for use still checks competing claims around it.
+		var bounds: Rect2 = rect
+		if standing!=null:
+			var low: Vector2 = rect.position.min(standing.position).floor()
+			var high: Vector2 = rect.end.max(standing.end).ceil()
+			bounds = Rect2(low,high-low)
+		for region: Dictionary in _reservation_regions(world,floor_id,bounds):
+			var reservation: Dictionary = region.reservation
+			if int(reservation.floor_id)!=floor_id or RouteClearance.reservation_allows(reservation,actor_id,members):
+				continue
+			if rect.intersects(region.rect,false) or (standing!=null and region.blocks_passage and reservation.kind=="facility" and standing.intersects(region.rect,false)):
+				return false
 	if not actors_checked:
 		var projection: Dictionary = _actor_exclusion_scope(world)
 		var ignored: Array = members if projection.is_empty() else members+projection.actor_exclusions
 		if _actor_index.intersects(floor_id,rect,actor_id,ignored):
 			return false
-	if movement._sweep_index.intersects(floor_id,rect,actor_id,members):
+	if _actor_index.sweep_intersects(floor_id,rect,actor_id,members):
 		return false
 	return true
-
-# Destination claims stay exclusive even when empty bedside floor can be
-# crossed. This local indexed check never treats people as permanent walls.
-func has_bed_destination_claims(world: WorldState) -> bool:
-	# This summary belongs to the same current reservation view. Door and
-	# ordinary facility claims still run all physical passage checks.
-	return not bed_destination_view(world).is_empty()
-
-# A read-only borrower for one synchronous check. Actual owner updates still
-# maintain this view; no borrower survives a move or a world/facts replacement.
-# Floor zero asks for the complete summary, without imposing a floor limit.
-func bed_destination_view(world: WorldState, floor_id: int = 0) -> Dictionary:
-	if world.facts.adaptations.is_empty(): return {}
-	var view: Dictionary = reservation_view(world)
-	if view.destination_claims.is_empty() or floor_id>0 and not view.destination_claim_floors.has(floor_id): return {}
-	return view
-
-func bed_destination_blocker(world: WorldState, actor_id: String, floor_id: int, rect: Rect2, members: Array = []) -> String:
-	var view: Dictionary = bed_destination_view(world,floor_id)
-	if view.is_empty(): return ""
-	return _bed_destination_blocker_in_view(view,actor_id,floor_id,rect,members)
-
-func _bed_destination_blocker_in_view(view: Dictionary, actor_id: String, floor_id: int, rect: Rect2, members: Array) -> String:
-	if not view.destination_claim_floors.has(floor_id): return ""
-	query_counts.reservation_candidate_queries += 1
-	for key: String in view.index.candidates(floor_id,rect):
-		var region: Dictionary = view.regions[key]
-		if bool(region.blocks_passage) or RouteClearance.reservation_allows(region.reservation,actor_id,members): continue
-		if rect.intersects(region.rect,false): return str(region.reservation_id)
-	return ""
 
 func facility_layout(world: WorldState, facility_id: String) -> Dictionary:
 	var facility: Dictionary = world.facts.facilities[facility_id]
@@ -738,7 +677,7 @@ func facility_layout(world: WorldState, facility_id: String) -> Dictionary:
 	for field: String in ["footprint","patient_cell","operator_cells","repair_cell"]:
 		if reservation.has(field):
 			layout[field] = reservation[field]
-	if facility.definition_id=="SE01":
+	if facility.definition_id=="core:SE01":
 		if not reservation.has("patient_cell"): layout.patient_cell=guidance_patient_post(world,facility_id).cell
 		var nurses: Array=reservation.get("staff_ids",[]).duplicate()
 		if not reservation.has("operator_cells"):
@@ -805,7 +744,12 @@ func support_location(world: WorldState, actor: Dictionary, facility: Dictionary
 	var anchor: Vector3 = support_anchor(world,facility.id)
 	var dimensions: Dictionary = content.actor_body(actor)
 	var center: float = float(clearance(actor))*0.5
-	return {"kind":"floor","floor_id":int(facility.floor_id),"cell":[float(facility.cell[0])+anchor.x/CELL_METERS-center,float(facility.cell[1])+(anchor.z+float(dimensions.height_m)*0.5)/CELL_METERS-center],"height_m":anchor.y+float(dimensions.depth_m)*0.5}
+	return {"kind":"floor","floor_id":int(facility.floor_id),"cell":[float(facility.cell[0])+anchor.x/CELL_METERS-center,float(facility.cell[1])+(anchor.z+float(dimensions.height_m)*0.5)/CELL_METERS-center],"height_m":anchor.y+reclined_thickness(actor,anchor.y)*0.5}
+
+func reclined_thickness(actor: Dictionary, seat_height: float) -> float:
+	var floors: Dictionary = content.balance.floors
+	var maximum_top: float = float(floors.height_m)-float(floors.door_structure_m)-float(content.balance.door_safety_margin_m)
+	return minf(float(body(actor).depth_m),maximum_top-seat_height)
 
 func support_exit_ticks(actor: Dictionary, facility: Dictionary, until_clear: bool = false) -> int:
 	# The same straight support-exit movement and speed as advance(). This is
@@ -827,15 +771,28 @@ func support_exit_ticks(actor: Dictionary, facility: Dictionary, until_clear: bo
 		if not body_rectangle(moving).intersects(rectangle,false): return elapsed
 	return ticks
 
-func guidance_body(world: WorldState, actor: Dictionary, facility_id: String = "") -> Dictionary:
-	var shapes: Array=[]
-	var sample: Dictionary=actor.duplicate()
-	for facing: float in [0.0,PI*0.5,PI,PI*1.5]:
-		sample.facing=facing
-		shapes.append(_actor_rect(sample,Vector2.ZERO))
-	var result: Dictionary={"shapes":shapes,"clearance":clearance(actor)}
+func queue_body(world: WorldState, actor: Dictionary, facility_id: String = "") -> Dictionary:
+	var move: Dictionary = world.facts.moves.get(actor.id,{})
+	if move.has("convoy"):
+		var shapes: Array=[]
+		var convoy: Dictionary = move.convoy
+		var trail: float = float(convoy.spacing)*(move.members.size()-1)
+		var body := Rect2(Vector2.ONE*float(convoy.shift),Vector2.ONE*float(convoy.size))
+		for forward: Vector2 in [Vector2.DOWN,Vector2.RIGHT,Vector2.UP,Vector2.LEFT]:
+			shapes.append(body.merge(Rect2(body.position-forward*trail,body.size)))
+		return {"shapes":shapes}
+	var key: Array=[actor.species_id,actor.get("body_binding_id",""),actor.get("posture","standing"),actor.get("_convoy_size",0)]
+	var result: Dictionary=_queue_bodies.get(key,{})
+	if result.is_empty():
+		var shapes: Array=[]
+		for facing: float in [0.0,PI*0.5,PI,PI*1.5]:
+			shapes.append(_actor_rect(actor,Vector2.ZERO,facing))
+		result={"shapes":shapes,"clearance":clearance(actor)}
+		_queue_bodies[key]=result
+	if facility_id.is_empty(): return result
 	var frozen: Dictionary=world.facts.adaptations.get(facility_id,{})
 	if frozen.get("kind","")=="facility" and frozen.get("actor_id","")==actor.id and frozen.has("patient_cell"):
+		result=result.duplicate()
 		result.frozen_cell=frozen.patient_cell.duplicate()
 		result.frozen_facing=float(actor.facing)
 		result.frozen_shape=_actor_rect(actor,Vector2.ZERO)
@@ -844,14 +801,12 @@ func guidance_body(world: WorldState, actor: Dictionary, facility_id: String = "
 func guidance_patient_post(world: WorldState, facility_id: String, actor_id: String = "") -> Dictionary:
 	var shape:=Rect2(Vector2.ZERO,Vector2.ONE)
 	var data: Dictionary={"clearance":1,"shapes":[shape,shape,shape,shape]}
-	if not actor_id.is_empty(): data=guidance_body(world,world.facts.actors[actor_id],facility_id)
-	var post: Dictionary=GuidanceQueueLayout.patient_post(world.facts.facilities[facility_id],data)
+	if not actor_id.is_empty(): data=queue_body(world,world.facts.actors[actor_id],facility_id)
+	var post: Dictionary=PhysicalQueue.patient_post(world.facts.facilities[facility_id],data)
 	if not actor_id.is_empty() and not post.is_empty():
 		# Reconstruct at the published actor cell through the exact body owner.
 		# Subtracting a shape offset and adding it back can round by one ulp.
-		var actual: Dictionary=world.facts.actors[actor_id].duplicate()
-		actual.facing=float(post.facing)
-		post.rect=_actor_rect(actual,Vector2(float(post.cell[0]),float(post.cell[1])))
+		post.rect=_actor_rect(world.facts.actors[actor_id],Vector2(float(post.cell[0]),float(post.cell[1])),float(post.facing))
 	return post
 
 func guidance_operator_cell(world: WorldState, facility_id: String, nurse_id: String = "") -> Array:
@@ -886,9 +841,9 @@ func _facility_quote(world: WorldState, facility_id: String, actor_id: String, s
 	if not bed_owner.is_empty() and bed_owner.staff_id!=actor_id: return {"ok":false,"reason":"他人个人床"}
 	var facility: Dictionary = world.facts.facilities[facility_id]
 	var actor: Dictionary = world.facts.actors[actor_id]
-	var guidance_post: Dictionary=guidance_patient_post(world,facility_id,actor_id) if facility.definition_id=="SE01" else {}
-	var reference: Dictionary = _route_queries.back().reference if not _route_queries.is_empty() and _route_queries.back().world==world else {}
-	if geometry_only: reference = {"fits":{}}
+	var guidance_post: Dictionary=guidance_patient_post(world,facility_id,actor_id) if facility.definition_id=="core:SE01" else {}
+	var reference: Dictionary = _route_queries.back().reference if not geometry_only and not _route_queries.is_empty() and _route_queries.back().world==world else {}
+	var nominal: bool = geometry_only or not reference.is_empty()
 	var reference_key: String = ""
 	if not reference.is_empty():
 		var bodies: Array = [body(actor)]
@@ -904,7 +859,7 @@ func _facility_quote(world: WorldState, facility_id: String, actor_id: String, s
 			saved.staff_ids = staff_ids.duplicate()
 			return saved
 	var current: Dictionary = world.facts.adaptations.get(facility_id,{})
-	if reference.is_empty() and facility.definition_id=="FUR02" and not current.is_empty() and current.get("staff_ids",[])!=staff_ids:
+	if not nominal and facility.definition_id=="core:FUR02" and not current.is_empty() and current.get("staff_ids",[])!=staff_ids:
 		var room: Dictionary = world.facts.rooms.get(facility.get("room_id",""),{})
 		for previous_id: String in current.get("staff_ids",[]):
 			if previous_id in staff_ids:
@@ -923,17 +878,15 @@ func _facility_quote(world: WorldState, facility_id: String, actor_id: String, s
 	var capacity: Dictionary = definition.get("adapter_capacity",definition)
 	if actor_clearance>int(capacity.get("max_clearance_cells",96)) or float(dimensions.height_m)>float(capacity.get("max_height_m",INF)):
 		return {"ok":false,"reason":"身体超过设备实际适配能力"}
-	var reclined: bool = profile.get("pose","")=="reclined" or facility.definition_id in ["EQ01","EQ05"]
-	var depth: float = maxf(float(dimensions.depth_m),float(dimensions.height_m)) if reclined else float(dimensions.depth_m)
 	var turns: int = posmod(int(facility.get("rotation",0)),4)
-	var width_cells: int = ceili(float(dimensions.width_m)/CELL_METERS)
-	var depth_cells: int = ceili(depth/CELL_METERS)
 	var footprint: Array = facility.footprint.duplicate()
 	var stretching_bed: bool = profile.get("kind","")=="bed" and profile.get("extent_rule","")=="max_base_and_reclined_body"
 	if stretching_bed:
+		var reclined: bool = profile.get("pose","")=="reclined" or facility.definition_id in ["core:EQ01","core:EQ05"]
+		var depth: float = maxf(float(dimensions.depth_m),float(dimensions.height_m)) if reclined else float(dimensions.depth_m)
+		var width_cells: int = ceili(float(dimensions.width_m)/CELL_METERS)
+		var depth_cells: int = ceili(depth/CELL_METERS)
 		footprint = [maxi(int(facility.footprint[0]),depth_cells if turns%2==1 else width_cells),maxi(int(facility.footprint[1]),width_cells if turns%2==1 else depth_cells)]
-	if profile.get("extent_rule","")=="base_with_real_operator_areas":
-		footprint = facility.footprint.duplicate()
 	if footprint==facility.footprint and profile.is_empty():
 		return {"ok":true,"unchanged":true}
 	var x: int = int(facility.cell[0])
@@ -951,7 +904,7 @@ func _facility_quote(world: WorldState, facility_id: String, actor_id: String, s
 			return {"ok":false,"reason":"操作岗位缺少实际人员"}
 		if index>=operators.size():
 			var staff_size: int = clearance(world.facts.actors[staff_ids[index]])
-			if facility.definition_id=="EQ05" and operators.is_empty():
+			if facility.definition_id=="core:EQ05" and operators.is_empty():
 				# Care and the final round use one bedside place in sequence. An
 				# expanded bed needs a place clear for both actual staff bodies.
 				for participant_id: String in staff_ids:
@@ -963,11 +916,11 @@ func _facility_quote(world: WorldState, facility_id: String, actor_id: String, s
 					2: operators.append([x+w,y+h-1-staff_size])
 					3: operators.append([x+1,y+h])
 					_: operators.append([x-staff_size,y+1])
-			elif facility.definition_id=="EQ05" and index==1 and operators.size()==1:
+			elif facility.definition_id=="core:EQ05" and index==1 and operators.size()==1:
 				operators.append(operators[0].duplicate())
 			else:
 				operators.append([x-staff_size,y+1] if index==0 else [x+w,y if index==1 else y+h-staff_size])
-	if facility.definition_id=="SE01":
+	if facility.definition_id=="core:SE01":
 		patient_cell = guidance_post.cell.duplicate()
 		if staff_ids.is_empty(): operators=[guidance_operator_cell(world,facility_id)]
 		else: operators[0]=guidance_operator_cell(world,facility_id,str(staff_ids[0]))
@@ -981,14 +934,16 @@ func _facility_quote(world: WorldState, facility_id: String, actor_id: String, s
 	var allowed: Array = [actor_id]+staff_ids
 	var room: Dictionary = world.facts.rooms.get(facility.get("room_id",""),{})
 	var static_regions: Dictionary = _facility_geometry_view(world,facility)
+	# Only an unscoped, real quote owns raw observations. Ordinary four-argument
+	# blockers compute directly; scoped/reference quotes do not allocate a table.
+	var raw_bodies: Variant={} if not nominal and (_route_queries.is_empty() or _route_queries.back().world!=world) else null
 	for area: Array in regions:
 		var rect: Rect2 = Rect2(float(area[0]),float(area[1]),float(area[2]),float(area[3]))
-		var region_key: String = JSON.stringify(area,"",true,true)
-		if not static_regions.has(region_key): static_regions[region_key] = _facility_region_reason(world,facility,room,area,rect)
-		var static_reason: String = static_regions[region_key]
+		if not static_regions.has(rect): static_regions[rect] = _facility_region_reason(world,facility,room,rect)
+		var static_reason: String = static_regions[rect]
 		if not static_reason.is_empty(): return {"ok":false,"reason":static_reason}
-		if reference.is_empty():
-			var other_actor: String = _blocking_actor(world,int(facility.floor_id),rect,allowed)
+		if not nominal:
+			var other_actor: String = _blocking_actor(world,int(facility.floor_id),rect,allowed,raw_bodies)
 			if not other_actor.is_empty(): return {"ok":false,"reason":"展开或操作区域有实际身体："+other_actor}
 			# The scoped blocker just checked the identical body index and exclusions.
 			# Unscoped diagnostics use raw bodies and retain the indexed safety check.
@@ -1001,8 +956,7 @@ func _facility_quote(world: WorldState, facility_id: String, actor_id: String, s
 	# and preservation of each real actor's exit belong to actual service start.
 	if not reference.is_empty():
 		reference.fits[reference_key] = quote
-		return quote
-	if not prove_exits or not stretching_bed: return quote
+	if nominal or not prove_exits or not stretching_bed: return quote
 	return _facility_exit_quote(world,facility_id,actor_id,staff_ids,quote)
 
 # Region legality depends on built geometry and the actual fixed/bed footprint,
@@ -1021,18 +975,15 @@ func _facility_geometry_view(world: WorldState, facility: Dictionary) -> Diction
 
 # Built geometry is fixed within the owning read-only query scope. Dynamic
 # bodies and reservation permissions still run in the original region order.
-func _facility_region_reason(world: WorldState, facility: Dictionary, room: Dictionary, area: Array, rect: Rect2) -> String:
+func _facility_region_reason(world: WorldState, facility: Dictionary, room: Dictionary, rect: Rect2) -> String:
 	for cx: int in range(floori(rect.position.x),ceili(rect.end.x)):
 		for cy: int in range(floori(rect.position.y),ceili(rect.end.y)):
 			if not owned(world,int(facility.floor_id),Vector2i(cx,cy)) or [cx,cy] in world.facts.floors.overrides.get(str(facility.floor_id),{}).get("blocked",[]):
 				return "展开或退出区域受墙、地块阻挡：%d,%d" % [cx,cy]
-	if facility.definition_id=="SE01":
+	if facility.definition_id=="core:SE01":
 		# Guidance belongs to the desk, not its room label. Preserve real
 		# walls (including partial/concave walls and actual doorway gaps).
 		var walls: Array = world.facts.floors.overrides.get(str(facility.floor_id),{}).get("wall_edges",[])
-		if not world.facts.floors.overrides.get(str(facility.floor_id),{}).has("wall_edges"):
-			for actual_room: Dictionary in world.facts.rooms.values():
-				if int(actual_room.floor_id)==int(facility.floor_id): walls.append_array(BuildGeometry.room_walls(actual_room))
 		for wall: Dictionary in walls:
 			var horizontal: bool=str(wall.axis)=="x"
 			var low: float=rect.position.y if horizontal else rect.position.x
@@ -1067,7 +1018,7 @@ func _facility_exit_quote(world: WorldState, facility_id: String, actor_id: Stri
 	var same_footprint: bool = footprint==previous_footprint
 	# Bedside use claims do not add passage obstacles. The preflight still
 	# checked current bodies, competing uses and the whole placement bundle.
-	if facility.definition_id=="EQ05" and same_footprint:
+	if facility.definition_id=="core:EQ05" and same_footprint:
 		query_counts["bed_unchanged_passage_quotes"] = int(query_counts.get("bed_unchanged_passage_quotes",0))+1
 		return quote
 	# A real extension may not materialize through any body, including its
@@ -1077,7 +1028,7 @@ func _facility_exit_quote(world: WorldState, facility_id: String, actor_id: Stri
 	if int(footprint[0])>int(previous_footprint[0]): additions.append(Rect2(x+int(previous_footprint[0]),y,int(footprint[0])-int(previous_footprint[0]),int(footprint[1])))
 	if int(footprint[1])>int(previous_footprint[1]): additions.append(Rect2(x,y+int(previous_footprint[1]),mini(int(footprint[0]),int(previous_footprint[0])),int(footprint[1])-int(previous_footprint[1])))
 	for addition: Rect2 in additions:
-		if intersects_actor_body(world,int(facility.floor_id),addition) or movement._sweep_index.intersects(int(facility.floor_id),addition,""): return {"ok":false,"reason":"护理床新增实体区域仍有实际身体"}
+		if intersects_actor_body(world,int(facility.floor_id),addition) or _actor_index.sweep_intersects(int(facility.floor_id),addition,""): return {"ok":false,"reason":"护理床新增实体区域仍有实际身体"}
 	# Genuine changed bed geometry retains the existing full safety proof.
 	# This is not a fallback for unchanged beds or a claim of local expansion.
 	var expands: bool = int(footprint[0])>=int(previous_footprint[0]) and int(footprint[1])>=int(previous_footprint[1])
@@ -1098,7 +1049,7 @@ func _facility_exit_quote(world: WorldState, facility_id: String, actor_id: Stri
 			var facts: Dictionary = world.facts.duplicate()
 			facts.adaptations = world.facts.adaptations.duplicate()
 			candidate = WorldState.new(facts)
-			candidate.facts.adaptations[facility_id] = quote
+			candidate.put("adaptations",facility_id,quote)
 		var navigation: Dictionary = {}
 		if expands:
 			# Expansion can only remove routes. Search the original graph with
@@ -1177,18 +1128,21 @@ func room_contains(room: Dictionary, rect: Rect2) -> bool:
 	return true
 
 func exit_cell(world: WorldState, actor: Dictionary, floor_id: int = 1) -> Array:
-	var target: Array = world.facts.get("entry",{}).get("exit_cell",[47,93]).duplicate()
+	var target: Array = world.facts.entry.get("exit_cell",[47,93])
 	if floor_id!=1:
 		for id: String in world.ids("connectors"):
 			if HospitalTransit.has_stop(world.facts.connectors[id],floor_id):
 				return world.facts.connectors[id].anchor.duplicate()
 	var k: int = clearance(actor)
+	var cell := Vector2i(int(target[0]),int(target[1]))
+	var plot := Vector2i(floori(float(cell.x)/32.0),floori(float(cell.y)/32.0))
+	var limit: Vector2i = (plot+Vector2i.ONE)*32-Vector2i.ONE*k
+	if cell.x<=limit.x and cell.y<=limit.y: return target.duplicate()
 	var layout: Dictionary = world.facts.floors.overrides.get(str(floor_id),{})
-	for plot: Array in layout.get("plots",[]):
-		var origin: Vector2i = Vector2i(int(plot[0])*32,int(plot[1])*32)
-		if Rect2i(origin,Vector2i(32,32)).has_point(Vector2i(int(target[0]),int(target[1]))):
-			return [clampi(int(target[0]),origin.x,origin.x+32-k),clampi(int(target[1]),origin.y,origin.y+32-k)]
-	return target
+	if [plot.x,plot.y] in layout.get("plots",[]):
+		var origin: Vector2i = plot*32
+		return [clampi(cell.x,origin.x,limit.x),clampi(cell.y,origin.y,limit.y)]
+	return target.duplicate()
 
 func facility_reservation_reason(world: WorldState, facility_id: String, actor_id: String) -> String:
 	var owner: Dictionary = world.facts.get("staff_life",{}).get("personal_beds",{}).get(facility_id,{})
@@ -1218,7 +1172,7 @@ func facility_trip_quote(world: WorldState, facility_id: String, actor_id: Strin
 		var adaptation: Dictionary = fit.duplicate(true)
 		adaptation.erase("ok")
 		adaptation.owner_id = "public_trip_preview"
-		candidate.facts.adaptations[facility_id] = adaptation
+		candidate.put("adaptations",facility_id,adaptation)
 		layout = facility_layout(candidate,facility_id)
 	prepare_projection(world,candidate,[facility_id])
 	begin_route_query(candidate,{},false)
@@ -1240,7 +1194,9 @@ func reserve_facility(world: WorldState, facility_id: String, actor_id: String, 
 	var current: Dictionary = world.facts.adaptations.get(facility_id,{})
 	if not current.is_empty():
 		if current.staff_ids==staff_ids:
-			current.owner_id = owner_id
+			if current.owner_id!=owner_id:
+				current.owner_id = owner_id
+				reservation_changed(world,facility_id)
 			return ""
 	var quote: Dictionary = facility_quote(world,facility_id,actor_id,staff_ids)
 	if not quote.ok:
@@ -1250,39 +1206,27 @@ func reserve_facility(world: WorldState, facility_id: String, actor_id: String, 
 	quote.erase("ok")
 	quote.owner_id = owner_id
 	var before: Dictionary = facility_layout(world,facility_id)
-	world.facts.adaptations[facility_id] = quote
+	world.put("adaptations",facility_id,quote)
 	reservation_changed(world,facility_id)
-	_navigation.invalidate(world,int(quote.floor_id))
 	_facility_layout_changed(world,before,facility_layout(world,facility_id))
 	return ""
 
 func _facility_layout_changed(world: WorldState, before: Dictionary, after: Dictionary) -> void:
-	public_areas.facility_changed(before,after)
+	public_areas.facility_changed(world,before,after)
 	if guidance_queue_provider==null:return
 	var provider: RefCounted=guidance_queue_provider.get_ref()
 	if provider!=null and provider.has_method("facility_layout_changed"):provider.facility_layout_changed(world,before,after)
-
-func commit_facility_reservations(world: WorldState, validated: Dictionary, facility_ids: Array) -> void:
-	# The complete bundle was checked on a clone in this synchronous command.
-	# Publish only its facility reservations; no world or service state is copied.
-	for facility_id: String in facility_ids:
-		if validated.has(facility_id):
-			var before: Dictionary = facility_layout(world,facility_id)
-			world.facts.adaptations[facility_id] = validated[facility_id].duplicate(true)
-			reservation_changed(world,facility_id)
-			_navigation.invalidate(world,int(validated[facility_id].floor_id))
-			_facility_layout_changed(world,before,facility_layout(world,facility_id))
 
 func grant_facility_access(world: WorldState, facility_id: String, staff_id: String) -> void:
 	var reservation: Dictionary = world.facts.adaptations.get(facility_id,{})
 	if reservation.is_empty() or staff_id in reservation.staff_ids: return
 	reservation.staff_ids.append(staff_id)
-	_navigation.invalidate(world,int(reservation.floor_id))
+	reservation_changed(world,facility_id)
 
 # Ordinary consultation posts remain usable while the same doctor stays at work.
 # Expanded bodies and every active service retain the original reservation rules.
 func ordinary_consultation_regions(facility: Dictionary) -> Array:
-	if facility.get("definition_id","")!="FUR02": return []
+	if facility.get("definition_id","")!="core:FUR02": return []
 	var cell: Array = facility.cell
 	var size: Array = facility.footprint
 	var patient: Array = facility.patient_cell
@@ -1307,122 +1251,75 @@ func _at_ordinary_operator_post(actor: Dictionary, reservation: Dictionary) -> b
 		if Rect2(float(point[0]),float(point[1]),1,1).encloses(rectangle): return true
 	return false
 
+func _occupies_adaptation(actor: Dictionary, reservation: Dictionary) -> bool:
+	if actor.location.kind!="floor" or int(actor.location.floor_id)!=int(reservation.floor_id): return false
+	var body: Rect2 = body_rectangle(actor)
+	for area: Array in reservation.regions:
+		if body.intersects(Rect2(float(area[0]),float(area[1]),float(area[2]),float(area[3])),false): return true
+	return false
+
 func release_adaptations(world: WorldState) -> void:
-	for id: String in world.ids("adaptations"):
+	var ids: Array=world.ids("adaptations")
+	if ids.is_empty(): return
+	var tickets: Dictionary=world.facts.tickets
+	var sessions: Dictionary=world.facts.sessions
+	var preparations: Dictionary=world.facts.preparations
+	var stays: Dictionary=world.facts.ward_stays
+	var staff_reservations: Dictionary=world.facts.get("staff_life",{}).get("reservations",{})
+	for id: String in ids:
 		var reservation: Dictionary = world.facts.adaptations[id]
-		var actor: Dictionary = world.facts.actors[reservation.actor_id]
-		if reservation.kind=="facility" and (world.facts.tickets.has(reservation.owner_id) or world.facts.sessions.has(reservation.owner_id) or world.facts.preparations.has(reservation.owner_id) or world.facts.ward_stays.has(reservation.owner_id) or world.facts.get("staff_life",{}).get("reservations",{}).has(id) or HospitalFloorGuidance.owns_reservation(world,reservation)):
-			continue
+		if reservation.kind=="facility":
+			var owner: String=reservation.owner_id
+			if tickets.has(owner) or sessions.has(owner) or preparations.has(owner) or stays.has(owner) or staff_reservations.has(id) or HospitalVisitQueues.owns_reservation(world,reservation): continue
+		if _occupies_adaptation(world.facts.actors[reservation.actor_id],reservation): continue
 		var inside: bool = false
-		var ordinary_consultation: bool = _ordinary_consultation_reservation(world,reservation)
-		var participants: Array = reservation.staff_ids.duplicate()
-		if not actor.id in participants: participants.append(actor.id)
-		for participant_id: String in participants:
+		var ordinary_consultation: bool = not reservation.staff_ids.is_empty() and _ordinary_consultation_reservation(world,reservation)
+		for participant_id: String in reservation.staff_ids:
+			if participant_id==reservation.actor_id: continue
 			var participant: Dictionary = world.facts.actors[participant_id]
-			if ordinary_consultation and participant_id!=actor.id and _at_ordinary_operator_post(participant,reservation): continue
-			# A newer journey cannot substitute its trail for the original
-			# participants still physically using the held opening.
-			for area: Array in reservation.regions:
-				if participant.location.kind=="floor" and int(participant.location.floor_id)==int(reservation.floor_id) and body_rectangle(participant).intersects(Rect2(float(area[0]),float(area[1]),float(area[2]),float(area[3])),false): inside = true
-			var journey: Dictionary = world.facts.moves.get(participant_id,{})
-			if reservation.kind!="door" or not journey.has("convoy") or not RouteClearance.reservation_allows(reservation,participant_id,journey.members): continue
-			if int(journey.convoy.floor_id)!=int(reservation.floor_id): continue
-			var trail: Array[Rect2] = ConvoyPortal.ground_regions(journey.convoy,world.facts.connectors[participant.location.connector_id]) if participant.location.kind=="transit" else ConvoyTrail.regions(journey.convoy)
-			for region: Rect2 in trail:
-				for area: Array in reservation.regions:
-					if region.intersects(Rect2(float(area[0]),float(area[1]),float(area[2]),float(area[3])),false): inside = true
+			if ordinary_consultation and _at_ordinary_operator_post(participant,reservation): continue
+			if _occupies_adaptation(participant,reservation):
+				inside = true
+				break
 		if not inside:
 			var before: Dictionary=facility_layout(world,id) if reservation.kind=="facility" and world.facts.facilities.has(id) else reservation
-			world.facts.adaptations.erase(id)
+			world.erase("adaptations",id)
 			reservation_changed(world,id)
-			# Static navigation sources contain facility occupancy/footprints, not
-			# temporary door spans. Door release uses the same live path as acquire.
-			if reservation.kind=="facility": _navigation.invalidate(world,int(reservation.floor_id))
-			if reservation.kind=="facility" and world.facts.facilities.has(id): _facility_layout_changed(world,before,facility_layout(world,id))
+			if reservation.kind=="facility" and world.facts.facilities.has(id):
+				_facility_layout_changed(world,before,facility_layout(world,id))
+				facility_vacated.emit(world,id)
 
 func _door_span(actor: Dictionary, door: Dictionary) -> int:
-	var dimensions: Dictionary = body(actor)
-	return maxi(int(door.span),ceili((maxf(float(dimensions.width_m),float(dimensions.depth_m))+0.1)/CELL_METERS))
-
-# Actual passage only, with a current world door and the actual actor/proxy.
-# Reuse an already-built, source-validated structural proof. Never construct a
-# graph here: its builder uses door_quote and must not recurse through this path.
-# Compound member aggregation still uses door_quote; a convoy supplies its proxy.
-func door_passage_quote(world: WorldState, actor: Dictionary, floor_id: int, door: Dictionary) -> Dictionary:
-	var geometry: RouteClearance=_navigation.cached_static_geometry(self,world,floor_id,actor)
-	if geometry==null:return door_quote(world,actor,floor_id,door)
-	var fit: Dictionary=geometry.door_static_fit(str(door.id))
-	if fit.is_empty():return door_quote(world,actor,floor_id,door)
-	if not fit.ok:return fit
-	# Graph keys share integer spans/ceiling predicates, not exact dimensions.
-	# Recompute both values for every actual reservation comparison/creation.
-	var dimensions: Dictionary=body(actor)
-	var definition: Dictionary=content.definition("doors",door.definition_id)
-	return {"ok":true,"span":int(fit.span),"clear_height_m":maxf(float(definition.clear_height_m),float(dimensions.height_m)+0.1),"clear_width_m":maxf(float(definition.clear_width_m),maxf(float(dimensions.width_m),float(dimensions.depth_m))+0.1)}
+	return maxi(int(door.span),ceili((passage_width(actor)+float(content.balance.door_safety_margin_m))/CELL_METERS))
 
 func door_quote(world: WorldState, actor: Dictionary, floor_id: int, door: Dictionary, members: Array = []) -> Dictionary:
-	var dimensions: Dictionary = body(actor)
-	if members.size()>1:
-		dimensions = dimensions.duplicate()
-		for id: String in members:
-			var required: Dictionary = body(world.facts.actors[id])
-			for axis: String in ["width_m","depth_m","height_m"]: dimensions[axis] = maxf(float(dimensions[axis]),float(required[axis]))
+	var width: float = passage_width(actor)
+	for id: String in members:
+		width = maxf(width,passage_width(world.facts.actors[id]))
 	var definition: Dictionary = content.definition("doors",door.definition_id)
-	var span: int = maxi(int(door.span),ceili((maxf(float(dimensions.width_m),float(dimensions.depth_m))+0.1)/CELL_METERS))
-	var height: float = maxf(float(definition.clear_height_m),float(dimensions.height_m)+0.1)
-	var ceiling: float = float(content.balance.floors.clear_height_m) if world.facts.floors.has("completed_top_floor") and not floor_plots(world,floor_id).is_empty() else 0.0
-	for interval: Dictionary in world.facts.floors.height_intervals:
-		if floor_id>=int(interval.first) and floor_id<=int(interval.last):
-			ceiling = float(interval.height_m)
-	if height>ceiling:
-		return {"ok":false,"reason":"门净高超过本层实际净高"}
-	var room: Dictionary = world.facts.rooms.get(door.room_id,{})
+	var width_with_margin: float = width+float(content.balance.door_safety_margin_m)
+	var span: int = maxi(int(door.span),ceili(width_with_margin/CELL_METERS))
 	var opening: Rect2 = _door_rect(door,span)
-	var along: int = 0 if door.axis=="x" else 1
-	var continuous: bool = false
-	var floor_walls: Variant = world.facts.floors.overrides.get(str(floor_id),{}).get("wall_edges")
-	# The floor index owns independent walls, including those not enclosing a room.
 	var geometry: FloorStaticGeometry = _navigation.floor_geometry(self,world,floor_id)
-	if floor_walls is Array or room.has("wall_edges"):
-		var door_line: int = int(door.cell[1-along])
-		var local_walls: Array = (geometry._horizontal_walls if door.axis=="x" else geometry._vertical_walls).get(door_line,[]) if floor_walls is Array else room.wall_edges
-		continuous = span<=int(door.span)
-		for edge: Dictionary in local_walls:
-			if edge.axis==door.axis and int(edge.line)==door_line and int(edge.low)<=int(door.cell[along]) and int(edge.high)>=int(door.cell[along])+span:
-				continuous = true
-	elif not room.is_empty():
-		continuous = int(door.cell[along])>=int(room.origin[along]) and int(door.cell[along])+span<=int(room.origin[along])+int(room.size[along])
-	if not continuous:
-		return {"ok":false,"reason":"门展开越过连续墙段或墙角"}
-	# Borrow only within this synchronous quote; live reservations are still read.
-	for other: Dictionary in movement_doors(world,actor,opening,members,floor_id,geometry):
-		if other.id!=door.id and opening.intersects(_door_rect(other,int(other.span)),false):
-			return {"ok":false,"reason":"门展开与另一扇门相交"}
-	if not _blocking_facility(world,floor_id,opening,"",geometry).is_empty():
-		return {"ok":false,"reason":"门展开区域有实际设施"}
-	var k: int = clearance(actor)
-	for id: String in members: k = maxi(k,clearance(world.facts.actors[id]))
-	var before: Rect2 = Rect2(opening.position-Vector2(0,k),Vector2(span,k)) if door.axis=="x" else Rect2(opening.position-Vector2(k,0),Vector2(k,span))
-	var wall_depth: int = 0 if floor_walls is Array or room.has("wall_edges") else 1
-	var after: Rect2 = Rect2(opening.position+Vector2(0,wall_depth),Vector2(span,k)) if door.axis=="x" else Rect2(opening.position+Vector2(wall_depth,0),Vector2(k,span))
-	for side: Rect2 in [before,after]:
-		for cx: int in range(int(side.position.x),int(side.end.x)):
-			for cy: int in range(int(side.position.y),int(side.end.y)):
-				if not owned(world,floor_id,Vector2i(cx,cy)) or [cx,cy] in world.facts.floors.overrides.get(str(floor_id),{}).get("blocked",[]):
-					return {"ok":false,"reason":"门两侧没有容纳真实身体的完整空间"}
-		if not _blocking_facility(world,floor_id,side,"",geometry).is_empty():
-			return {"ok":false,"reason":"门两侧通路有实际设施"}
-	return {"ok":true,"span":span,"clear_height_m":height,"clear_width_m":maxf(float(definition.clear_width_m),maxf(float(dimensions.width_m),float(dimensions.depth_m))+0.1)}
+	var reason: String = geometry.opening_reason(floor_id,door,opening,ceili(width/CELL_METERS))
+	if not reason.is_empty(): return {"ok":false,"reason":reason}
+	return {"ok":true,"span":span,"clear_width_m":maxf(float(definition.clear_width_m),width_with_margin)}
+
+# Construction records actual use after the collision operation has committed.
+# Only motion across a cell boundary can cross a room's wall line.
+func record_door_crossing(world: WorldState, floor_id: int, before: Rect2, after: Rect2) -> void:
+	var source: Vector2 = before.get_center().floor()
+	var destination: Vector2 = after.get_center().floor()
+	if source==destination: return
+	var doors: Array = world.facts.floors.overrides.get(str(floor_id),{}).get("doors",[])
+	if doors.is_empty(): return
+	var floor: FloorStaticGeometry = _navigation.floor_geometry(self,world,floor_id)
+	var bounds: Rect2 = before.merge(after)
+	if source.y!=destination.y: floor.mark_crossings(doors,floor.horizontal_door_lines,int(source.y),int(destination.y),bounds)
+	if source.x!=destination.x: floor.mark_crossings(doors,floor.vertical_door_lines,int(source.x),int(destination.x),bounds)
 
 func _door_rect(door: Dictionary, span: int) -> Rect2:
 	return Rect2(float(door.cell[0]),float(door.cell[1]),float(span) if door.axis=="x" else 1.0,1.0 if door.axis=="x" else float(span))
-
-func _potential_door_opening(world: WorldState, actor: Dictionary, floor_id: int, cell: Vector2i) -> bool:
-	for door: Dictionary in world.facts.floors.overrides.get(str(floor_id),{}).get("doors",[]):
-		var fit: Dictionary = door_quote(world,actor,floor_id,door)
-		if fit.ok and _door_rect(door,int(fit.span)).has_point(Vector2(cell)):
-			return true
-	return false
 
 # Immutable journey membership is bound once. Each step publishes only its
 # occupied trail; no follower is queried for movement permission.
@@ -1435,11 +1332,14 @@ func _sync_convoys(world: WorldState) -> void:
 	for owner: String in _convoy_members.keys():
 		if not world.facts.moves.get(owner,{}).has("convoy"):
 			_end_convoy(world,{"actor_id":owner,"members":_convoy_members[owner]})
-	for journey: Dictionary in world.facts.moves.values():
+	movement._ensure_membership(world)
+	var owners: Dictionary = {}
+	for membership: Dictionary in movement._member_owners.values(): owners[membership.owner] = true
+	for owner: String in owners:
+		var journey: Dictionary = world.facts.moves.get(owner,{})
 		if journey.has("convoy"): _sync_convoy(world,journey)
 
 func _sync_convoy(world: WorldState, journey: Dictionary) -> void:
-	for id: String in journey.members: _sync_passage_profile(world,id)
 	var owner: String = str(journey.actor_id)
 	if not _convoy_members.has(owner):
 		_convoy_members[owner] = journey.members.duplicate()
@@ -1447,8 +1347,7 @@ func _sync_convoy(world: WorldState, journey: Dictionary) -> void:
 			_convoy_owner[id] = owner
 			if id!=owner: _actor_index.remove(id)
 	var actor: Dictionary = world.facts.actors[owner]
-	var regions: Array[Rect2] = ConvoyTrail.regions(journey.convoy)
-	if actor.location.kind=="transit": regions = ConvoyPortal.ground_regions(journey.convoy,world.facts.connectors[actor.location.connector_id])
+	var regions: Array[Rect2] = ConvoyTrail.ground_regions(world,actor,journey.convoy)
 	_actor_index.update_compound(owner,int(journey.convoy.floor_id),regions)
 
 func _end_convoy(world: WorldState, journey: Dictionary) -> void:

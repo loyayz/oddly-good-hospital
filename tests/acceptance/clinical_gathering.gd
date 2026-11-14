@@ -42,7 +42,35 @@ func run_case(t, content: HospitalContent) -> void:
 	var permissions: Dictionary = _permissions(content)
 	var failed_route: Dictionary = _failed_route(content)
 	var candidate_order: Dictionary = _candidate_order(content)
-	t.check("CLIN-33",passed and permissions.passed and failed_route.passed and candidate_order.passed,{"competition":results,"permissions":permissions,"failed_route":failed_route,"route_before_complete_fit":candidate_order})
+	var owner_handoff: Dictionary = _owner_handoff(content)
+	t.check("CLIN-33",passed and permissions.passed and failed_route.passed and candidate_order.passed and owner_handoff.passed,{"competition":results,"permissions":permissions,"failed_route":failed_route,"route_before_complete_fit":candidate_order,"owner_handoff":owner_handoff})
+
+func _owner_handoff(content: HospitalContent) -> Dictionary:
+	var c: Dictionary = _context(content,"gp")
+	var world: WorldState = c.world
+	var visit: Dictionary = world.facts.visits.gather_visit_0
+	var ticket: Dictionary = world.facts.tickets[visit.ticket_id]
+	c.clinic._dispatch_service(world,visit,ticket)
+	var held: Dictionary = world.facts.adaptations.get("gather_facility_0",{})
+	if held.is_empty(): return {"passed":false,"reason":"missing gathering reservation"}
+	var facility_id: String = str(held.facility_id)
+	var workers: Array = held.staff_ids.duplicate()
+	var permission: String = c.space.reserve_facility(world,facility_id,visit.actor_id,visit.actor_id,workers)
+	var prior: Dictionary = c.clinic._clinical_owners(world,"adaptations")
+	var revision: int = world.fact_revision("adaptations")
+	var geometry: String = c.space._navigation.floor_static_version(c.space,world,1)
+	var claimed: String = c.space.reserve_facility(world,facility_id,visit.actor_id,ticket.id,workers)
+	var current: Dictionary = c.clinic._clinical_owners(world,"adaptations")
+	var published: bool = world.fact_revision("adaptations")==revision+1
+	var repeated: String = c.space.reserve_facility(world,facility_id,visit.actor_id,ticket.id,workers)
+	var checks: Dictionary = {
+		"initial_assignment":bool(ticket.get("service_assigned",false)),
+		"same_tick_owner_view":permission.is_empty() and claimed.is_empty() and not prior.owners.has(ticket.id) and current.owners.get(ticket.id,[]).has(facility_id) and not current.owners.has(visit.actor_id),
+		"publishes_only_owner_change":published and repeated.is_empty() and world.fact_revision("adaptations")==revision+1,
+		"static_geometry_unchanged":c.space._navigation.floor_static_version(c.space,world,1)==geometry,
+		"gathering_keeps_claim":c.clinic._gather_assigned(world,visit,ticket) and ticket.get("service_assigned",false) and world.facts.adaptations[facility_id].owner_id==ticket.id
+	}
+	return {"passed":not checks.values().has(false),"checks":checks}
 
 func _candidate_order(content: HospitalContent) -> Dictionary:
 	var passed: bool = true
@@ -100,12 +128,12 @@ func _context(content: HospitalContent, kind: String, geometry: HospitalSpace = 
 	for x: int in 3:
 		for y: int in 3: plots.append([x,y])
 	world.facts.floors.overrides["1"].plots = plots
-	var definition_id: String = "FUR02"
+	var definition_id: String = "core:FUR02"
 	var definition: Dictionary = content.facility_definition(definition_id)
 	for index: int in 2:
 		var room_id: String = "gather_room_"+str(index)
 		var origin: Array = [8+index*18,8]
-		HospitalFactory._add_room(world,{"id":room_id,"type":"gp","anchor":origin,"size":[8,8],"door":{"definition_id":"DR04","offset":3}},content)
+		HospitalFactory._add_room(world,{"id":room_id,"type":"core:gp","anchor":origin,"size":[8,8],"door":{"definition_id":"core:DR04","offset":3}},content)
 		HospitalFactory._add_facility(world,{"id":"gather_facility_"+str(index),"definition_id":definition_id,"anchor":[int(origin[0])+1,int(origin[1])+2],"size":definition.footprint,"room_id":room_id},content)
 	HospitalFactory._add_staff(world,"gather_worker","服务职员","doctor",[20,20],content)
 	var space: HospitalSpace = geometry if geometry!=null else HospitalSpace.new(content)
@@ -114,9 +142,9 @@ func _context(content: HospitalContent, kind: String, geometry: HospitalSpace = 
 	for index: int in 2:
 		var actor_id: String = "gather_patient_"+str(index)
 		var visit_id: String = "gather_visit_"+str(index)
-		var binding: Dictionary = content.definition("treatment_bindings","B_S13_D09_M09")
+		var binding: Dictionary = content.definition("treatment_bindings","core:B_S13_D09_M09")
 		world.facts.actors[actor_id] = {"id":actor_id,"name":"候诊居民","species_id":binding.species_id,"body_binding_id":binding.id,"facing":0.0,"posture":"standing","location":{"kind":"floor","floor_id":1,"cell":[20+index*4,24],"height_m":0.0}}
-		world.facts.visits[visit_id] = {"id":visit_id,"actor_id":actor_id,"disease_id":binding.disease_id,"binding_id":binding.id,"requested_plan_id":"P_D09_COMMON","expression":"clear","personality_id":"PP01","anger":15.0,"phase":"arrival","diagnosis":{},"attempt_ids":[],"plan_decision":{},"complex":false,"final_result":"","waiting_reason":"","ticket_id":"","doctor_fee_quote":-1,"arrived_tick":0,"arrival_key":visit_id,"last_progress_tick":0,"last_service_tick":0}
+		world.facts.visits[visit_id] = {"id":visit_id,"actor_id":actor_id,"disease_id":binding.disease_id,"binding_id":binding.id,"requested_plan_id":"core:P_D09_COMMON","expression":"clear","personality_id":"core:PP01","anger":15.0,"phase":"arrival","diagnosis":{},"attempt_ids":[],"plan_decision":{},"complex":false,"final_result":"","waiting_reason":"","ticket_id":"","doctor_fee_quote":-1,"arrived_tick":0,"arrival_key":visit_id,"last_progress_tick":0,"last_service_tick":0}
 		world.facts.arrival_receipts[visit_id] = visit_id
 		# Declared queue input: the measured operation is gathering and actual
 		# arrival, not the prior diagnostic service.
@@ -171,8 +199,8 @@ func _permissions(content: HospitalContent) -> Dictionary:
 	reservation.owner_id = first.ticket_id
 	world.facts.tickets[first.ticket_id].service_assigned = false
 	var inactive: bool = not clinic._staff_busy(world,"gather_worker") and not clinic._staff_busy(world,"gather_worker","",clinic._build_availability(world))
-	HospitalFactory._add_room(world,{"id":"gather_ward","type":"ward","anchor":[46,8],"size":[8,8],"door":{"definition_id":"DR04","offset":3}},content)
-	HospitalFactory._add_facility(world,{"id":"gather_bed","definition_id":"EQ05","anchor":[47,9],"size":content.facility_definition("EQ05").footprint,"room_id":"gather_ward"},content)
+	HospitalFactory._add_room(world,{"id":"gather_ward","type":"core:ward","anchor":[46,8],"size":[8,8],"door":{"definition_id":"core:DR04","offset":3}},content)
+	HospitalFactory._add_facility(world,{"id":"gather_bed","definition_id":"core:EQ05","anchor":[47,9],"size":content.facility_definition("core:EQ05").footprint,"room_id":"gather_ward"},content)
 	HospitalFactory._add_staff(world,"gather_nurse","病房护士","nurse",[44,20],content)
 	world.touch()
 	var bed_reason: String = c.space.reserve_facility(world,"gather_bed",world.facts.visits.gather_visit_1.actor_id,world.facts.visits.gather_visit_1.actor_id,["gather_nurse"])

@@ -25,8 +25,8 @@ func _prepare(suite: RefCounted, kind: String) -> Dictionary:
 	var actor_id: String=""
 	var owner_id: String=""
 	if kind=="contractor":
-		var tool: CommandResult=suite._command(sim,"build_facility",{"id":"departure_tool","definition_id":"SE02","floor_id":1,"cell":[40,78]})
-		var order: CommandResult=suite._command(sim,"renovation_order",{"material_id":"MAT01","floor_id":1,"units":[{"cell":[42,80]}]}) if tool.accepted else CommandResult.new(false,"tool_missing",tool.reason)
+		var tool: CommandResult=suite._command(sim,"build_facility",{"id":"departure_tool","definition_id":"core:SE02","floor_id":1,"cell":[40,78]})
+		var order: CommandResult=suite._command(sim,"renovation_order",{"material_id":"core:MAT01","floor_id":1,"units":[{"cell":[42,80]}]}) if tool.accepted else CommandResult.new(false,"tool_missing",tool.reason)
 		metadata.commands=[tool.to_record(),order.to_record()]
 		if not order.accepted: return _failed(sim,kind,"Actual renovation input rejected",metadata)
 		owner_id=str(order.changed_ids[0])
@@ -53,21 +53,20 @@ func _prepare(suite: RefCounted, kind: String) -> Dictionary:
 		# a lawful, already admitted inpatient; no admission/travel claim is made
 		# for that preceding history. Admit from the real entrance, with a
 		# lawful waiting area created by the same public furniture rule.
-		var seat: CommandResult=suite._command(sim,"build_facility",{"id":"departure_waiting_seat","definition_id":"FUR09","floor_id":1,"cell":[43,85]})
+		var seat: CommandResult=suite._command(sim,"build_facility",{"id":"departure_waiting_seat","definition_id":"core:FUR09","floor_id":1,"cell":[43,85]})
 		metadata.commands.append(seat.to_record())
 		if not seat.accepted: return _failed(sim,kind,"Public waiting seat could not be built",metadata)
 		var fixture: RefCounted=load("res://tests/acceptance/clinical_fixtures.gd").new()
 		fixture._content=suite.content
 		fixture._add_layout(sim.world,"ward_two_beds","departure_ward",[45,65])
-		fixture._add_worker(sim.world,"departure_cover","nurse",[46,72],"work",{"diagnosis":1,"treatment":0,"care":1,"surgery":0},"DT01","departure_ward")
+		fixture._add_worker(sim.world,"departure_cover","nurse",[46,72],"work",{"diagnosis":1,"treatment":0,"care":1,"surgery":0},"core:DT01","departure_ward")
 		fixture._add_worker(sim.world,"departure_doctor","doctor",[55,88],"outpatient",{"diagnosis":1,"treatment":2,"care":0,"surgery":0})
 		sim.world.facts.staff.departure_cover.certificates=["q_ward"]
-		sim.world.facts.staff.departure_cover.base_prepared=true
 		for definition: Dictionary in suite.content.catalog.research: sim.world.facts.research.append(definition.id)
-		suite._add_actor(sim,"departure_patient","S13",[47,67])
+		suite._add_actor(sim,"departure_patient","core:S13",[47,67])
 		var patient: Dictionary=sim.world.facts.actors.departure_patient
-		patient.body_binding_id="B_S13_D09_M09"
-		var visit: Dictionary={"id":"departure_visit","actor_id":patient.id,"disease_id":"D09","binding_id":"B_S13_D09_M09","requested_plan_id":"P_D09_SURGERY","expression":"clear","personality_id":"PP01","anger":15.0,"phase":"wait_surgery","diagnosis":preload("res://tests/acceptance/clinical_input.gd").diagnosed("departure_doctor","completed_gp_station"),"attempt_ids":[],"plan_decision":{"plan_id":"P_D09_SURGERY","source":"director","doctor_id":"departure_doctor","revision":1,"probability_bp":9600,"expected_team":[]},"complex":false,"final_result":"","waiting_reason":"","ticket_id":"departure_ticket","doctor_fee_quote":20,"arrived_tick":sim.world.sim_tick,"arrival_key":"departure_initial_patient","last_progress_tick":sim.world.sim_tick,"last_service_tick":sim.world.sim_tick}
+		patient.body_binding_id="core:B_S13_D09_M09"
+		var visit: Dictionary={"id":"departure_visit","actor_id":patient.id,"disease_id":"core:D09","binding_id":"core:B_S13_D09_M09","requested_plan_id":"core:P_D09_SURGERY","expression":"clear","personality_id":"core:PP01","anger":15.0,"phase":"wait_surgery","diagnosis":preload("res://tests/acceptance/clinical_input.gd").diagnosed("departure_doctor","completed_gp_station"),"attempt_ids":[],"plan_decision":{"plan_id":"core:P_D09_SURGERY","source":"director","doctor_id":"departure_doctor","revision":1,"probability_bp":9600,"expected_team":[]},"complex":false,"final_result":"","waiting_reason":"","ticket_id":"departure_ticket","doctor_fee_quote":20,"arrived_tick":sim.world.sim_tick,"arrival_key":"departure_initial_patient","last_progress_tick":sim.world.sim_tick,"last_service_tick":sim.world.sim_tick}
 		sim.world.facts.visits[visit.id]=visit
 		sim.world.facts.arrival_receipts[visit.arrival_key]=visit.id
 		sim.world.facts.tickets[visit.ticket_id]={"id":visit.ticket_id,"visit_id":visit.id,"kind":"surgery","enqueued_tick":sim.world.sim_tick}
@@ -196,7 +195,7 @@ func _exercise(suite: RefCounted, prepared: Dictionary, sim: HospitalSimulation,
 	sim.dispose();return row
 
 func _move_retired(sim: HospitalSimulation, actor_id: String) -> bool:
-	return not sim.world.facts.moves.has(actor_id) and not sim.space.movement._pending_routes.has(actor_id) and not sim.space.movement._route_checks.has(actor_id) and not sim.space.movement._route_failures.has(actor_id)
+	return not sim.world.facts.moves.has(actor_id) and not sim.space.movement._pending_routes.has(actor_id) and not sim.space.movement._route_checks.has(actor_id)
 
 func _departure_complete(sim: HospitalSimulation, prepared: Dictionary) -> bool:
 	var actor_id: String=prepared.actor_id

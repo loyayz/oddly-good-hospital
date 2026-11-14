@@ -33,17 +33,26 @@ func _before_guidance()->Dictionary:
 	var row: Dictionary={"case":"unguided_need_returns_to_desk_scope","ok":real_unguided and state.receipts.is_empty() and id=="guide" and valid,"actual_unguided_journey_or_queue":real_unguided,"receipt_count":state.receipts.size(),"movement":x.world.facts.moves.get(v.actor_id,{}).duplicate(true),"state":state,"return_scope":id,"return_point":point}
 	_dispose(x);return row
 func _after_guidance(wanted: String, edit: String="")->Dictionary:
-	var x: Dictionary=_base()
-	_facility(x,"water","FUR17",[54,89]);x.world.touch()
-	var v: Dictionary=_visit(x,"after",[49,86])
+	var x: Dictionary=_base(true)
+	_facility(x,"water","core:FUR17",[54,89]);x.world.touch()
+	if wanted=="ready":
+		# A real incumbent keeps the clinic open for guidance and prevents this
+		# waiting patient from being called before the life need starts.
+		_known_gp_visit(x,"incumbent",[38,82])
+		for tick: int in 1000:
+			_step(x)
+			if not x.world.facts.sessions.is_empty(): break
+		if x.world.facts.sessions.is_empty():
+			_dispose(x)
+			return {"case":"guided_ready_need_return_unchanged","ok":false,"error":"incumbent did not reach real clinical service"}
+	var v: Dictionary=_known_gp_visit(x,"after",[49,86])
 	var reached: bool=false
 	for tick: int in 1000:
 		_step(x)
 		if x.g.state(x.world,v.id).get("phase","")==wanted:reached=true;break
 	var before: Dictionary=x.g.state(x.world,v.id).duplicate(true)
 	var scope_before: String=x.g._return_scope(x.world,v)
-	var clock: Dictionary=x.world.facts.waiting_life.clocks[v.id]
-	clock.next_purpose="water";clock.next_need_tick=x.world.sim_tick
+	x.l._begin_need(x.world,v,"water")
 	x.world.touch(false)
 	var actual_use: bool=false;var returned: bool=false;var no_overlap: bool=true
 	var edited: bool=edit.is_empty();var edit_record: Dictionary={};var after_edit_scope: String=""
@@ -81,17 +90,16 @@ func _after_guidance(wanted: String, edit: String="")->Dictionary:
 # Regression: the water service cell is inside the public area but is not
 # safe standing space. Losing both return scopes must still walk to safety.
 func _without_desk_or_destination()->Dictionary:
-	var x: Dictionary=_base()
-	_facility(x,"water","FUR17",[54,89]);x.world.touch()
-	var v: Dictionary=_visit(x,"without_return_scope",[49,86])
+	var x: Dictionary=_base(true)
+	_facility(x,"water","core:FUR17",[54,89]);x.world.touch()
+	var v: Dictionary=_known_gp_visit(x,"without_return_scope",[49,86])
 	var reached: bool=false
 	for tick: int in 1000:
 		_step(x)
 		if x.g.state(x.world,v.id).get("phase","")=="destination":reached=true;break
 	var before: Dictionary=x.g.state(x.world,v.id).duplicate(true)
 	var ticket_before: Dictionary=x.world.facts.tickets[v.ticket_id].duplicate(true)
-	var clock: Dictionary=x.world.facts.waiting_life.clocks[v.id]
-	clock.next_purpose="water";clock.next_need_tick=x.world.sim_tick
+	x.l._begin_need(x.world,v,"water")
 	x.world.touch(false)
 	var actual_use: bool=false;var returned: bool=false;var no_overlap: bool=true
 	var pauses_preserved: bool=true;var ticket_preserved: bool=true
@@ -131,7 +139,7 @@ func _without_desk_or_destination()->Dictionary:
 	var final: Dictionary=x.g.state(x.world,v.id).duplicate(true)
 	var edits_applied: bool=edits.size()==2 and edits.all(func(r: Dictionary)->bool:return r.accepted) and not x.world.facts.facilities.has("guide") and not x.world.facts.facilities.has("diagnosis")
 	var unsafe_start: bool=not return_start.is_empty() and not return_start.safe and return_start.scope.is_empty() and not return_start.point.is_empty()
-	var no_false_guidance: bool=final.receipts==before.receipts and final.get("phase","")=="seek" and final.get("target_id","").is_empty() and int(final.get("arrived_seq",-1))<0
+	var no_false_guidance: bool=final.receipts==before.receipts and final.get("phase","")=="wait_desk" and final.get("target_id","").is_empty() and int(final.get("arrived_seq",-1))<0
 	var row: Dictionary={"case":"guided_need_return_without_desk_or_destination","ok":reached and before.receipts.size()==1 and actual_use and edits_applied and unsafe_start and owned_return_move and moved_after_use and legal_steps and no_overlap and pauses_preserved and ticket_preserved and returned and no_false_guidance and x.world.validate(_content).is_empty(),"reached_destination":reached,"actual_water_use":actual_use,"edits":edits,"unsafe_return_start":unsafe_start,"return_start":return_start,"owned_return_move":owned_return_move,"moved_after_use":moved_after_use,"legal_steps":legal_steps,"no_overlap":no_overlap,"pause_preserved_until_safe":pauses_preserved,"ticket_preserved":ticket_preserved,"safe_return_and_pause_released":returned,"no_false_guidance":no_false_guidance,"return_trace":trace,"final_tick":x.world.sim_tick,"final_location":x.world.facts.actors[v.actor_id].location.duplicate(true),"final_ticket":x.world.facts.tickets[v.ticket_id].duplicate(true),"final":final,"validation":x.world.validate(_content)}
 	_dispose(x);return row
 
@@ -145,7 +153,7 @@ func _overlap(x: Dictionary, actor_id: String) -> bool:
 		if b.location.kind!="floor" or b.location.floor_id!=a.location.floor_id:continue
 		if r.intersects(x.space._actor_rect(b,Vector2(float(b.location.cell[0]),float(b.location.cell[1]))),false):return true
 	return false
-class RefuseCancel extends HospitalFloorGuidance:
+class RefuseCancel extends HospitalVisitQueues:
 	var refuse: bool=true
 	func _cancel_own_move(world: WorldState, actor_id: String, current: Dictionary)->void:
 		if refuse:return

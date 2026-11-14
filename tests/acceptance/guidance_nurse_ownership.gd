@@ -20,18 +20,17 @@ func _ward_boundary() -> Dictionary:
 	# coverage pauses. The tested ownership and subsequent movement start here.
 	x.world.facts.sim_tick = 3600
 	x.boundary_input = {"kind":"declared_covered_recovery_history","source":"legal_downstream_input","boundary_tick":3600,"admitted_tick":0,"surgery_start_tick":100,"surgery_work_ticks":1200,"wake_ticks":150,"entered_recovery_tick":1500,"recovery_standard_ticks":1800,"remaining_recovery_ticks":120,"prior_history_executed":false}
-	for research_id: String in ["R02","R11","R12","R33","R34"]:
+	for research_id: String in ["core:R02","core:R11","core:R12","core:R33","core:R34"]:
 		if not research_id in x.world.facts.research: x.world.facts.research.append(research_id)
 	var f: RefCounted = load("res://tests/acceptance/clinical_fixtures.gd").new()
 	f._content = _content
 	f._add_layout(x.world,"ward_two_beds","ownership_ward",[45,65])
 	var nurse: Dictionary = x.world.facts.staff.guide_nurse
-	nurse.base_prepared = true
 	nurse.ward_id = "ownership_ward"
 	nurse.abilities.surgery = 1;nurse.certificates.append("q_or")
-	x.world.facts.staff.doctor.abilities.surgery = 2;x.world.facts.staff.doctor.abilities.diagnosis = 2;x.world.facts.staff.doctor.title_id = "DT02"
+	x.world.facts.staff.doctor.abilities.surgery = 2;x.world.facts.staff.doctor.abilities.diagnosis = 2;x.world.facts.staff.doctor.title_id = "core:DT02"
 	HospitalFactory._add_staff(x.world,"history_anesthetist","历史麻醉医生","doctor",[42,92],_content)
-	x.world.facts.staff.history_anesthetist.abilities.surgery = 2;x.world.facts.staff.history_anesthetist.title_id = "DT02"
+	x.world.facts.staff.history_anesthetist.abilities.surgery = 2;x.world.facts.staff.history_anesthetist.title_id = "core:DT02"
 	HospitalFactory._add_staff(x.world,"history_or_nurse","历史手术护士","nurse",[55,92],_content)
 	x.world.facts.staff.history_or_nurse.abilities.surgery = 1
 	x.world.facts.staff.history_or_nurse.certificates = ["q_or"]
@@ -42,14 +41,14 @@ func _ward_boundary() -> Dictionary:
 	_position(x,"guide_nurse",[46,72])
 	var v: Dictionary = _visit(x,"ownership_inpatient",[47,67])
 	x.world.facts.tickets.erase(v.ticket_id);v.ticket_id = "";v.phase = "recovery"
-	var b: Dictionary = _content.definition("treatment_bindings","B_S13_D09_M09")
-	v.binding_id = b.id;v.disease_id = b.disease_id;v.requested_plan_id = "P_D09_SURGERY"
+	var b: Dictionary = _content.definition("treatment_bindings","core:B_S13_D09_M09")
+	v.binding_id = b.id;v.disease_id = b.disease_id;v.requested_plan_id = "core:P_D09_SURGERY"
 	x.world.facts.actors[v.actor_id].species_id = b.species_id
 	x.world.facts.actors[v.actor_id].body_binding_id = b.id
 	var attempt_id: String = "ownership_attempt"
 	v.attempt_ids = [attempt_id]
 	v.diagnosis=preload("res://tests/acceptance/clinical_input.gd").diagnosed("doctor","diagnosis")
-	x.world.facts.attempts[attempt_id] = {"id":attempt_id,"visit_id":v.id,"plan_id":"P_D09_SURGERY","protocol_id":"TP_SURGERY1","result":true,"start_tick":100,"probability_bp":9600,"work_ticks":1200,"recovery_ticks":1800,"supply_units":8,"cure_fee":360,"facility_fee":60,"ward_fee":60,"staff_ids":["doctor","history_anesthetist","history_or_nurse"],"effective_level":0.0,"bed_id":"ownership_ward_0","nurse_id":"guide_nurse","ward_id":"ownership_ward"}
+	x.world.facts.attempts[attempt_id] = {"id":attempt_id,"visit_id":v.id,"plan_id":"core:P_D09_SURGERY","protocol_id":"core:TP_SURGERY1","result":true,"start_tick":100,"probability_bp":9600,"work_ticks":1200,"recovery_ticks":1800,"supply_units":8,"cure_fee":360,"facility_fee":60,"ward_fee":60,"staff_ids":["doctor","history_anesthetist","history_or_nurse"],"effective_level":0.0,"bed_id":"ownership_ward_0","nurse_id":"guide_nurse","ward_id":"ownership_ward"}
 	x.world.facts.inventory.issues[attempt_id] = {"attempt_id":attempt_id,"units":8,"tick":100}
 	x.world.facts.inventory.units -= 8
 	var stay: Dictionary = {"id":"ownership_stay","visit_id":v.id,"attempt_id":attempt_id,"bed_id":"ownership_ward_0","phase":"recovery","remaining_ticks":120,"work_credit_milli":0,"care_completed":true,"nurse_id":"guide_nurse","escort_id":"guide_nurse","admitted_tick":0,"last_progress_tick":x.world.sim_tick,"entered_tick":1500,"companion_evaluated":true,"companion_qualified":false,"companion_actor_id":"","visitor_day":0,"visitor_intent":false,"visitor_requested":false}
@@ -76,7 +75,6 @@ func _live_ward() -> Dictionary:
 
 func _gathering_arrival() -> Dictionary:
 	var x: Dictionary = _base()
-	x.world.facts.staff.guide_nurse.base_prepared = true
 	var v: Dictionary = _visit(x,"ownership_exam",[40,88])
 	x.world.facts.tickets.erase(v.ticket_id);v.ticket_id = ""
 	x.c._queue(x.world,v,"spectrum")
@@ -115,7 +113,7 @@ func _gathering_arrival() -> Dictionary:
 
 func _ward_association_only() -> Dictionary:
 	var x: Dictionary = _base()
-	HospitalFactory._add_room(x.world,{"id":"empty_ward","type":"ward","anchor":[45,65],"size":[10,8],"door":{"definition_id":"DR04","offset":3}},_content)
+	HospitalFactory._add_room(x.world,{"id":"empty_ward","type":"core:ward","anchor":[45,65],"size":[10,8],"door":{"definition_id":"core:DR04","offset":3}},_content)
 	x.world.facts.staff.guide_nurse.ward_id = "empty_ward"
 	x.world.touch()
 	var prevalidation: String = x.world.validate(_content)
@@ -195,7 +193,7 @@ func _idle_station_schedule_handoff() -> Dictionary:
 	HospitalFactory._add_staff(x.world,"ward_cover","病房覆盖护士","nurse",[46,72],_content)
 	HospitalFactory._add_staff(x.world,"replacement","替班导诊护士","nurse",[53,90],_content)
 	for key: String in ["d","s","w","r","f"]: x[key].ensure(x.world)
-	for id: String in ["guide_nurse","ward_cover","replacement"]: x.world.facts.staff[id].base_prepared = true
+
 	x.world.facts.staff.ward_cover.ward_id = "ownership_ward"
 	x.world.facts.staff.replacement.schedule = _ownership_schedule(true)
 	x.world.facts.staff.replacement.on_shift = false
@@ -248,7 +246,7 @@ func _idle_station_schedule_handoff() -> Dictionary:
 		guide_excluded = guide_excluded and bool(last_demand.guide_excluded)
 		other_assignments_legal = other_assignments_legal and bool(last_demand.assignments_legal)
 		if first_demand.is_empty() and (not last_demand.staff_ids.is_empty() or not last_demand.handoffs.is_empty()): first_demand=last_demand.duplicate(true)
-		no_parallel = no_parallel and bool(last_demand.guide_excluded) and x.world.facts.staff.guide_nurse.base_task.is_empty() and stay.nurse_id!="guide_nurse"
+		no_parallel = no_parallel and bool(last_demand.guide_excluded) and stay.nurse_id!="guide_nurse"
 		x.space.advance(x.world);x.world.facts.sim_tick += 1;x.world.touch(false);x.space.finish_boundary(x.world)
 	var before_rest_validation: String = x.world.validate(_content)
 	# Resolve the independent ward shortage by a real schedule change. The
@@ -327,8 +325,8 @@ func _open_inspection_from_real_b_arrival(x: Dictionary) -> Dictionary:
 	x.c.research=research
 	# R02 is part of this hospital's declared legal history. Its B-profile D16
 	# arrives through the production owner and really leaves before idle work.
-	var unlocked: bool=HospitalResearch.disease_unlocked(x.world,_content,"D16")
-	var arrival: CommandResult=x.c.execute(x.world,"clinical_arrive",{"arrival_key":"ownership_inspection_opening","binding_id":"B_S26_D16_M16","personality_id":"PP01"})
+	var unlocked: bool=HospitalResearch.disease_unlocked(x.world,_content,"core:D16")
+	var arrival: CommandResult=x.c.execute(x.world,"clinical_arrive",{"arrival_key":"ownership_inspection_opening","binding_id":"core:B_S26_D16_M16","personality_id":"core:PP01"})
 	var referral: CommandResult=CommandResult.new(false,"arrival_incomplete")
 	var departed: bool=false
 	if arrival.accepted:
@@ -341,7 +339,7 @@ func _open_inspection_from_real_b_arrival(x: Dictionary) -> Dictionary:
 			_step(x,true)
 			x.c.release_departed(x.world)
 	var first_b_tick: int=int(x.world.facts.research_progress.first_profile_b_tick)
-	return {"ok":unlocked and arrival.accepted and referral.accepted and departed and first_b_tick==started_tick,"binding_id":"B_S26_D16_M16","disease_unlocked":unlocked,"arrival":arrival.to_record(),"referral":referral.to_record(),"actual_departure":departed,"first_profile_b_tick":first_b_tick,"started_tick":started_tick,"finished_tick":x.world.sim_tick}
+	return {"ok":unlocked and arrival.accepted and referral.accepted and departed and first_b_tick==started_tick,"binding_id":"core:B_S26_D16_M16","disease_unlocked":unlocked,"arrival":arrival.to_record(),"referral":referral.to_record(),"actual_departure":departed,"first_profile_b_tick":first_b_tick,"started_tick":started_tick,"finished_tick":x.world.sim_tick}
 
 
 func _training_template() -> Array:
@@ -352,7 +350,7 @@ func _training_schedule() -> Dictionary:
 	var command: CommandResult = x.s.execute(x.world,"apply_schedule",{"changes":[{"staff_id":"guide_nurse","schedule":_training_template()}]})
 	x.s.boundaries(x.world)
 	var before: String = x.world.validate(_content)
-	var no_course: bool = str(x.world.facts.staff.guide_nurse.training_job_id).is_empty() and x.world.facts.staff.guide_nurse.on_shift and not x.world.facts.staff.guide_nurse.block_new_work and x.s.available_ticks(x.world,"guide_nurse",x.s.shift_index(x.world))==0
+	var no_course: bool = str(x.world.facts.staff.guide_nurse.training_job_id).is_empty() and x.world.facts.staff.guide_nurse.on_shift and not x.world.facts.staff.guide_nurse.block_new_work and x.world.facts.staff.guide_nurse.scheduled_kind=="training"
 	x.g.dispatch(x.world)
 	var no_assignment: bool = x.world.facts.floor_guidance.desks.guide.nurse_id=="" and str(x.world.facts.staff.guide_nurse.get("active_job_id","")).is_empty() and not x.world.facts.moves.has("guide_nurse")
 	_dispose(x)
@@ -387,28 +385,27 @@ func _preparation_context() -> Dictionary:
 	f._content = _content
 	f._add_layout(world,"ward_two_beds","ownership_ward",[45,65])
 	f._add_layout(world,"or_standard","ownership_or",[33,65])
-	_facility(x,"guide","SE01",[47,83])
-	f._add_worker(world,"surgeon","doctor",[34,77],"surgery",{"diagnosis":1,"treatment":3,"care":0,"surgery":2},"DT02","ownership_or")
-	f._add_worker(world,"anesthetist","doctor",[38,77],"surgery",{"diagnosis":1,"treatment":1,"care":0,"surgery":2},"DT02","ownership_or")
-	f._add_worker(world,"or_nurse","nurse",[42,77],"work",{"diagnosis":1,"treatment":0,"care":1,"surgery":1},"DT01","ownership_or")
+	_facility(x,"guide","core:SE01",[47,83])
+	f._add_worker(world,"surgeon","doctor",[34,77],"surgery",{"diagnosis":1,"treatment":3,"care":0,"surgery":2},"core:DT02","ownership_or")
+	f._add_worker(world,"anesthetist","doctor",[38,77],"surgery",{"diagnosis":1,"treatment":1,"care":0,"surgery":2},"core:DT02","ownership_or")
+	f._add_worker(world,"or_nurse","nurse",[42,77],"work",{"diagnosis":1,"treatment":0,"care":1,"surgery":1},"core:DT01","ownership_or")
 	world.facts.staff.or_nurse.certificates=["q_or","q_ward"]
-	f._add_worker(world,"guide_nurse","nurse",[46,72],"work",{"diagnosis":1,"treatment":0,"care":1,"surgery":0},"DT01","ownership_ward")
+	f._add_worker(world,"guide_nurse","nurse",[46,72],"work",{"diagnosis":1,"treatment":0,"care":1,"surgery":0},"core:DT01","ownership_ward")
 	world.facts.staff.guide_nurse.ward_id="ownership_ward"
-	world.facts.staff.guide_nurse.base_prepared=true
-	world.facts.staff.or_nurse.base_prepared=true
 	for key: String in ["d","s","w","r","f"]: x[key].ensure(world)
 	for definition: Dictionary in _content.catalog.research: world.facts.research.append(definition.id)
 	var v: Dictionary = _visit(x,"prepared_patient",[40,88])
 	world.facts.tickets.erase(v.ticket_id);v.ticket_id = ""
-	var binding: Dictionary = _content.definition("treatment_bindings","B_S13_D09_M09")
+	var binding: Dictionary = _content.definition("treatment_bindings","core:B_S13_D09_M09")
 	v.binding_id = binding.id;v.disease_id = binding.disease_id
-	v.requested_plan_id = "P_D09_SURGERY"
+	v.requested_plan_id = "core:P_D09_SURGERY"
 	world.facts.actors[v.actor_id].species_id = binding.species_id;world.facts.actors[v.actor_id].body_binding_id = binding.id
 	v.diagnosis = preload("res://tests/acceptance/clinical_input.gd").diagnosed("surgeon","diagnosis")
 	v.plan_decision = {"plan_id":v.requested_plan_id,"source":"director","doctor_id":"surgeon","revision":1,"reason":"已确认的临床待办边界","expected_team":["surgeon","anesthetist","or_nurse"]}
 	x.c._queue(world,v,"surgery")
 	var stay: Dictionary={"id":"prepared_inpatient_stay","visit_id":v.id,"attempt_id":"","bed_id":"ownership_ward_0","nurse_id":"guide_nurse","escort_id":"guide_nurse","phase":"waiting_surgery","admitted_tick":world.sim_tick,"remaining_ticks":0,"work_credit_milli":0,"care_completed":false,"last_progress_tick":world.sim_tick,"companion_evaluated":true,"companion_qualified":false,"companion_actor_id":"","visitor_day":world.sim_tick/WorldState.TICKS_PER_DAY,"visitor_intent":false,"visitor_requested":false}
-	world.facts.ward_stays[stay.id]=stay
+	world.facts.sim_tick+=WorldState.TICKS_PER_DAY
+	world.put("ward_stays",stay.id,stay)
 	var bed_reason: String=x.space.reserve_facility(world,stay.bed_id,v.actor_id,stay.id,[stay.nurse_id])
 	x.bed_reservation=bed_reason
 	x.c._support(world,v,x.space.facility_layout(world,stay.bed_id),"lying")
@@ -426,7 +423,11 @@ func _preparation_coverage() -> Dictionary:
 	# already admitted patient's original bed and its separate coverage nurse.
 	x.c._prepare_surgery(x.world,v,ticket)
 	var preparation: Dictionary = x.world.facts.preparations.get(v.id,{})
-	var pending: bool = not preparation.is_empty() and preparation.get("nurse_id","")=="guide_nurse" and not "guide_nurse" in preparation.get("staff_ids",[]) and x.world.facts.ward_stays.size()==1 and x.world.facts.sessions.is_empty()
+	if preparation.is_empty():
+		var failure: Dictionary = {"case":"GUIDE-PREPARATION-WARD-SURGERY","ok":false,"input_validation":before,"tick":x.world.sim_tick,"reason":v.waiting_reason}
+		_dispose(x)
+		return failure
+	var pending: bool = preparation.get("nurse_id","")=="guide_nurse" and not "guide_nurse" in preparation.get("staff_ids",[]) and x.world.facts.ward_stays.size()==1 and x.world.facts.sessions.is_empty()
 	var actual_bundle: bool = pending and x.world.facts.adaptations.has(preparation.bed_id) and x.world.facts.adaptations.has(preparation.facility_id) and x.world.facts.adaptations[preparation.bed_id].owner_id=="prepared_inpatient_stay" and x.world.facts.adaptations[preparation.facility_id].owner_id==v.id
 	var distinct_from_old_busy: bool = not HospitalClinicalDevelopment.safe_busy(x.world,"guide_nurse") and not x.c.staff_busy(x.world,"guide_nurse") and not x.world.facts.moves.has("guide_nurse")
 	var prepared_validation: String = x.world.validate(_content)
@@ -466,7 +467,7 @@ func _preparation_coverage() -> Dictionary:
 		var staff: Dictionary=x.world.facts.staff[staff_id]
 		var movement: Dictionary=x.world.facts.moves.get(staff_id,{})
 		var cursor: int=int(movement.get("cursor",0))
-		tracked_staff[staff_id]={"location":x.world.facts.actors[staff_id].location.duplicate(true),"on_shift":staff.on_shift,"base_prepared":staff.get("base_prepared",false),"active_job_id":staff.get("active_job_id",""),"clinical_release":staff.get("clinical_release",{}).duplicate(true),"life_phase":staff.get("life_task",{}).get("phase",""),"move":{"target_floor":movement.get("target_floor",-1),"target_cell":movement.get("target_cell",[]),"cursor":cursor,"blocked_since":movement.get("blocked_since",-1),"route_pending":movement.get("route_pending",false),"next":movement.get("path",[]).slice(cursor,cursor+3)}}
+		tracked_staff[staff_id]={"location":x.world.facts.actors[staff_id].location.duplicate(true),"on_shift":staff.on_shift,"active_job_id":staff.get("active_job_id",""),"clinical_release":staff.get("clinical_release",{}).duplicate(true),"life_phase":staff.get("life_task",{}).get("phase",""),"move":{"target_floor":movement.get("target_floor",-1),"target_cell":movement.get("target_cell",[]),"cursor":cursor,"blocked_since":movement.get("blocked_since",-1),"route_pending":movement.get("route_pending",false),"next":movement.get("path",[]).slice(cursor,cursor+3)}}
 	var final_handoff: Dictionary={"tick":x.world.sim_tick,"desk_owner":desk_owner,"visit_phase":v.phase,"visit_ticket":v.ticket_id,"ward_stay":HospitalClinic.Flow.ward_stay(x.world,v.id).duplicate(true),"staff":tracked_staff,"checks":_post_preparation_handoff(x,v,str(preparation.bed_id))}
 	var row: Dictionary = {"case":"GUIDE-PREPARATION-WARD-SURGERY","ok":before.is_empty() and prepared_validation.is_empty() and actual_bundle and pending and distinct_from_old_busy and held and cancelled and safe_release and arrived and x.world.validate(_content).is_empty(),"input_validation":before,"prepared_validation":prepared_validation,"actual_two_facility_bundle_reserved":actual_bundle,"separate_ward_nurse_and_unstarted_or_preparation":pending,"previous_busy_helpers_false_no_move":distinct_from_old_busy,"coverage_nurse_not_taken":held,"real_referral_released_preparation":cancelled,"physical_release_respected":safe_release,"original_cover_available_and_actual_desk_owner_arrived":arrived,"release_and_guide_ticks":release_ticks,"preparation":preparation.duplicate(true),"reason":v.waiting_reason,"validation":x.world.validate(_content)}
 	row.final_handoff = final_handoff
@@ -476,7 +477,7 @@ func _post_preparation_handoff(x: Dictionary, visit: Dictionary, bed_id: String)
 	var owner: String=str(x.world.facts.floor_guidance.desks.guide.nurse_id)
 	var desk_ready: bool=not owner.is_empty() and x.g._desk_usable(x.world,"guide")
 	var staff: Dictionary=x.world.facts.staff.guide_nurse
-	var original_clear: bool=not staff.has("clinical_release") and not x.world.facts.moves.has("guide_nurse") and staff.get("base_task",{}).is_empty()
+	var original_clear: bool=not staff.has("clinical_release") and not x.world.facts.moves.has("guide_nurse")
 	var own_ward: bool=false
 	for stay: Dictionary in x.world.facts.ward_stays.values():
 		own_ward=own_ward or stay.get("nurse_id","")=="guide_nurse" or stay.get("escort_id","")=="guide_nurse"

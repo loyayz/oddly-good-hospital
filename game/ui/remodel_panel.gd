@@ -231,7 +231,7 @@ func _invalidate() -> void:
 func _order_entries() -> Array:
 	var result: Array = []
 	for order: Dictionary in simulation.world.facts.get("remodels",{}).values():
-		if order.state=="preparing": result.append({"id":order.id,"name":order.id})
+		if order.state=="preparing" and not order.has("upgrade_level"): result.append({"id":order.id,"name":order.id})
 	return result
 
 func _door_entries() -> Array:
@@ -309,7 +309,8 @@ func _save_selection() -> void:
 
 func _load() -> void:
 	var id: String = selected(_presets)
-	var result: Dictionary = simulation.services.blueprints.builtin(id) if id.begins_with("BP") else _library.load_blueprint(id)
+	var builtin: bool = not simulation.content.definition("blueprint_presets",id).is_empty()
+	var result: Dictionary = simulation.services.blueprints.builtin(id) if builtin else _library.load_blueprint(id)
 	if not result.ok and not result.get("editable",false):
 		_result.text = result.reason
 		return

@@ -7,7 +7,7 @@ func _run() -> void:
 	if args.size()!=1:push_error("Output JSON required");quit(2);return
 	var suite: RefCounted=load("res://tests/acceptance/floor_guidance.gd").new();suite._content=HospitalContent.new()
 	var started: int=Time.get_ticks_msec()
-	var x: Dictionary=suite._base()
+	var x: Dictionary=suite._base(true)
 	# Reuse the real nurse arrival as preparation. The declared boundary then
 	# contains a lawful arrived queue head, two fixed people and one passer.
 	for tick: int in 200:
@@ -15,21 +15,27 @@ func _run() -> void:
 		if x.g._desk_usable(x.world,"guide"):break
 	var layout: Dictionary=x.space.facility_layout(x.world,"guide")
 	var head: Dictionary=suite._visit(x,"head",layout.patient_cell)
-	var point: Dictionary=x.g._queue_point(x.world,head.actor_id,"guide",head.id)
+	var actor_body: Dictionary=x.g._queue_body(x.world,x.world.facts.actors[head.actor_id],"guide")
+	var points: Dictionary=HospitalVisitQueues.QueueLayout.snake(x.world.facts.facilities.guide,[actor_body,actor_body])
+	var point: Dictionary=points.placements[1]
 	x.world.facts.actors[head.actor_id].location.cell=point.cell.duplicate()
-	for item: Array in [["passer",[float(point.cell[0])-0.6,point.cell[1]]],["lower_guard",[float(point.cell[0])-0.6,float(point.cell[1])+1.0]],["back_guard",[float(point.cell[0])-1.5,point.cell[1]]]]:
+	var ticket: Dictionary=x.world.facts.tickets[head.ticket_id]
+	x.world.facts.floor_guidance.next_arrival=2
+	x.world.facts.floor_guidance.desks.guide.queue=[head.id]
+	x.world.facts.floor_guidance.visits[head.id]={"visit_id":head.id,"request_key":x.g._key(ticket),"ticket_id":ticket.id,"phase":"desk_queue","target_id":"","target_room_id":"","desk_id":"guide","guide_floor":1,"initial_done":false,"floor_selected":true,"receipts":[],"arrived_seq":-1,"reason":"","queue_seq":2,"queue_desk_id":"guide","queue_cell":point.cell.duplicate(),"queue_attending":true}
+	for item: Array in [["passer",layout.patient_cell],["lower_guard",[float(point.cell[0]),float(point.cell[1])+1.0]],["back_guard",[float(point.cell[0])+1.5,point.cell[1]]]]:
 		var actor: Dictionary=x.world.facts.actors[head.actor_id].duplicate(true)
 		actor.id=item[0];actor.name=item[0];actor.location.cell=item[1]
 		x.world.facts.actors[str(item[0])]=actor
 	x.world.touch()
-	var goal: Array=[float(point.cell[0])+2.5,point.cell[1]]
+	var goal: Array=[float(layout.patient_cell[0])-2.5,point.cell[1]]
 	var request: String=x.space.request_move(x.world,"passer",1,goal)
-	x.g.prepare(x.world,head,x.world.facts.tickets[head.ticket_id])
+	x.g.advance_waiting(x.world,head,x.world.facts.tickets[head.ticket_id])
 	var quote: Dictionary=x.space.facility_quote(x.world,"guide",head.actor_id,["guide_nurse"])
 	var geometry: Dictionary=x.space.facility_geometry_quote(x.world,"guide",head.actor_id,["guide_nurse"])
 	var input: Dictionary=x.world.freeze()
 	var validation: String=x.world.validate(suite._content)
-	var initial_ok: bool=request.is_empty() and validation.is_empty() and geometry.get("ok",false) and not quote.get("ok",false) and x.g.state(x.world,"head").get("queue_seq",0)>0
+	var initial_ok: bool=request.is_empty() and validation.is_empty() and geometry.get("ok",false) and not quote.get("ok",false) and x.g.state(x.world,"head").phase=="to_counter" and not x.world.facts.adaptations.has("guide")
 	var bad: Dictionary=input.duplicate(true)
 	bad.floor_guidance.visits.head.phase="working"
 	bad.floor_guidance.visits.head.remaining_ticks=60

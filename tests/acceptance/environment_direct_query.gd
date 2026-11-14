@@ -37,7 +37,7 @@ func _coverage_matches(x: Dictionary, origin: Array, noise: bool = false) -> boo
 	# before checking the independent raw-fact propagation distances and order.
 	var reference: HospitalEnvironment = _reference_for(x)
 	var compared: Dictionary = _compare_direct(x,reference,origin)
-	_door_observations.append({"tick":x.world.sim_tick,"held":not x.world.facts.adaptations.is_empty(),"value":compared.value})
+	_door_observations.append({"tick":x.world.sim_tick,"ok":compared.ok,"value":compared.value})
 	return compared.ok and x.e._query.is_empty() and x.e._query_depth==0 and super._coverage_matches(x,origin,noise)
 
 func _seed_door_sources(x: Dictionary) -> void:
@@ -45,33 +45,26 @@ func _seed_door_sources(x: Dictionary) -> void:
 	# closed initially, becomes an actual opening, then returns on release.
 	var helper: RefCounted = preload("res://tests/acceptance/environment_source_intersection.gd").new()
 	helper._content = _content
-	helper._surface(x,[37,79],"south","MAT08")
+	helper._surface(x,[37,79],"south","core:MAT08")
 
 func _direct_door() -> Dictionary:
 	_door_observations = []
 	var result: Dictionary = super._door()
-	var held: int = 0
-	var closed: int = 0
-	var equal: bool = true
-	for row: Dictionary in _door_observations:
-		if row.held: held += 1
-		else: closed += 1
-		equal = equal and int(row.value)==(43 if row.held else 53)
-	result.checks.direct_score_tracks_real_opening_and_restore = equal and held>1 and closed>1
+	result.checks.direct_score_matches_reference_during_passage = _door_observations.size()>1 and _door_observations.all(func(row: Dictionary)->bool: return row.ok)
 	result.direct_observations = _door_observations
-	result.ok = result.ok and result.checks.direct_score_tracks_real_opening_and_restore
+	result.ok = result.ok and result.checks.direct_score_matches_reference_during_passage
 	return result
 
 func _values() -> Dictionary:
 	var x: Dictionary = _fixture({"subject":"doctor","neighbor":"nurse"})
-	HospitalFactory._add_room(x.world,{"id":"room","type":"waiting","anchor":[40,72],"size":[12,12],"door":{"definition_id":"DR04","offset":3}},_content)
-	_facility(x,"plant","FUR25",[42,79],"room")
-	_facility(x,"light","FUR19",[46,80],"room")
-	_facility(x,"screen","FUR23",[44,82],"room")
+	HospitalFactory._add_room(x.world,{"id":"room","type":"waiting","anchor":[40,72],"size":[12,12],"door":{"definition_id":"core:DR04","offset":3}},_content)
+	_facility(x,"plant","core:FUR25",[42,79],"room")
+	_facility(x,"light","core:FUR19",[46,80],"room")
+	_facility(x,"screen","core:FUR23",[44,82],"room")
 	_position(x,"subject",[44,80]);_position(x,"neighbor",[45,80])
 	var helper: RefCounted = preload("res://tests/acceptance/environment_source_intersection.gd").new()
 	helper._content = _content
-	helper._surface(x,[42,72],"north","MAT05");helper._surface(x,[44,80],"","MAT02")
+	helper._surface(x,[42,72],"north","core:MAT05");helper._surface(x,[44,80],"","core:MAT02")
 	x.world.touch()
 	var reference: HospitalEnvironment = _reference_for(x)
 	var rows: Array = []
@@ -94,7 +87,7 @@ func _values() -> Dictionary:
 
 func _scopes() -> Dictionary:
 	var x: Dictionary = _fixture()
-	_facility(x,"plant","FUR25",[43,80]);x.world.touch()
+	_facility(x,"plant","core:FUR25",[43,80]);x.world.touch()
 	var reference: HospitalEnvironment = _reference_for(x)
 	var expected: Dictionary = reference.sample_at(x.world,1,[44,80])
 	x.e.begin_query(x.world);x.e.begin_query(x.world)
@@ -120,7 +113,7 @@ func _scopes() -> Dictionary:
 
 func _live() -> Dictionary:
 	var x: Dictionary = _fixture({"subject":"doctor","neighbor":"nurse"})
-	_facility(x,"plant","FUR25",[42,79]);_facility(x,"light","FUR19",[42,82]);_facility(x,"water","FUR17",[50,80]);_facility(x,"screen","FUR23",[48,84])
+	_facility(x,"plant","core:FUR25",[42,79]);_facility(x,"light","core:FUR19",[42,82]);_facility(x,"water","core:FUR17",[50,80]);_facility(x,"screen","core:FUR23",[48,84])
 	x.world.touch();_position(x,"subject",[44,80]);_position(x,"neighbor",[45,80])
 	x.e.waiting_life = x.l
 	var reference: HospitalEnvironment = _reference_for(x)
@@ -140,7 +133,7 @@ func _live() -> Dictionary:
 	var near: int = x.e.environment_at(x.world,1,[44,80],"subject").nearby_count
 	_position(x,"neighbor",[60,80]);rows.append(_compare_direct(x,reference,[44,80],"subject"))
 	checks.nearby_people_are_live = near==1 and x.e.environment_at(x.world,1,[44,80],"subject").nearby_count==0
-	var patch_id: String = x.e.spawn_dirt(x.world,"CL01","direct_patch","direct_patch:1",1,[44,82])
+	var patch_id: String = x.e.spawn_dirt(x.world,"core:CL01","direct_patch","direct_patch:1",1,[44,82])
 	rows.append(_compare_direct(x,reference,[44,82],"subject"))
 	var dirty: Dictionary = x.e.sample_at(x.world,1,[44,82],"subject")
 	x.world.facts.environment.dirt.erase(patch_id)

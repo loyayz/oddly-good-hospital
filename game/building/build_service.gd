@@ -44,23 +44,25 @@ func finish_structure_handoffs(world: WorldState) -> void:
 				if _handoff_rooms.has(room_id): _handoff_rooms[room_id].append(facility.id)
 	if _handoff_rooms.is_empty(): return
 	var changed: bool = false
+	var busy_view: Dictionary = {}
 	for room_id: String in _handoff_rooms.keys():
 		var pending: Array = _handoff_rooms[room_id]
 		for id: String in pending.duplicate():
 			if not world.facts.facilities.has(id):
 				pending.erase(id)
 				continue
-			if not _busy(world,id).is_empty(): continue
+			if not _busy(world,id,false,busy_view).is_empty(): continue
 			var facility: Dictionary = world.facts.facilities[id]
 			facility.erase("room_id")
-			for room: Dictionary in world.facts.rooms.values():
-				if int(room.floor_id)==int(facility.floor_id) and room.get("structure_valid",true) and Structure._facility_inside(facility,room):
+			for candidate_id: String in space.room_use.room_candidates(world,int(facility.floor_id),BuildGeometry.rectangle(facility)):
+				var room: Dictionary = world.facts.rooms.get(candidate_id,{})
+				if not room.is_empty() and room.get("structure_valid",true) and Structure._facility_inside(facility,room):
 					facility.room_id = room.id
 					break
 			pending.erase(id)
 			changed = true
-		if pending.is_empty() and _busy(world,room_id).is_empty():
-			world.facts.rooms.erase(room_id)
+		if pending.is_empty() and _busy(world,room_id,false,busy_view).is_empty():
+			world.erase("rooms",room_id)
 			_handoff_rooms.erase(room_id)
 			changed = true
 	if changed: world.touch()
@@ -68,6 +70,8 @@ func finish_structure_handoffs(world: WorldState) -> void:
 func preview(world: WorldState, draft: Dictionary) -> Dictionary:
 	var kind: String = str(draft.get("kind","build_room"))
 	var planned: Dictionary = _plan(world,kind,draft)
+	world.remember_layout_plan(kind,draft,planned)
+	planned = planned.duplicate()
 	planned.erase("candidate")
 	if planned.ok:
 		planned.world_revision = world.revision
@@ -77,7 +81,7 @@ func preview(world: WorldState, draft: Dictionary) -> Dictionary:
 		planned.draft = draft.duplicate(true)
 	else:
 		planned.ready = false
-	return planned
+	return planned.duplicate(true)
 
 func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandResult:
 	if not kind in KINDS:
@@ -88,7 +92,8 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 			if receipt.kind!=kind or receipt.get("payload",{})!=_intent(payload):
 				return CommandResult.new(false,"command_id_conflict","同一建造凭据的操作内容发生变化",[],world.revision)
 			return CommandResult.new(true,"duplicate","",receipt.changed_ids,world.revision)
-	var planned: Dictionary = _plan(world,kind,payload)
+	var planned: Dictionary = world.take_layout_plan(kind,payload)
+	if planned.is_empty(): planned = _plan(world,kind,payload)
 	if not planned.ok:
 		return CommandResult.new(false,"build_blocked",planned.reason,[],world.revision)
 	if payload.has("quote"):
@@ -117,7 +122,7 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 		while candidate.facts.build_history.size()>HISTORY_LIMIT:
 			candidate.facts.build_history.pop_front()
 	candidate.touch()
-	world.facts = candidate.facts
+	world.commit_local(candidate)
 	return CommandResult.new(true,"applied","",planned.changed_ids+[transaction_id],world.revision)
 
 func _intent(payload: Dictionary) -> Dictionary:
@@ -126,13 +131,40 @@ func _intent(payload: Dictionary) -> Dictionary:
 		result.erase(field)
 	return result
 
-func _scratch(world: WorldState) -> WorldState:
-	# The preview shares read-only actors/clinical facts and copies only affected ownership.
+func _scratch(world: WorldState, floor_ids: Array = [], inventory_transfer: bool = false) -> WorldState:
+	# Unchanged records remain read-only. Layout writers own only the affected floors.
 	var data: Dictionary = world.facts.duplicate()
-	for field: String in ["rooms","facilities","floors","staff","inventory"]:
-		if data.has(field):
-			data[field] = data[field].duplicate(true)
+	for field: String in ["rooms","facilities"]:
+		data[field] = data[field].duplicate()
+		for id: String in data[field]:
+			if floor_ids.is_empty() or int(data[field][id].floor_id) in floor_ids:
+				data[field][id] = data[field][id].duplicate(true)
+	data.floors = data.floors.duplicate()
+	data.floors.overrides = data.floors.overrides.duplicate()
+	for key: String in data.floors.overrides:
+		if floor_ids.is_empty() or int(key) in floor_ids: data.floors.overrides[key] = data.floors.overrides[key].duplicate(true)
+	for field: String in ["owned_plots","land_purchases"]:
+		if data.floors.has(field): data.floors[field] = data.floors[field].duplicate(true)
+	data.staff = data.staff.duplicate()
+	data.inventory = data.inventory.duplicate()
+	data.inventory.build_items = data.inventory.get("build_items",{}).duplicate()
+	if inventory_transfer:
+		# Suspending work can withdraw a ground route and its landing-queue ticket.
+		for field: String in ["maintenance","moves","connectors"]:
+			if data.has(field): data[field] = data[field].duplicate(true)
+		for id: String in data.staff: data.staff[id] = data.staff[id].duplicate(true)
 	return WorldState.new(data)
+
+func _affected_floors(world: WorldState, kind: String, payload: Dictionary) -> Array:
+	if kind=="build_undo": return []
+	var result: Array = [int(payload.get("floor_id",1))]
+	var id: String = str(payload.get("target_id",""))
+	var item: Dictionary = world.facts.facilities.get(id,world.facts.rooms.get(id,{}))
+	if item.is_empty():
+		var door: Dictionary = _door(world,id)
+		if not door.is_empty(): result.append(int(door.floor_id))
+	elif not int(item.floor_id) in result: result.append(int(item.floor_id))
+	return result
 
 func _plan(world: WorldState, kind: String, payload: Dictionary, owns_world: bool = false) -> Dictionary:
 	if not kind in KINDS:
@@ -149,7 +181,7 @@ func _plan(world: WorldState, kind: String, payload: Dictionary, owns_world: boo
 	var inventory_transfer: bool = kind=="build_store" or kind=="build_facility" and not str(payload.get("inventory_id","")).is_empty()
 	# Composite blueprint/remodel callers already own the complete transaction
 	# world and defer safety to their final comparison against the original.
-	var candidate: WorldState = world if owns_world else (WorldState.new(world.freeze()) if inventory_transfer else _scratch(world))
+	var candidate: WorldState = world if owns_world else _scratch(world,_affected_floors(world,kind,payload),inventory_transfer)
 	var requested_floor: int = int(payload.get("floor_id",1))
 	if not HospitalSpace.floor_plots(candidate,requested_floor).is_empty():
 		HospitalSpace.materialize_layout(candidate,requested_floor)
@@ -172,10 +204,13 @@ func _plan(world: WorldState, kind: String, payload: Dictionary, owns_world: boo
 		return result
 	if result.has("structure_seeds"):
 		var protected: Dictionary = {}
+		var busy_view: Dictionary = {}
 		for id: String in candidate.facts.facilities:
-			if not _busy(candidate,id).is_empty(): protected[id] = true
+			if not _busy(candidate,id,false,busy_view).is_empty(): protected[id] = true
 		for floor_key: String in result.structure_seeds:
-			result.changed_ids.append_array(Structure.reconcile(candidate,int(floor_key),result.structure_seeds[floor_key],protected))
+			var structure: Dictionary = Structure.reconcile(candidate,int(floor_key),result.structure_seeds[floor_key],protected)
+			if not structure.ok: return structure
+			result.changed_ids.append_array(structure.changed_ids)
 		result.erase("structure_seeds")
 	result.changed_ids.append_array(_prune_room_assignments(candidate,previous_rooms))
 	var unique_ids: Array = []
@@ -203,8 +238,14 @@ func _prune_room_assignments(world: WorldState, previous_rooms: Dictionary) -> A
 	if affected.is_empty(): return []
 	var scheduler: HospitalShiftScheduler = HospitalShiftScheduler.new(content,space)
 	var changed: Array = []
-	for staff: Dictionary in world.facts.staff.values():
+	for staff_id: String in world.facts.staff:
+		var staff: Dictionary = world.facts.staff[staff_id]
 		var entries: Array = staff.get("schedule",[]).duplicate()
+		entries.append_array(staff.get("schedule_overrides",{}).values())
+		if not entries.any(func(entry: Dictionary)->bool:return entry.get("pools",[]).any(func(id: Variant)->bool:return affected.has(str(id)))): continue
+		staff = staff.duplicate(true)
+		world.put("staff",staff_id,staff)
+		entries = staff.get("schedule",[]).duplicate()
 		entries.append_array(staff.get("schedule_overrides",{}).values())
 		for entry: Dictionary in entries:
 			var pools: Array = entry.get("pools",[])
@@ -241,7 +282,7 @@ func _remember_shape(payload: Dictionary, shape: Dictionary) -> void:
 func _room_shape(payload: Dictionary) -> Dictionary:
 	var input: Dictionary=_shape_fields(payload)
 	if _shape_value.is_empty() or input!=_shape_input:
-		_remember_shape(payload,BuildGeometry.shape(payload,[1,1]))
+		_remember_shape(payload,BuildGeometry.shape(payload))
 	# Only geometry is reused. Every plan still checks current world facts;
 	# its mutable room arrays cannot modify the retained shape or draft.
 	return _shape_value.duplicate(true)
@@ -250,7 +291,7 @@ func _payload_error(payload: Dictionary) -> String:
 	for field: String in ["floor_id","rotation","turns","offset"]:
 		if payload.has(field) and (not (payload[field] is int or payload[field] is float) or not is_finite(float(payload[field])) or floorf(float(payload[field]))!=float(payload[field]) or absf(float(payload[field]))>1000000000):
 			return "建造整数输入无效："+field
-	for field: String in ["id","target_id","definition_id","room_id","room_type_id","room_type","type","inventory_id","edge","record_key","command_id"]:
+	for field: String in ["id","target_id","definition_id","room_id","room_type_id","inventory_id","edge","record_key","command_id"]:
 		if payload.has(field) and not payload[field] is String:
 			return "建造身份输入无效："+field
 	if payload.has("floor_id") and int(payload.floor_id)<1:
@@ -262,7 +303,7 @@ func _payload_error(payload: Dictionary) -> String:
 	return ""
 
 func _room_type(id: String) -> Dictionary:
-	if id.is_empty(): return {"id":"","name":"空房间","min_inner_size":[1,1],"requires_research":[]}
+	if id.is_empty(): return {"id":"","name":"空房间","requires_research":[]}
 	return content.definition("build_room_types",id)
 
 func _wall_request(payload: Dictionary) -> Dictionary:
@@ -348,7 +389,6 @@ func _room_use(world: WorldState, payload: Dictionary) -> Dictionary:
 	var purpose: String = str(payload.get("room_type_id",""))
 	if _room_type(purpose).is_empty(): return BuildGeometry.failure("未知房间用途")
 	room.kind = purpose
-	room.erase("room_type_id")
 	return _success(0,0,[room.id],[int(room.floor_id)])
 
 func _room_open(world: WorldState, payload: Dictionary) -> Dictionary:
@@ -364,7 +404,8 @@ func _unlocked(world: WorldState, definition: Dictionary) -> String:
 	return ""
 
 func _add_room(world: WorldState, payload: Dictionary) -> Dictionary:
-	var type_id: String = str(payload.get("room_type_id",payload.get("room_type",payload.get("type","gp"))))
+	if not payload.get("room_type_id") is String: return BuildGeometry.failure("房间用途必须明确填写")
+	var type_id: String = payload.room_type_id
 	var definition: Dictionary = _room_type(type_id)
 	if definition.is_empty():
 		return BuildGeometry.failure("未知房型："+type_id)
@@ -384,7 +425,7 @@ func _add_room(world: WorldState, payload: Dictionary) -> Dictionary:
 					return BuildGeometry.failure("房间内格与实际房间重叠："+str(other.id),[cell])
 	var walls: Dictionary = _change_walls(world,{"floor_id":floor_id,"edges":shape.wall_edges},false)
 	if not walls.ok: return walls
-	var door_drafts: Array = payload.get("doors",[payload.get("door",{"definition_id":"DR01","edge":"south","offset":1})])
+	var door_drafts: Array = payload.get("doors",[payload.get("door",{"definition_id":"core:DR01","edge":"south","offset":1})])
 	if door_drafts.is_empty():
 		return BuildGeometry.failure("房间至少需要一扇通向公共区域的门")
 	var price: int = int(walls.price)
@@ -402,7 +443,9 @@ func _add_room(world: WorldState, payload: Dictionary) -> Dictionary:
 			return placed
 		price += int(placed.price)
 		changed.append_array(placed.changed_ids)
-	changed.append_array(Structure.reconcile(world,floor_id,Structure.seeds(shape.wall_edges),{},{"id":id,"cells":shape.cells}))
+	var structure: Dictionary = Structure.reconcile(world,floor_id,Structure.seeds(shape.wall_edges),{},{"id":id,"shape":shape})
+	if not structure.ok: return structure
+	changed.append_array(structure.changed_ids)
 	if not world.facts.rooms.has(id): return BuildGeometry.failure("墙门须形成连续无孔且门朝内的合法空房")
 	world.facts.rooms[id].kind = type_id
 	world.facts.rooms[id].open_intent = bool(payload.get("open_intent",true))
@@ -411,7 +454,7 @@ func _add_room(world: WorldState, payload: Dictionary) -> Dictionary:
 func _add_door(world: WorldState, payload: Dictionary) -> Dictionary:
 	var room_id: String = str(payload.get("room_id",""))
 	var room: Dictionary = world.facts.rooms.get(room_id,{})
-	var definition: Dictionary = content.definition("doors",str(payload.get("definition_id","DR01")))
+	var definition: Dictionary = content.definition("doors",str(payload.get("definition_id","core:DR01")))
 	if definition.is_empty():
 		return BuildGeometry.failure("未知房门定义")
 	var edge: String = str(payload.get("edge","south"))
@@ -435,7 +478,7 @@ func _add_door(world: WorldState, payload: Dictionary) -> Dictionary:
 		return BuildGeometry.failure("对象身份已存在："+id)
 	var interior_side: int = int(payload.get("interior_side",1 if edge in ["north","west"] else -1))
 	if not interior_side in [-1,1]: return BuildGeometry.failure("门后侧方向无效")
-	var door: Dictionary = {"id":id,"definition_id":definition.id,"cell":cell.duplicate(),"span":span,"axis":axis,"interior_side":interior_side,"room_id":room_id,"active_actor_id":"","clear_height_m":float(definition.clear_height_m),"paid_cost":int(definition.price),"used":false,"ownership":"purchased"}
+	var door: Dictionary = {"id":id,"definition_id":definition.id,"cell":cell.duplicate(),"span":span,"axis":axis,"interior_side":interior_side,"room_id":room_id,"active_actor_id":"","paid_cost":int(definition.price),"used":false,"ownership":"purchased"}
 	for offset_index: int in span:
 		var sides: Array[Vector2i] = Structure.door_sides(door,offset_index)
 		var side_rooms: Array = ["",""]
@@ -542,7 +585,7 @@ func _add_facility(world: WorldState, payload: Dictionary) -> Dictionary:
 	var reason: Dictionary = {"ok":true} if _deferred_checks else _facility_position(world,facility)
 	if not reason.ok:
 		return reason
-	world.facts.facilities[id] = facility
+	world.put("facilities",id,facility)
 	if not inventory_id.is_empty():
 		inventory.erase(inventory_id)
 		for collection: String in ["jobs","upgrades"]:
@@ -578,7 +621,7 @@ func _store_facility(world: WorldState, payload: Dictionary) -> Dictionary:
 				_suspend_inventory_work(world,order)
 	facility.location = "inventory"
 	world.facts.inventory.build_items[id] = facility
-	world.facts.facilities.erase(id)
+	world.erase("facilities",id)
 	return _success(0,0,[id],[floor_id])
 
 func _suspend_inventory_work(world: WorldState, order: Dictionary) -> void:
@@ -609,14 +652,14 @@ func _set_anchors(facility: Dictionary, definition: Dictionary) -> void:
 	var h: int = int(facility.footprint[1])
 	var patient: Vector2i = _rotate_offset(Vector2i(0,int(definition.footprint[1])),definition.footprint,int(facility.rotation))
 	var operator: Vector2i = _rotate_offset(Vector2i(int(definition.footprint[0]),maxi(0,int(definition.footprint[1])-1)),definition.footprint,int(facility.rotation))
-	if facility.definition_id=="EQ05":
+	if facility.definition_id=="core:EQ05":
 		operator = _rotate_offset(Vector2i(-1,1),definition.footprint,int(facility.rotation))
 	var repair: Vector2i = _rotate_offset(Vector2i(maxi(0,int(definition.footprint[0])-1),-1),definition.footprint,int(facility.rotation))
 	var origin: Vector2i = Vector2i(int(facility.cell[0]),int(facility.cell[1]))
 	facility.patient_cell = [origin.x+patient.x,origin.y+patient.y]
 	facility.operator_cells = [[origin.x+operator.x,origin.y+operator.y]]
 	facility.repair_cell = [origin.x+repair.x,origin.y+repair.y]
-	if facility.definition_id=="EQ01":
+	if facility.definition_id=="core:EQ01":
 		facility.operator_cells = [[origin.x-1,origin.y+1],[origin.x+w,origin.y],[origin.x+w,origin.y+h-1]]
 
 static func _rotate_offset(point: Vector2i, size: Array, turns: int) -> Vector2i:
@@ -641,13 +684,13 @@ func _facility_position(world: WorldState, facility: Dictionary, ignore: Array =
 				break
 	var room: Dictionary = world.facts.rooms.get(room_id,{})
 	var purpose: String = str(room.get("kind","")) if room.get("structure_valid",true) else ""
-	var restricted: Dictionary = {"SE04":["dormitory"]}
-	if str(facility.definition_id).begins_with("RC"): restricted[str(facility.definition_id)] = ["rest"]
+	var restricted: Dictionary = {"core:SE04":["core:dormitory"]}
+	if str(facility.definition_id).begins_with("core:RC"): restricted[str(facility.definition_id)] = ["core:rest"]
 	if restricted.has(facility.definition_id) and not purpose in restricted[facility.definition_id]: return BuildGeometry.failure("设施不适用于此房间用途")
-	if purpose=="rest" and facility.definition_id=="EQ05": return BuildGeometry.failure("员工休息室不能放床")
-	if facility.definition_id=="EQ01" and purpose=="operating_room":
+	if purpose=="core:rest" and facility.definition_id=="core:EQ05": return BuildGeometry.failure("员工休息室不能放床")
+	if facility.definition_id=="core:EQ01" and purpose=="core:operating_room":
 		for other: Dictionary in world.facts.facilities.values():
-			if other.id!=facility.id and other.definition_id=="EQ01" and other.get("room_id","")==room_id: return BuildGeometry.failure("手术室只能放一张手术台")
+			if other.id!=facility.id and other.definition_id=="core:EQ01" and other.get("room_id","")==room_id: return BuildGeometry.failure("手术室只能放一张手术台")
 	for x: int in range(int(facility.cell[0]),int(facility.cell[0])+int(facility.footprint[0])):
 		for y: int in range(int(facility.cell[1]),int(facility.cell[1])+int(facility.footprint[1])):
 			if not room_id.is_empty() and (not world.facts.rooms.has(room_id) or int(world.facts.rooms[room_id].floor_id)!=int(facility.floor_id) or not BuildGeometry.contains(world.facts.rooms[room_id],[x,y])):
@@ -658,14 +701,6 @@ func _facility_position(world: WorldState, facility: Dictionary, ignore: Array =
 	for door: Dictionary in world.facts.floors.overrides[str(int(facility.floor_id))].get("doors",[]):
 		if BuildGeometry.rectangle(facility).intersects(space._door_rect(door,int(door.span)),false):
 			return BuildGeometry.failure("设施不能占据真实门口",[door.cell])
-	return guidance_front_error(world,facility)
-
-# Guidance has no reserved frontage or wall-distance placement rule.
-# Generic facility/building geometry still rejects actual overlaps.
-func guidance_front_error(_world: WorldState, _facility: Dictionary) -> Dictionary:
-	return {"ok":true}
-
-func guidance_floor_error(_world: WorldState, _floor_id: int) -> Dictionary:
 	return {"ok":true}
 
 func _move(world: WorldState, kind: String, payload: Dictionary) -> Dictionary:
@@ -758,7 +793,6 @@ func _resize_room(world: WorldState, payload: Dictionary) -> Dictionary:
 	room.size = shape.size
 	room.cells = shape.cells
 	room.wall_edges = shape.wall_edges
-	room.erase("cell_payments")
 	room.paid_cost = 0
 	return _success(added*int(content.balance.wall_cost_edge),0,[room.id],[int(room.floor_id)])
 
@@ -786,19 +820,17 @@ func _transform_room(world: WorldState, room: Dictionary, delta: Vector2i, turns
 	var old_origin: Vector2i = Vector2i(int(room.origin[0]),int(room.origin[1]))
 	var old_size: Array = room.size.duplicate()
 	var new_cells: Array = []
-	var moved_payments: Dictionary = {}
 	for cell: Array in BuildGeometry.cells(room):
 		var transformed: Vector2i = old_origin+delta+_rotate_offset(Vector2i(int(cell[0]),int(cell[1]))-old_origin,old_size,turns)
 		new_cells.append([transformed.x,transformed.y])
-		var key: String = "%d:%d" % [int(cell[0]),int(cell[1])]
-		if room.get("cell_payments",{}).has(key): moved_payments["%d:%d" % [transformed.x,transformed.y]] = room.cell_payments[key]
-	var shape: Dictionary = BuildGeometry.shape({"cells":new_cells},_room_type(room.kind).get("min_inner_size",[1,1]))
+	var shape: Dictionary = BuildGeometry.shape({"cells":new_cells})
 	if not shape.ok:
 		return shape
 	var ignored: Array = []
+	var busy_view: Dictionary = {}
 	for facility: Dictionary in world.facts.facilities.values():
 		if facility.get("room_id","")==room.id:
-			var busy: String = _busy(world,facility.id)
+			var busy: String = _busy(world,facility.id,false,busy_view)
 			if not busy.is_empty():
 				return BuildGeometry.failure(busy)
 			ignored.append(facility.id)
@@ -823,7 +855,6 @@ func _transform_room(world: WorldState, room: Dictionary, delta: Vector2i, turns
 	if target_floor!=previous_floor:
 		HospitalSpace.materialize_layout(world,target_floor)
 		_replace_outline(world,target_floor,[],shape.wall_edges,str(room.id))
-	if room.has("cell_payments"): room.cell_payments = moved_payments
 	var changed: Array = [room.id]
 	for id: String in ignored:
 		var facility: Dictionary = world.facts.facilities[id]
@@ -888,7 +919,7 @@ func _demolish(world: WorldState, payload: Dictionary) -> Dictionary:
 		return _change_walls(world,{"floor_id":int(room.floor_id),"edges":BuildGeometry.room_walls(room)},true)
 	if world.facts.facilities.has(id):
 		var facility: Dictionary = world.facts.facilities[id]
-		world.facts.facilities.erase(id)
+		world.erase("facilities",id)
 		return _success(0,_refund(facility),[id],[int(facility.floor_id)])
 	var found: Dictionary = _door(world,id)
 	if found.is_empty():
@@ -901,13 +932,9 @@ func _demolish(world: WorldState, payload: Dictionary) -> Dictionary:
 	return result
 
 func _refund(record: Dictionary) -> int:
-	if record.has("cell_payments"):
-		var total: int = 0
-		for payment: Dictionary in record.cell_payments.values(): total += int(payment.paid_cost)*(80 if payment.used else 100)/100
-		return total
-	var paid: int = int(record.get("paid_cost",0))+int(record.get("completed_upgrade_paid_cost",0))
-	if record.get("ownership","purchased") in ["gift","borrowed"]:
-		paid = int(record.get("completed_upgrade_paid_cost",0)) if record.get("ownership")=="gift" else 0
+	var paid: int = int(record.paid_cost)+int(record.get("completed_upgrade_paid_cost",0))
+	if record.ownership in ["gift","borrowed"]:
+		paid = int(record.get("completed_upgrade_paid_cost",0)) if record.ownership=="gift" else 0
 	return floori(float(paid)*float(content.balance.refund_used if _used(record) else content.balance.refund_unused))
 
 func _used(record: Dictionary) -> bool:
@@ -932,59 +959,73 @@ func _land(world: WorldState, payload: Dictionary) -> Dictionary:
 	world.facts.floors.land_purchases.append({"floor_id":1,"plot":payload.plot.duplicate(),"paid_cost":price,"tick":world.sim_tick})
 	return _success(price,0,["plot:1:%d:%d" % [int(payload.plot[0]),int(payload.plot[1])]],[1])
 
-func _busy(world: WorldState, id: String, allow_inventory_work: bool = false) -> String:
+func _busy(world: WorldState, id: String, allow_inventory_work: bool = false, view: Dictionary = {}) -> String:
+	if id.is_empty(): return ""
 	if not _remodel_application and HospitalRemodel.blocked(world,id):
 		return "对象已在改建安排中，请应用或取消原安排"
-	for patch: Dictionary in world.facts.get("environment",{}).get("dirt",{}).values():
-		if patch.get("bin_id","")==id:
-			return "垃圾桶尚未清空，不能搬移或拆除"
-	for collection: String in ([] if allow_inventory_work or _remodel_application else ["jobs","upgrades"]):
-		for order: Dictionary in world.facts.get("maintenance",{}).get(collection,{}).values():
-			if order.get("facility_id","")==id and not order.get("phase","") in ["completed","cancelled","abandoned"]:
-				return "设备存在未完成维护或升级工单，请先安全结束或取消工单"
+	if not view.has("dirty_bins"):
+		var bins: Dictionary = {}
+		for patch: Dictionary in world.facts.get("environment",{}).get("dirt",{}).values(): bins[str(patch.get("bin_id",""))] = true
+		view.dirty_bins = bins
+	if view.dirty_bins.has(id): return "垃圾桶尚未清空，不能搬移或拆除"
+	if not allow_inventory_work and not _remodel_application:
+		if not view.has("maintenance"):
+			var active: Dictionary = {}
+			for collection: String in ["jobs","upgrades"]:
+				var records: Dictionary = world.facts.get("maintenance",{}).get(collection,{})
+				for order_id: String in world.active_operation_ids("maintenance",collection,["completed","cancelled","abandoned"]):
+					var order: Dictionary = records[order_id]
+					if not order.get("phase","") in ["completed","cancelled","abandoned"]: active[str(order.get("facility_id",""))] = true
+			view.maintenance = active
+		if view.maintenance.has(id): return "设备存在未完成维护或升级工单，请先安全结束或取消工单"
 	if world.facts.adaptations.has(id):
 		return "等待当前使用者实际离开并释放伸展预约"
 	var consultation: Dictionary = world.facts.facilities.get(id,{})
 	for area: Array in space.ordinary_consultation_regions(consultation):
 		var rect: Rect2 = Rect2(float(area[0]),float(area[1]),float(area[2]),float(area[3]))
-		for actor: Dictionary in world.facts.actors.values():
-			if actor.location.kind=="floor" and int(actor.location.floor_id)==int(consultation.floor_id) and space.body_rectangle(actor).intersects(rect,false):
-				return "等待诊桌及操作位上的实际使用者离开"
+		if space.intersects_actor_body(world,int(consultation.floor_id),rect):
+			return "等待诊桌及操作位上的实际使用者离开"
 	var openings: Array[Dictionary] = []
 	if world.facts.rooms.has(id):
 		var room: Dictionary = world.facts.rooms[id]
 		for door: Dictionary in world.facts.floors.overrides[str(int(room.floor_id))].get("doors",[]):
 			if door.room_id==id: openings.append({"floor_id":int(room.floor_id),"door":door})
-	else:
+	elif consultation.is_empty():
 		var found: Dictionary = _door(world,id)
 		if not found.is_empty(): openings.append(found)
 	for opening: Dictionary in openings:
-		if world.facts.adaptations.has(opening.door.id): return "等待当前使用者实际离开并释放伸展预约"
 		var rect: Rect2 = space._door_rect(opening.door,int(opening.door.span))
-		for actor: Dictionary in world.facts.actors.values():
-			if actor.location.kind=="floor" and int(actor.location.floor_id)==int(opening.floor_id) and space.body_rectangle(actor).intersects(rect,false):
-				return "等待当前使用者实际离开门洞"
-	for collection: String in ["sessions","preparations","ward_stays","tickets","facility_reservations","amenity_reservations","maintenance_orders","upgrade_orders"]:
-		for record: Dictionary in world.facts.get(collection,{}).values():
-			if collection=="tickets" and record.has("resume_session_id"): continue
-			if _references(record,id):
-				return "对象仍被实际服务、床位承诺或工作引用，请等待安全结束"
-	for actor: Dictionary in world.facts.actors.values():
-		if actor.get("support_facility_id","")==id:
-			return "等待承托对象实际离开"
+		if space.intersects_actor_body(world,int(opening.floor_id),rect):
+			return "等待当前使用者实际离开门洞"
+	if not view.has("references"):
+		var references: Dictionary = {}
+		for collection: String in ["sessions","preparations","ward_stays","tickets"]:
+			for record: Dictionary in world.facts[collection].values():
+				if collection=="tickets" and record.has("resume_session_id"): continue
+				_collect_references(record,references)
+		view.references = references
+	if view.references.has(id): return "对象仍被实际服务、床位承诺或工作引用，请等待安全结束"
+	if not world.support_actor_ids(id).is_empty(): return "等待承托对象实际离开"
 	return ""
 
-func _references(value: Variant, id: String) -> bool:
+func _collect_references(value: Variant, references: Dictionary) -> void:
 	if value is String:
-		return value==id
+		references[value] = true
 	if value is Array:
-		for child: Variant in value:
-			if _references(child,id):
-				return true
+		for child: Variant in value: _collect_references(child,references)
 	if value is Dictionary:
 		for key: Variant in value:
-			if str(key)==id or _references(value[key],id):
-				return true
+			references[str(key)] = true
+			_collect_references(value[key],references)
+
+func _references(value: Variant, id: String) -> bool:
+	if value is String: return value==id
+	if value is Array:
+		for child: Variant in value:
+			if _references(child,id): return true
+	if value is Dictionary:
+		for key: Variant in value:
+			if str(key)==id or _references(value[key],id): return true
 	return false
 
 func _door(world: WorldState, id: String) -> Dictionary:
@@ -1018,10 +1059,20 @@ func _public_door(world: WorldState, room: Dictionary, _checker: HospitalSpace =
 func _safety(previous: WorldState, candidate: WorldState, floor_id: int) -> Dictionary:
 	if not candidate.facts.floors.overrides.has(str(floor_id)):
 		return BuildGeometry.failure("目标层没有真实地面或完工楼板")
-	var guidance: Dictionary = guidance_floor_error(candidate,floor_id)
-	if not guidance.ok: return guidance
 	var checker: HospitalSpace = HospitalSpace.new(content)
 	var previous_checker: HospitalSpace = HospitalSpace.new(content)
+	# Share validated static geometry only; actor and reservation views stay local.
+	checker._navigation = space._navigation
+	previous_checker._navigation = space._navigation
+	# Equal facts make the relative intrusion/exit comparison identical. An
+	# existing move still needs its absolute target check, even if already bad.
+	var unchanged: bool = _same_navigation_facts(previous,candidate)
+	if unchanged:
+		space._navigation.inherit_unchanged(space,previous,candidate)
+	else:
+		# A build caller may edit geometry before publishing a revision.
+		space._navigation.invalidate(previous,floor_id)
+		space._navigation.invalidate(candidate,floor_id)
 	for room: Dictionary in candidate.facts.rooms.values():
 		if int(room.floor_id)==floor_id and room.has("cells"):
 			var public: String = _public_door(candidate,room,checker)
@@ -1032,10 +1083,32 @@ func _safety(previous: WorldState, candidate: WorldState, floor_id: int) -> Dict
 	for actor: Dictionary in candidate.facts.actors.values():
 		if actor.location.kind!="floor" or int(actor.location.floor_id)!=floor_id:
 			continue
-		var checked: Dictionary = actor_safety(previous,candidate,actor,checker,previous_checker)
+		var checked: Dictionary = _promised_move_safety(candidate,actor,checker) if unchanged else actor_safety(previous,candidate,actor,checker,previous_checker)
 		if not checked.ok:
 			return checked
 	return {"ok":true}
+
+func _same_navigation_facts(previous: WorldState, candidate: WorldState) -> bool:
+	# Remodel status and a facility's future repair post do not affect point
+	# routes. Actors, adaptations, promises and every other fact must be equal.
+	var before: Dictionary = previous.facts.duplicate()
+	var after: Dictionary = candidate.facts.duplicate()
+	before.erase("remodels")
+	after.erase("remodels")
+	before.erase("facilities")
+	after.erase("facilities")
+	if before!=after or previous.facts.facilities.size()!=candidate.facts.facilities.size(): return false
+	for id: String in previous.facts.facilities:
+		if not candidate.facts.facilities.has(id): return false
+		var old: Dictionary = previous.facts.facilities[id]
+		var current: Dictionary = candidate.facts.facilities[id]
+		if old==current: continue
+		old = old.duplicate()
+		current = current.duplicate()
+		old.erase("repair_cell")
+		current.erase("repair_cell")
+		if old!=current: return false
+	return true
 
 func door_connections_error(candidate: WorldState, floor_id: int) -> String:
 	for door: Dictionary in candidate.facts.floors.overrides[str(floor_id)].doors:
@@ -1061,9 +1134,12 @@ func actor_safety(previous: WorldState, candidate: WorldState, actor: Dictionary
 		var before: Dictionary = previous_checker.travel_quote(previous,actor.id,1,[47,93])
 		if before.get("ok",false):
 			return BuildGeometry.failure("改建会切断实际身体的安全出口："+str(actor.id),[actor.location.cell])
+	return _promised_move_safety(candidate,actor,checker)
+
+func _promised_move_safety(candidate: WorldState, actor: Dictionary, checker: HospitalSpace) -> Dictionary:
 	var movement: Dictionary = candidate.facts.moves.get(actor.id,{})
 	if not movement.is_empty():
-		var target: Dictionary = checker.route_cost(candidate,actor.id,int(movement.target_floor),movement.target_cell,movement.get("members",[]),movement.get("offsets",{}),true)
+		var target: Dictionary = checker.route_cost(candidate,actor.id,int(movement.target_floor),movement.target_cell,movement.get("members",[]),{},true)
 		if not target.get("ok",false):
 			return BuildGeometry.failure("改建会切断已承诺的实际移动目标："+str(actor.id),[movement.target_cell])
 	return {"ok":true}
@@ -1184,6 +1260,7 @@ func _undo(world: WorldState) -> Dictionary:
 		world.facts.floors.overrides[str(change.floor_id)].wall_edges = change.before.duplicate(true)
 		if not int(change.floor_id) in floors: floors.append(int(change.floor_id))
 	for change: Dictionary in entry.get("schedule_changes",[]):
+		world.put("staff",change.staff_id,world.facts.staff[change.staff_id].duplicate(true))
 		for field: String in ["schedule","schedule_overrides"]:
 			if change.before.has(field): world.facts.staff[change.staff_id][field] = change.before[field].duplicate(true)
 			else: world.facts.staff[change.staff_id].erase(field)
@@ -1219,28 +1296,35 @@ func validate(world: WorldState) -> String:
 				posted += int(entry.get("amount",0))
 		if posted!=int(record.amount):
 			return "建造凭据与原整数账本金额不符"
+	var room_starts: Dictionary = {}
 	for room: Dictionary in world.facts.rooms.values():
 		if not room.has("cells"):
-			continue
+			return "房间缺少当前实际内格"
+		var money_error: String = _ownership_error(room)
+		if not money_error.is_empty():
+			return money_error
 		var definition: Dictionary = _room_type(str(room.get("kind","")))
 		if definition.is_empty() or not room.get("wall_edges") is Array:
 			return "建造房型或真实墙边定义缺失"
-		var actual: Dictionary = BuildGeometry.shape(room,[1,1])
+		var actual: Dictionary = BuildGeometry.shape(room)
 		if not actual.ok or actual.origin!=room.get("origin") or actual.size!=room.get("size") or actual.wall_edges!=room.wall_edges:
 			return "建造内格、无孔连通或真实墙边不一致"
 		if not room.get("structure_valid",true): continue
 		if not _public_door(world,room).is_empty(): return "合法房间缺少朝内的独占房门"
-		var structure_error: String = Structure.room_error(world,room)
-		if not structure_error.is_empty(): return structure_error
+		room_starts.get_or_add(int(room.floor_id),[]).append(room.cells[0])
 		for cell: Array in actual.cells:
 			if not space.owned(world,int(room.floor_id),Vector2i(int(cell[0]),int(cell[1]))):
 				return "建造房间内格没有真实地面产权"
-		var money_error: String = _ownership_error(room)
-		if not money_error.is_empty():
-			return money_error
+	# Validate each actual floor topology once for all of its proved rooms.
+	var topology: Dictionary = {}
+	for floor_id: int in room_starts:
+		var layout: Dictionary = world.facts.floors.overrides[str(floor_id)]
+		topology[floor_id] = PlatformArrivalMath.room_components({"plots":HospitalSpace.floor_plots(world,floor_id),"wall_edges":layout.get("wall_edges",[]),"doors":layout.doors,"starts":room_starts[floor_id]})
+	for room: Dictionary in world.facts.rooms.values():
+		if not room.get("structure_valid",true): continue
+		var structure_error: String = Structure.room_error(world,room,topology[int(room.floor_id)])
+		if not structure_error.is_empty(): return structure_error
 	for facility: Dictionary in world.facts.facilities.values():
-		if not facility.has("paid_cost"):
-			continue
 		var money_error: String = _ownership_error(facility)
 		if not money_error.is_empty():
 			return money_error
@@ -1284,7 +1368,7 @@ func validate(world: WorldState) -> String:
 	return ""
 
 func _ownership_error(record: Dictionary) -> String:
-	if not record.get("paid_cost",0) is int or int(record.get("paid_cost",0))<0 or int(record.get("paid_cost",0))>1000000000000 or not record.get("ownership","purchased") in ["purchased","gift","borrowed"] or not record.get("used",false) is bool:
+	if not record.get("paid_cost") is int or int(record.paid_cost)<0 or int(record.paid_cost)>1000000000000 or not record.get("ownership") in ["purchased","gift","borrowed"] or not record.get("used",false) is bool:
 		return "建造实付、归属或已使用事实无效"
 	if record.has("completed_upgrade_paid_cost") and (not record.completed_upgrade_paid_cost is int or int(record.completed_upgrade_paid_cost)<0):
 		return "设施已完成升级实付无效"

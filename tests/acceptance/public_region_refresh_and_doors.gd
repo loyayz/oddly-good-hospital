@@ -3,8 +3,13 @@ extends "res://tests/acceptance/public_region_build.gd"
 const RegionBuild = preload("res://tests/acceptance/public_region_build.gd")
 
 class FullDoorAreas extends HospitalPublicAreas:
-	func _safe_wait_geometry(world: WorldState, actor: Dictionary, floor_id: int, origin: Vector2, geometry: RouteClearance, _doors: Dictionary = {}) -> bool:
-		return super._safe_wait_geometry(world,actor,floor_id,origin,geometry,{})
+	var rectangles: Array[Rect2] = []
+	var empty_index: BodyIndex = BodyIndex.new()
+	func _safe_wait_geometry(world: WorldState, actor: Dictionary, floor_id: int, origin: Vector2, geometry: RouteClearance, _doors: BodyIndex) -> bool:
+		var bounds: Rect2 = space._actor_rect(actor,origin)
+		for rectangle: Rect2 in rectangles:
+			if bounds.intersects(rectangle,false): return false
+		return super._safe_wait_geometry(world,actor,floor_id,origin,geometry,empty_index)
 
 func run_case(database: HospitalContent) -> Dictionary:
 	_content = database
@@ -20,7 +25,7 @@ func run_case(database: HospitalContent) -> Dictionary:
 	x.world.facts.facilities.west_chair.failed = true
 	x.world.touch()
 	observations.append(_compare_build("failure_changes_use_not_area_membership",x.world,actual,reference))
-	checks.nonstructural_failure_preserves_geometry_and_refuses_use = not west.is_empty() and is_same(west,actual._by_facility.get("west_chair",{})) and actual.facilities(x.world,west.ref,["FUR06"]).is_empty()
+	checks.nonstructural_failure_preserves_geometry_and_refuses_use = not west.is_empty() and is_same(west,actual._by_facility.get("west_chair",{})) and actual.facilities(x.world,west.ref,["core:FUR06"]).is_empty()
 	x.world.facts.floors.overrides["1"].blocked.append([37,70])
 	x.world.touch()
 	observations.append(_compare_build("real_change_still_rebuilds_and_reindexes",x.world,actual,reference))
@@ -48,7 +53,6 @@ func run_case(database: HospitalContent) -> Dictionary:
 	x.p.environment = null
 	x.e.waiting_life = null
 	x.l.environment = null
-	x.l.visitors = null
 	x.c.recruitment = null
 	x.clear()
 	return result
@@ -60,22 +64,24 @@ func _door_corpus(x: Dictionary, actual: HospitalPublicAreas) -> Dictionary:
 	var reference_space: HospitalSpace = HospitalSpace.new(_content)
 	var reference: FullDoorAreas = FullDoorAreas.new(reference_space)
 	reference._ensure(x.world)
+	for door: Dictionary in x.world.facts.floors.overrides["1"].doors:
+		reference.rectangles.append(reference_space._door_rect(door,int(door.span)).grow(1.0))
 	var observations: Array = []
 	var checks: Dictionary = {}
 	var broadphase_equal: bool = true
 	var safety_equal: bool = true
 	var matched: int = 0
-	for variant: Array in [["S01",0.0],["S49",0.0],["S01",PI*0.25]]:
+	for variant: Array in [["core:S01",0.0],["core:S49",0.0],["core:S01",PI*0.25]]:
 		actor.species_id = variant[0]
 		actor.facing = variant[1]
 		actor.posture = "standing"
 		var area: Dictionary = actual._by_facility.west_chair
 		var geometry: Dictionary = actual._entry_geometry_view(x.world,actor,area)
 		var expected_geometry: Dictionary = reference._entry_geometry_view(x.world,actor,reference._by_facility.west_chair)
-		var doors: Dictionary = geometry.doors
+		var doors: BodyIndex = geometry.doors
 		var local: Rect2 = actual.space._actor_rect(actor,Vector2.ZERO)
 		var origins: Array[Vector2] = [Vector2(36,75),Vector2(55,90),Vector2(37.25,73.75),Vector2(38,90)]
-		for rect: Rect2 in doors.rectangles:
+		for rect: Rect2 in reference.rectangles:
 			var left: Vector2 = Vector2(rect.position.x-local.end.x,rect.position.y-local.position.y)
 			var right: Vector2 = Vector2(rect.end.x-local.position.x,rect.position.y-local.position.y)
 			var above: Vector2 = Vector2(rect.position.x-local.position.x,rect.position.y-local.end.y)
@@ -87,29 +93,18 @@ func _door_corpus(x: Dictionary, actual: HospitalPublicAreas) -> Dictionary:
 		for point: Vector2 in origins:
 			var bounds: Rect2 = actual.space._actor_rect(actor,point)
 			var expected: Array = []
-			for number: int in doors.rectangles.size():
-				if bounds.intersects(doors.rectangles[number],false): expected.append(number)
+			for number: int in reference.rectangles.size():
+				if bounds.intersects(reference.rectangles[number],false): expected.append(number)
 			var observed: PackedInt32Array = PackedInt32Array()
-			for id: String in (doors.index as BodyIndex).candidates(1,bounds): observed.append(int(id))
+			for id: String in doors.candidates(1,bounds): observed.append(int(id))
 			observed.sort()
-			broadphase_equal = broadphase_equal and Array(observed)==expected
+			broadphase_equal = broadphase_equal and Array(observed)==expected and doors.intersects(1,bounds,"")== (not expected.is_empty())
 			matched += expected.size()
 			var a: bool = actual._safe_wait_geometry(x.world,actor,1,point,geometry.geometry,doors)
-			var b: bool = reference._safe_wait_geometry(x.world,actor,1,point,expected_geometry.geometry)
+			var b: bool = reference._safe_wait_geometry(x.world,actor,1,point,expected_geometry.geometry,expected_geometry.doors)
 			safety_equal = safety_equal and a==b
-		observations.append({"species":variant[0],"facing":variant[1],"tested_integer_fractional_edge_touch_and_nearby_origins":origins.size(),"source_doors":doors.rectangles.size()})
-		var spans: Array = doors.spans
-		checks.same_span_owner_reused = bool(checks.get("same_span_owner_reused",true)) and is_same(doors,actual._wait_door_view(x.world,1,spans))
-		# The input here is the complete geometric span declaration, not an
-		# adaptation grant. Changing it must replace the one latest index even
-		# without a global world revision; restoring it does not retain history.
-		var expanded: Array = spans.duplicate(true)
-		expanded[0][1] = int(expanded[0][1])+1
-		var original_rectangles: Array = doors.rectangles.duplicate()
-		var changed: Dictionary = actual._wait_door_view(x.world,1,expanded)
-		var changed_spans: bool = changed.spans==expanded and changed.rectangles!=original_rectangles
-		var restored: Dictionary = actual._wait_door_view(x.world,1,spans)
-		checks.span_change_updates_one_current_view_without_history = bool(checks.get("span_change_updates_one_current_view_without_history",true)) and changed_spans and is_same(doors,changed) and is_same(changed,restored) and restored.spans==spans and restored.rectangles==original_rectangles
+		observations.append({"species":variant[0],"facing":variant[1],"tested_integer_fractional_edge_touch_and_nearby_origins":origins.size(),"source_doors":reference.rectangles.size()})
+		checks.static_door_view_reused = bool(checks.get("static_door_view_reused",true)) and is_same(doors,actual._current_wait_doors(x.world,1))
 	checks.integer_fractional_and_edge_touch_complete_door_order = broadphase_equal and matched>0
 	checks.original_geometry_and_work_rules_equal = safety_equal
 	x.world.facts.actors[BED_USER] = saved_actor

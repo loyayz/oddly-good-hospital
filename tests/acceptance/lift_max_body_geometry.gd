@@ -5,12 +5,12 @@ func _initialize()->void:call_deferred("run")
 func run()->void:
  suite.content=HospitalContent.new()
  var results:Array=[]
- for species:String in ["S53","S59","S63"]:
+ for species:String in ["core:S53","core:S59","core:S63"]:
   var s:HospitalSimulation=suite._fixture();suite._history_height(s,2)
-  var build= suite._command(s,"connector_build",{"definition_id":"VC03","floor_id":1,"cell":[36,72]})
+  var build= suite._command(s,"connector_build",{"definition_id":"core:VC03","floor_id":1,"cell":[36,72]})
   var id:String=suite._connection(s)
   suite._command(s,"connector_extend",{"connection_id":id,"floor_id":2})
-  suite._add_actor(s,"nurse","S49",[52,84],1)
+  suite._add_actor(s,"nurse","core:S49",[52,84],1)
   suite._add_actor(s,"patient",species,[41,83],1)
   suite._add_actor(s,"family",species,[60,84],1)
   var formation:Dictionary=ConvoyTrail.formation(s.space,s.world,"nurse",["nurse","patient"])

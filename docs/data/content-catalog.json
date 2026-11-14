@@ -69,7 +69,7 @@
       "body": {
         "width_m": 1.7,
         "depth_m": 2.0,
-        "height_m": 4.8
+        "height_m": 3.1
       }
     },
     {
@@ -196,7 +196,7 @@
       "body": {
         "width_m": 2.2,
         "depth_m": 2.0,
-        "height_m": 4.2
+        "height_m": 2.83
       }
     },
     {
@@ -953,7 +953,7 @@
       "body": {
         "width_m": 3.1,
         "depth_m": 3.5,
-        "height_m": 3.8
+        "height_m": 3.1
       }
     },
     {
@@ -989,7 +989,7 @@
       "body": {
         "width_m": 0.7,
         "depth_m": 0.7,
-        "height_m": 3.8
+        "height_m": 3.1
       }
     },
     {
@@ -1055,7 +1055,7 @@
       "body": {
         "width_m": 3.4,
         "depth_m": 3.2,
-        "height_m": 6.2
+        "height_m": 3.1
       }
     },
     {
@@ -1119,7 +1119,7 @@
       "body": {
         "width_m": 3.5,
         "depth_m": 3.5,
-        "height_m": 3.2
+        "height_m": 3.1
       }
     },
     {
@@ -3118,7 +3118,7 @@
       "symptom_envelope": {
         "width_m": 3.2,
         "depth_m": 2.8,
-        "height_m": 4.6
+        "height_m": 3.1
       }
     },
     {
@@ -8027,7 +8027,7 @@
       "name": "细高拱门",
       "span_cells": 1,
       "clear_width_m": 1.2,
-      "clear_height_m": 4.8,
+      "clear_height_m": 2.8,
       "price": 90,
       "equipment_class": "door",
       "fit_policy": "automatic"
@@ -8037,7 +8037,7 @@
       "name": "高顶双扇门",
       "span_cells": 2,
       "clear_width_m": 2.7,
-      "clear_height_m": 5.8,
+      "clear_height_m": 3.0,
       "price": 140,
       "equipment_class": "door",
       "fit_policy": "automatic"
@@ -8047,7 +8047,7 @@
       "name": "巨型推拉门",
       "span_cells": 3,
       "clear_width_m": 4.2,
-      "clear_height_m": 4.2,
+      "clear_height_m": 2.6,
       "price": 180,
       "equipment_class": "door",
       "fit_policy": "automatic"
@@ -8057,7 +8057,7 @@
       "name": "巨兽高门",
       "span_cells": 3,
       "clear_width_m": 4.2,
-      "clear_height_m": 7.0,
+      "clear_height_m": 3.2,
       "price": 240,
       "equipment_class": "door",
       "fit_policy": "automatic"
@@ -15894,10 +15894,10 @@
         0,
         1
       ],
-      "use": "nurse_handoff",
+      "use": "nursing_task_display",
       "room_type": null,
       "scene": "护士按实际床位把护理卡摆成小队，忙完一项才合上一张；等待的夹子轻轻立正。",
-      "low_motion_scene": "工作台显示实际待办床位卡片，护士完成上岗整理后卡片归位。",
+      "low_motion_scene": "工作台显示实际待办床位卡片，床边任务完成后对应卡片归位。",
       "operator_pose": "standing_or_rig_equivalent"
     }
   ],
@@ -16610,14 +16610,6 @@
       "once_per_visit": true
     },
     {
-      "id": "HS12",
-      "name": "家属占座",
-      "scene": "来访者坐满病人候诊座位",
-      "resolution": "2秒内响应，身体与附件真实离位后让给能使用该座的患者",
-      "handler": "visitor_seat_conflict",
-      "once_per_visit": true
-    },
-    {
       "id": "HS14",
       "name": "没留意号签",
       "scene": "患者正专注于眼前的小事，号签箭头在原位置展开提醒；不依赖是否安装导览屏。",
@@ -16677,7 +16669,7 @@
       "id": "HS21",
       "name": "交接卡待确认",
       "scene": "接班护士收到一叠会飞的卡片",
-      "resolution": "飞卡演出在原5秒真实床边交接内完成；工作台6秒上岗整理每连续工作段一次，不逐床重复；接班真正完成才转移覆盖",
+      "resolution": "飞卡演出在5秒床边交接内完成；接班完成后转移覆盖",
       "handler": "nursing_handoff",
       "once_per_visit": true
     },
@@ -18857,17 +18849,17 @@
       "cabin_size": null,
       "max_clearance_cells": 1,
       "clear_width_m": 1.4,
-      "clear_height_m": 3,
+      "clear_height_m": 3.2,
       "base_price": 900,
       "extra_stop_price": null,
       "base_stops": 2,
+      "max_passengers": null,
       "max_stops": 2,
       "equipment_class": null,
       "travel_seconds_per_floor": 2.5,
       "boarding_seconds": 0,
       "alighting_seconds": 0,
       "failure_policy": "structural",
-      "max_group_size": 1,
       "front_operation_anchor": [
         0,
         6
@@ -18876,7 +18868,7 @@
       "fit_policy": "automatic"
     },
     {
-      "id": "VC02",
+      "id": "VC03",
       "name": "医用电梯",
       "transit_cues": {
         "queued_scene": "真正入队的通行组保持自己的合法待位，设施上的起点与目标层小牌端端正正，像给短旅行排好队；患者原医疗票号保留。",
@@ -18884,48 +18876,6 @@
         "riding_scene": "方向箭头随真实行程收短，层号只显示出发与目标，像一把很认真工作的折叠尺；一组乘客仍只算一组。",
         "unavailable_scene": "真实故障标明载客仅安全下楼；空车上行接人仍画实际空车方向和维修原因，没有工人在修就不画修好了的勾。",
         "low_motion_scene": "显示当前空载/登舱/乘梯/离舱或故障状态、实际方向和剩余进度，箭头不摆动。"
-      },
-      "kind": "lift",
-      "footprint": [
-        4,
-        4
-      ],
-      "cabin_size": [
-        3,
-        3
-      ],
-      "max_clearance_cells": 2,
-      "clear_width_m": 2.7,
-      "clear_height_m": 3.2,
-      "base_price": 3200,
-      "extra_stop_price": 1200,
-      "base_stops": 2,
-      "max_stops": null,
-      "equipment_class": "utility",
-      "travel_seconds_per_floor": 1,
-      "boarding_seconds": 1.5,
-      "alighting_seconds": 1.5,
-      "failure_policy": "finish_ride_then_descent_only",
-      "max_group_size": 2,
-      "front_operation_anchor": [
-        0,
-        4
-      ],
-      "repair_anchor": [
-        4,
-        4
-      ],
-      "fit_policy": "automatic"
-    },
-    {
-      "id": "VC03",
-      "name": "巨型医用电梯",
-      "transit_cues": {
-        "queued_scene": "真正到齐的一人或患者加护士通行组各守自己的合法待位，原卡片像认真点名的小队，不召来缺席成员。",
-        "empty_scene": "宽宽的小箭头沿真实空车方向去接人，两个舱位保持空着；空载移动不扣两份磨损。",
-        "riding_scene": "舱内真实一人或两人的位置保留，方向小箭头像大号折叠尺收短；空位不补乘客，长颈与承托不穿舱顶。",
-        "unavailable_scene": "真实故障标明载客仅安全下楼，空车仍按实际接人方向显示；保留检修原因，不把巨型舱变成载客上楼通道。",
-        "low_motion_scene": "当前一组的真实人数、方向和余量静态可读，空载时没有乘客影像。"
       },
       "kind": "lift",
       "footprint": [
@@ -18938,17 +18888,17 @@
       ],
       "max_clearance_cells": 3,
       "clear_width_m": 4.2,
-      "clear_height_m": 7,
-      "base_price": 6400,
-      "extra_stop_price": 2800,
+      "clear_height_m": 3.2,
+      "base_price": 3200,
+      "extra_stop_price": 1200,
       "base_stops": 2,
+      "max_passengers": 6,
       "max_stops": null,
       "equipment_class": "utility",
       "travel_seconds_per_floor": 1,
       "boarding_seconds": 1.5,
       "alighting_seconds": 1.5,
       "failure_policy": "finish_ride_then_descent_only",
-      "max_group_size": 2,
       "front_operation_anchor": [
         0,
         7
@@ -19628,7 +19578,7 @@
       "name": "巨型手术室",
       "source_type": "clinical_layout",
       "source_id": "or_giant",
-      "description": "包含3格患者承托与通路的临床布局示例，仍检查真实净高与员工体型。"
+      "description": "包含3格患者承托与通路的临床布局示例，检查真实平面通路与员工体型。"
     },
     {
       "id": "BP06",
@@ -19694,10 +19644,6 @@
         "BP03"
       ],
       "related_content": [
-        {
-          "collection": "vertical_connectors",
-          "definition_id": "VC02"
-        },
         {
           "collection": "vertical_connectors",
           "definition_id": "VC03"
@@ -21641,7 +21587,7 @@
       "name": "关节知己",
       "handler_id": "treatment_success",
       "action": "outpatient",
-      "condition": "T01",
+      "condition": "core:T01",
       "value": 0.02,
       "scene": "先按节拍活动自己的关节，再启动整复机构"
     },
@@ -21931,7 +21877,7 @@
       "name": "梦境熟手",
       "handler_id": "treatment_success",
       "action": "outpatient",
-      "condition": "T07",
+      "condition": "core:T07",
       "value": 0.01,
       "scene": "梦团把漂浮示意泡泡排好，再打开原治疗机构"
     },
@@ -21941,7 +21887,7 @@
       "name": "节律敏感",
       "handler_id": "treatment_success",
       "action": "outpatient",
-      "condition": "T03",
+      "condition": "core:T03",
       "value": 0.01,
       "scene": "音符先给自己定音，随后与机器动作轻轻合拍"
     },
@@ -22091,7 +22037,7 @@
       "name": "轨道条理",
       "handler_id": "treatment_success",
       "action": "outpatient",
-      "condition": "T02",
+      "condition": "core:T02",
       "value": 0.01,
       "scene": "光环上的小刻度顺序对齐，没有伸出身体包络"
     },
@@ -23470,7 +23416,7 @@
       "name": "共振检查",
       "equipment_id": "FUR02",
       "service": "resonance",
-      "unlock": "R11",
+      "unlock": "core:R11",
       "operators": [
         {
           "role": "doctor",
@@ -23738,7 +23684,7 @@
       "id": "FE02",
       "species_id": "S01",
       "label": "长颈鹿",
-      "focus": "躺下后床尾变长，门框需要足够净高。"
+      "focus": "躺下后床尾更长，实际过门时门框随有效高度向上伸展。"
     },
     {
       "id": "FE03",

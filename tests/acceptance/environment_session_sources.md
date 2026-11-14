@@ -25,7 +25,7 @@
 | ENV-SESSION-FLOORS | 原始1/2/40/400层来源，只请求1层时floor_checks只+1且只产生1层bounds；同scope重复无需工作，请求2层仅+1，先前只读快照保持不变。不是合法400层医院。 |
 | ENV-SESSION-EMPTY | 非空暖来源直接raw清空，观察权威空集合后必须丢弃旧索引；同数量新ID在另一设备冷建，原位置不残留。正常通知清空后保留暖owner，20次空观察不访问sources，下一次正式写入无需冷建。 |
 | ENV-SESSION-RESTORE | 同数量session集合替换、正式流式JSON encode/decode、全事实相等、恢复服务冷绑定、同数值身份的不同world、异世界读取不污染父scope、同world完整facts替换。 |
-| ENV-SESSION-WORKERS | 同一真实门诊事实，failed false/true/false；真实线程池分别运行1/4个SampleJob，再经正式consume完成水等串行权限。与串行sample及独立raw完整字段一致，事实和随机流只读、只借用来源、不自建索引。另对真实visit执行生产batch.prepare→consume；仅一个visit时请求4任务按生产规则缩为1，单独如实记录。 |
+| ENV-SESSION-WORKERS | 对同一真实门诊事实切换设备故障，线程池分别运行1个和4个SampleJob。完整地点结果与串行及独立查询一致，复用来源索引，保持事实和随机流只读。另核对生产批次的单地点请求。 |
 | ENV-SESSION-MEASURE | 20条发噪声及60条排除session的原始固定查询输入；1000次暖查询，session visits/builds/layout updates均不增加，每次只检查所请求楼层。耗时只作固定操作诊断，不能称为临床吞吐或游戏帧率。 |
 
 `environment_direct_reference.gd` 是逐条当前事实的原始观察路径；完整解释记录只忽略无业务承诺的排列顺序，不省略字段、数值、来源记录、噪声或只读检查。

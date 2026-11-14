@@ -24,8 +24,8 @@ func _scenario(suite, upgrade: bool, started: bool, key: String) -> Dictionary:
 	var cash: int = HospitalLedger.balance(f.w)
 	var id: String = ""
 	if upgrade:
-		f.w.facts.research.append("R12")
-		var accepted: CommandResult = suite._command(f,"upgrade_order",{"facility_id":"ops_machine","target_level":1})
+		f.w.facts.research.append("core:R12")
+		var accepted: CommandResult = suite._command(f,"machine_upgrade",{"facility_id":"ops_machine","target_level":1})
 		if not accepted.accepted: return {"ok":false,"reason":accepted.reason}
 		id = accepted.changed_ids[0]
 	else:
@@ -80,7 +80,7 @@ func _scenario(suite, upgrade: bool, started: bool, key: String) -> Dictionary:
 	if started:
 		# Re-place while the old worker is still leaving. The old ownership must
 		# not be revived or confused with the new contractor for the same order.
-		same_order = suite._place(restored,"ops_machine","M09",[46,80],"","ops_machine") and _order(restored,id,upgrade).phase=="queued" and _progress(_order(restored,id,upgrade),upgrade)==before
+		same_order = suite._place(restored,"ops_machine","core:M09",[46,80],"","ops_machine") and _order(restored,id,upgrade).phase=="queued" and _progress(_order(restored,id,upgrade),upgrade)==before
 		suite._work_tick(restored,"maintenance")
 		replacement_worker = _order(restored,id,upgrade).worker_id
 		reissued = not replacement_worker.is_empty() and replacement_worker!=worker_id and _progress(_order(restored,id,upgrade),upgrade)==before
@@ -92,7 +92,7 @@ func _scenario(suite, upgrade: bool, started: bool, key: String) -> Dictionary:
 	var departed: bool = restored.w.facts.maintenance.contractors[worker_id].phase=="departed" and restored.w.facts.actors[worker_id].location.kind=="outside" and int(progress.contributions.get(worker_id,0))==int(before.completed) and (started or progress==before)
 	validations.append(restored.w.validate(suite._content))
 	if not started:
-		same_order = suite._place(restored,"ops_machine","M09",[46,80],"","ops_machine") and _order(restored,id,upgrade).phase=="queued" and _progress(_order(restored,id,upgrade),upgrade)==before
+		same_order = suite._place(restored,"ops_machine","core:M09",[46,80],"","ops_machine") and _order(restored,id,upgrade).phase=="queued" and _progress(_order(restored,id,upgrade),upgrade)==before
 		suite._work_tick(restored,"maintenance")
 		replacement_worker = _order(restored,id,upgrade).worker_id
 		reissued = not replacement_worker.is_empty() and replacement_worker!=worker_id and _progress(_order(restored,id,upgrade),upgrade)==before

@@ -13,37 +13,37 @@ func run(t, database: HospitalContent, checkpoint_cache: RefCounted) -> void:
 
 func _index() -> Dictionary:
 	var ctx: Dictionary = _research_context(false,false)
-	var start: CommandResult = _start(ctx,"R12",{"allow_waiting":true})
-	var first: Dictionary = ctx.research.active_job(ctx.world,"R12")
+	var start: CommandResult = _start(ctx,"core:R12",{"allow_waiting":true})
+	var first: Dictionary = ctx.research.active_job(ctx.world,"core:R12")
 	if not start.accepted or first.is_empty(): return {"ok":false,"start":start.to_record()}
 	var readonly: Dictionary = ctx.world.freeze()
 	var calls: int = 0
 	var current: bool = true
 	for _query: int in 32:
-		current = current and ctx.research.active_job(ctx.world,"R12").id==first.id and is_same(ctx.research.rewards(ctx.world,"R12"),first.rewards)
+		current = current and ctx.research.active_job(ctx.world,"core:R12").id==first.id and is_same(ctx.research.rewards(ctx.world,"core:R12"),first.rewards)
 		calls += 2
 	var query_readonly: bool = readonly==ctx.world.freeze()
 	current = current and query_readonly
-	var pause: CommandResult = ctx.research.execute(ctx.world,"research_pause",{"research_id":"R12"})
-	var paused: bool = ctx.research.active_job(ctx.world,"R12").state=="paused"
-	var resume: CommandResult = ctx.research.execute(ctx.world,"research_resume",{"research_id":"R12"})
-	var resumed: bool = ctx.research.active_job(ctx.world,"R12").state=="waiting"
-	var cancel: CommandResult = ctx.research.execute(ctx.world,"research_cancel",{"research_id":"R12"})
-	var removed: bool = ctx.research.active_job(ctx.world,"R12").is_empty()
-	var restart: CommandResult = _start(ctx,"R12",{"allow_waiting":true})
-	var second: Dictionary = ctx.research.active_job(ctx.world,"R12")
+	var pause: CommandResult = ctx.research.execute(ctx.world,"research_pause",{"research_id":"core:R12"})
+	var paused: bool = ctx.research.active_job(ctx.world,"core:R12").state=="paused"
+	var resume: CommandResult = ctx.research.execute(ctx.world,"research_resume",{"research_id":"core:R12"})
+	var resumed: bool = ctx.research.active_job(ctx.world,"core:R12").state=="waiting"
+	var cancel: CommandResult = ctx.research.execute(ctx.world,"research_cancel",{"research_id":"core:R12"})
+	var removed: bool = ctx.research.active_job(ctx.world,"core:R12").is_empty()
+	var restart: CommandResult = _start(ctx,"core:R12",{"allow_waiting":true})
+	var second: Dictionary = ctx.research.active_job(ctx.world,"core:R12")
 	if second.is_empty(): return {"ok":false,"restart":restart.to_record()}
 	var records: Dictionary = ctx.world.facts.research_jobs
 	# Same-size collection replacement must return the current frozen record,
 	# even though values and identities intentionally remain business-equivalent.
 	ctx.world.facts.research_jobs = records.duplicate(true)
-	var replacement: bool = is_same(ctx.research.rewards(ctx.world,"R12"),ctx.world.facts.research_jobs[second.id].rewards) and not is_same(ctx.research.rewards(ctx.world,"R12"),second.rewards)
+	var replacement: bool = is_same(ctx.research.rewards(ctx.world,"core:R12"),ctx.world.facts.research_jobs[second.id].rewards) and not is_same(ctx.research.rewards(ctx.world,"core:R12"),second.rewards)
 	var source: Dictionary = ctx.world.facts.research_jobs
 	source[second.id] = source[second.id].duplicate(true)
 	ctx.world.fact_record_changed("research_jobs",second.id)
-	var in_place: bool = is_same(ctx.research.rewards(ctx.world,"R12"),source[second.id].rewards)
+	var in_place: bool = is_same(ctx.research.rewards(ctx.world,"core:R12"),source[second.id].rewards)
 	var restored: WorldState = WorldState.new(ctx.world.freeze())
-	var restored_current: bool = is_same(ctx.research.rewards(restored,"R12"),restored.facts.research_jobs[second.id].rewards)
+	var restored_current: bool = is_same(ctx.research.rewards(restored,"core:R12"),restored.facts.research_jobs[second.id].rewards)
 	# Emptying a collection is a standalone index lifecycle boundary. No job is
 	# run or completed in this copy; the actual paid source remains untouched.
 	var observer: RefCounted = Jobs.new()

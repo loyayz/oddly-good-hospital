@@ -18,7 +18,30 @@ class TraceAreas extends HospitalPublicAreas:
 		var result: bool=super.safe_wait(world,actor_id,floor_id,cell,geometry)
 		space.events.append({"kind":"safe","cell":cell.duplicate(),"result":result})
 		return result
+	func _safe_wait_at(world: WorldState, actor_id: String, floor_id: int, point: Vector2i, origin: Vector2, actor: Dictionary, geometry: Dictionary) -> bool:
+		var result: bool=super._safe_wait_at(world,actor_id,floor_id,point,origin,actor,geometry)
+		space.events.append({"kind":"safe","cell":[point.x,point.y],"result":result})
+		return result
 class ReferenceAreas extends TraceAreas:
+	func nearby_waiting_point(world: WorldState, actor_id: String, keep_safe_position: bool = false) -> Dictionary:
+		var location: Dictionary = world.facts.actors[actor_id].location
+		if location.kind!="floor": return {}
+		var floor_id: int = int(location.floor_id)
+		if keep_safe_position and safe_wait(world,actor_id,floor_id,location.cell): return {}
+		var origin: Vector2 = ConvoyTrail.point(location.cell)
+		var center: Vector2i = Vector2i(origin.floor())
+		var points: Array[Vector2i] = []
+		for y: int in range(-3,4):
+			for x: int in range(-3,4):
+				var point: Vector2i = center+Vector2i(x,y)
+				if origin.distance_to(Vector2(point))<=3.0 and space.room_use.public_point(world,floor_id,point):
+					points.append(point)
+		_sort_floor_waiting_points(points,origin)
+		for point: Vector2i in points:
+			var cell: Array = [point.x,point.y]
+			if safe_wait(world,actor_id,floor_id,cell) and space.can_reach(world,actor_id,floor_id,cell):
+				return {"floor_id":floor_id,"cell":cell}
+		return {}
 	func _sort_floor_waiting_points(points: Array, origin: Vector2) -> void:
 		before=points.duplicate()
 		points.sort_custom(func(a: Vector2i,b: Vector2i)->bool:
@@ -37,24 +60,20 @@ class SortAdapter extends RefCounted:
 		areas._sort_floor_waiting_points(points,origin)
 class CountAreas extends HospitalPublicAreas:
 	static var calls: int=0
-	func floor_waiting_point(world: WorldState, actor_id: String) -> Dictionary:
+	func nearby_waiting_point(world: WorldState, actor_id: String, keep_safe_position: bool = false) -> Dictionary:
 		calls+=1
-		return super.floor_waiting_point(world,actor_id)
+		return super.nearby_waiting_point(world,actor_id,keep_safe_position)
 class CountPhase extends Phase:
 	func _areas(staff: Dictionary={}) -> Dictionary:
-		var x: Dictionary=_fixture(staff)
-		for entry: Array in [["west",34],["east",48]]:
-			HospitalFactory._add_room(x.world,{"id":entry[0],"type":"toilet" if entry[0]=="west" else "rest","anchor":[entry[1],66],"size":[10,12],"door":{"definition_id":"DR04","offset":3}},_content)
-			_facility(x,str(entry[0])+"_chair","FUR09",[int(entry[1])+2,68],str(entry[0]))
-		x.world.touch()
+		var x: Dictionary=super._areas(staff)
 		x.space.public_areas=CountAreas.new(x.space)
 		return x
 class CurrentBoundary extends Boundary:
 	func _areas(staff: Dictionary={}) -> Dictionary:
 		var x: Dictionary=_fixture(staff)
 		for entry: Array in [["west",34],["east",48]]:
-			HospitalFactory._add_room(x.world,{"id":entry[0],"type":"toilet" if entry[0]=="west" else "rest","anchor":[entry[1],66],"size":[10,12],"door":{"definition_id":"DR04","offset":3}},_content)
-			_facility(x,str(entry[0])+"_chair","FUR09",[int(entry[1])+2,68],str(entry[0]))
+			HospitalFactory._add_room(x.world,{"id":entry[0],"type":"core:toilet" if entry[0]=="west" else "core:rest","anchor":[entry[1],66],"size":[10,12],"door":{"definition_id":"core:DR04","offset":3}},_content)
+			_facility(x,str(entry[0])+"_chair","core:FUR09",[int(entry[1])+2,68],str(entry[0]))
 		x.world.touch()
 		x.space.public_areas=CountAreas.new(x.space)
 		return x
@@ -62,14 +81,14 @@ class CurrentBoundary extends Boundary:
 		var rows: Array = []
 		for foreign: bool in [false,true]:
 			var x: Dictionary = _areas()
-			_facility(x,"toilet","FUR07",[39,68],"west")
+			_facility(x,"toilet","core:FUR07",[39,68],"west")
 			var visit: Dictionary = _visit(x,"waypoint",[37,78])
 			var actor: Dictionary = x.world.facts.actors[visit.actor_id]
 			var blocker: Dictionary = actor.duplicate(true)
 			blocker.id="waypoint_blocker";blocker.name="waypoint_blocker";blocker.location.cell=[42,90]
 			x.world.facts.actors[blocker.id]=blocker;x.space.sync_actor(x.world,blocker.id);x.world.touch(false)
 			var unsafe: bool = not x.space.public_areas.safe_wait(x.world,actor.id,1,actor.location.cell)
-			x.l._begin_need(x.world,visit)
+			x.l._begin_need(x.world,visit,"toilet")
 			var need: Dictionary = x.world.facts.waiting_life.needs[visit.id]
 			var start: int = int(need.started_tick)
 			x.world.facts.sim_tick=start+451
@@ -166,12 +185,15 @@ func _query(label: String, world: WorldState, actor: String, actual: TraceSpace,
 	reference.public_areas.before=[];reference.public_areas.after=[]
 	var frozen: Dictionary=world.freeze()
 	var validation: String=world.validate(content)
-	var a: Dictionary=actual.public_areas.floor_waiting_point(world,actor)
+	var a: Dictionary=actual.public_areas.nearby_waiting_point(world,actor)
 	var mid: bool=world.freeze()==frozen
-	var b: Dictionary=reference.public_areas.floor_waiting_point(world,actor)
+	var b: Dictionary=reference.public_areas.nearby_waiting_point(world,actor)
 	var same: bool=actual.public_areas.before==reference.public_areas.before and actual.public_areas.after==reference.public_areas.after and actual.events==reference.events and a==b
 	var short_circuit: bool=_trace_valid(actual.public_areas.after,actual.events,a,int(world.facts.actors[actor].location.floor_id))
 	var row: Dictionary={"case":label,"ok":validation.is_empty() and same and short_circuit and mid and world.freeze()==frozen,"validation":validation,"full_order_and_call_trace_equal":same,"short_circuit":short_circuit,"world_rng_unchanged":mid and world.freeze()==frozen,"count":actual.public_areas.after.size(),"events":actual.events.duplicate(true),"returned":a}
+	var standing: Dictionary=actual.public_areas.nearby_waiting_point(world,actor,true)
+	row.keeps_safe_position=standing==reference.public_areas.nearby_waiting_point(world,actor,true) and world.freeze()==frozen
+	row.ok=row.ok and row.keeps_safe_position
 	_expect(row.ok,label)
 	return row
 func _inputs(manifest: Dictionary, sequence_only: bool) -> Array:
@@ -201,17 +223,25 @@ func _inputs(manifest: Dictionary, sequence_only: bool) -> Array:
 	return rows
 func _fixture_queries() -> Array:
 	var fixture:=CountPhase.new();fixture._content=content
-	var x: Dictionary=fixture._areas()
-	var visit: Dictionary=fixture._visit(x,"public_order",[38,90])
+	var x: Dictionary=fixture._fixture()
+	for entry: Array in [["west",34],["east",48]]:
+		HospitalFactory._add_room(x.world,{"id":entry[0],"type":"core:toilet" if entry[0]=="west" else "core:rest","anchor":[entry[1],66],"size":[10,12],"door":{"definition_id":"core:DR04","offset":3}},content)
+		fixture._facility(x,str(entry[0])+"_chair","core:FUR09",[int(entry[1])+2,68],str(entry[0]))
+	x.world.touch()
+	var visit: Dictionary=fixture._visit(x,"public_order",[39,72])
 	var a:=TraceSpace.new(content);a.public_areas=TraceAreas.new(a)
 	var b:=TraceSpace.new(content);b.public_areas=ReferenceAreas.new(b)
 	var rows: Array=[_query("room_public_before",x.world,visit.actor_id,a,b)]
-	x.world.facts.rooms.west.kind="doctor_office";x.world.touch()
-	rows.append(_query("room_public_to_private",x.world,visit.actor_id,a,b))
-	x.world.facts.rooms.west.kind="rest";x.world.touch()
+	x.world.facts.rooms.west.kind="core:doctor_office";x.world.touch()
+	var pending: Dictionary=_query("room_public_to_private",x.world,visit.actor_id,a,b)
+	var far: Array=[38,90]
+	var distant_safe: bool=a.room_use.public_point(x.world,1,Vector2i(far[0],far[1])) and a.public_areas.safe_wait(x.world,visit.actor_id,1,far) and a.can_reach(x.world,visit.actor_id,1,far)
+	pending.ok=pending.ok and pending.returned.is_empty() and pending.events.is_empty() and distant_safe
+	pending.distant_point_safe=distant_safe
+	_expect(pending.ok,"no distant fallback when the vicinity has no public stop")
+	rows.append(pending)
+	x.world.facts.rooms.west.kind="core:rest";x.world.touch()
 	rows.append(_query("room_public_restored",x.world,visit.actor_id,a,b))
-	# Existing complete upper-floor ownership facts are supplied by captured
-	# inputs; assert those inputs exercise derived floor_plots in the report.
 	x.a.dispose()
 	return rows
 func _derived_floor() -> Dictionary:
@@ -229,11 +259,10 @@ func _derived_floor() -> Dictionary:
 	var plots: Array=HospitalSpace.floor_plots(x.world,2)
 	row.owned_plots=plots
 	row.has_override=x.world.facts.floors.overrides.has("2")
-	row.independent_expected_public_points=plots.size()*1024
+	row.independent_expected_public_points=29
 	row.public_enumeration_correct=not row.has_override and not plots.is_empty() and row.count==row.independent_expected_public_points
-	row.original_comparator_same_omission=row.count==0 and b.public_areas.after.is_empty()
 	row.ok=row.ok and row.public_enumeration_correct
-	_expect(row.ok,"derived public floor independently complete")
+	_expect(row.ok,"complete nearby candidates on a derived public floor")
 	x.a.dispose()
 	return row
 func _run() -> void:
@@ -255,7 +284,7 @@ func _run() -> void:
 		rows=[_derived_floor()]
 	elif mode=="flow":
 		var phase:=CountPhase.new();phase._content=content;phase._case_74(self)
-		check("STAFF-74-floor-fallback-hit",CountAreas.calls>0,{"calls":CountAreas.calls})
+		check("STAFF-74-nearby-fallback-hit",CountAreas.calls>0,{"calls":CountAreas.calls})
 		var boundary:=CurrentBoundary.new();boundary._content=content
 		var row: Dictionary=boundary._fallback_waypoint();rows.append(row);_expect(row.ok,row.case)
 		rows.append_array(checks)

@@ -2,6 +2,7 @@ extends RefCounted
 
 const ClinicalStep = preload("res://tests/acceptance/clinical_step.gd")
 const CheckpointIdentity = preload("res://tests/acceptance/checkpoint_identity.gd")
+const AmenityInput = preload("res://tests/acceptance/amenity_input.gd")
 
 var _cache: RefCounted
 var _content: HospitalContent
@@ -18,7 +19,7 @@ func _dispose_simulations() -> void:
 		simulation.dispose()
 	_simulations.clear()
 
-func _context(surgical: bool = false, c_profile: bool = false, chairs: bool = true, initial_guidance_cell: Array = [], capture_events: bool = false, team_floor: int = 1, or_floor: int = 1, initial_bed_grade: int = 0) -> Dictionary:
+func _context(surgical: bool = false, c_profile: bool = false, chairs: bool = true, initial_guidance_cell: Array = [], capture_events: bool = false, team_floor: int = 1, or_floor: int = 1, initial_bed_grade: int = 0, start_at_night: bool = false) -> Dictionary:
 	_fixture_sequence += 1
 	var world: WorldState = HospitalFactory.create(HospitalSnapshots.uuid(),"临床验收%04d"%_fixture_sequence,true,_content)
 	var doctors: Array = []
@@ -26,8 +27,7 @@ func _context(surgical: bool = false, c_profile: bool = false, chairs: bool = tr
 		var staff: Dictionary = world.facts.staff[id]
 		if staff.role=="doctor": doctors.append(id)
 		if staff.role in ["doctor","nurse"]:
-			if staff.role=="nurse": staff.base_prepared = false
-			staff.personality_id = "DP05"
+			staff.personality_id = "core:DP05"
 			staff.schedule = _schedule("outpatient" if staff.role=="doctor" else "work")
 	for index: int in doctors.size():
 		var doctor: Dictionary = world.facts.staff[doctors[index]]
@@ -45,50 +45,55 @@ func _context(surgical: bool = false, c_profile: bool = false, chairs: bool = tr
 			world.facts.research.append(definition.id)
 	if not chairs:
 		for id: String in world.ids("facilities"):
-			if world.facts.facilities[id].definition_id=="FUR09": world.facts.facilities.erase(id)
+			if world.facts.facilities[id].definition_id=="core:FUR09": world.facts.facilities.erase(id)
 	if surgical:
 		var top_floor: int=maxi(team_floor,or_floor)
 		if top_floor>1:
-			world.facts.floors.height_intervals=[{"first":1,"last":top_floor,"height_m":float(_content.balance.floors.clear_height_m)}]
-			world.facts.floors.completed_top_floor={HospitalSpace.plot_key([1,2]):top_floor}
+
+			# The full returning convoy needs an open landing north of the dormitory.
+			world.facts.floors.overrides["1"].plots.append([1,1])
+			world.facts.floors.completed_top_floor={HospitalSpace.plot_key([1,1]):top_floor,HospitalSpace.plot_key([1,2]):top_floor}
 			for floor_id: int in range(2,top_floor+1):
-				world.facts.floors.overrides[str(floor_id)]={"plots":[[1,2]],"blocked":[],"wall_edges":[],"doors":[],"paths":[]}
-			world.facts.connectors["clin_lift"]={"id":"clin_lift","definition_id":"VC02","first_floor":1,"last_floor":top_floor,"cell":[57,66],"footprint":[4,4],"rotation":0,"anchor":[58,70],"repair_cell":[56,67],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
-			LiftController.ensure(world.facts.connectors.clin_lift)
+				world.facts.floors.overrides[str(floor_id)]={"plots":[[1,1],[1,2]],"blocked":[],"wall_edges":[],"doors":[],"paths":[]}
+			world.facts.connectors["clin_lift"]={"id":"clin_lift","definition_id":"core:VC03","first_floor":1,"last_floor":top_floor,"cell":[56,59],"footprint":[7,7],"rotation":0,"anchor":[56,66],"repair_cell":[63,66],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
+			LiftController.initialize(world.facts.connectors.clin_lift)
 		_add_layout(world,"or_standard","clin_or",[33,65],or_floor)
 		_add_layout(world,"ward_two_beds","clin_ward",[45,65])
-		_add_worker(world,"clin_surgeon","doctor",[34,75],"surgery",{"diagnosis":1,"treatment":1,"care":0,"surgery":2},"DT02","clin_or")
-		_add_worker(world,"clin_anesthesia","doctor",[38,75],"surgery",{"diagnosis":1,"treatment":1,"care":0,"surgery":2},"DT02","clin_or")
-		_add_worker(world,"clin_or_nurse","nurse",[42,75],"work",{"diagnosis":1,"treatment":0,"care":1,"surgery":1},"DT01","clin_or")
+		_add_worker(world,"clin_surgeon","doctor",[34,75],"surgery",{"diagnosis":1,"treatment":1,"care":0,"surgery":2},"core:DT02","clin_or")
+		_add_worker(world,"clin_anesthesia","doctor",[38,75],"surgery",{"diagnosis":1,"treatment":1,"care":0,"surgery":2},"core:DT02","clin_or")
+		_add_worker(world,"clin_or_nurse","nurse",[42,75],"work",{"diagnosis":1,"treatment":0,"care":1,"surgery":1},"core:DT01","clin_or")
 		world.facts.staff.clin_or_nurse.certificates = ["q_or","q_ward"]
-		_add_worker(world,"clin_cover","nurse",[46,72],"work",{"diagnosis":1,"treatment":0,"care":1,"surgery":0},"DT01","clin_ward")
+		_add_worker(world,"clin_cover","nurse",[46,72],"work",{"diagnosis":1,"treatment":0,"care":1,"surgery":0},"core:DT01","clin_ward")
 		# Keep the original worker and physical load; the former compulsory
 		# round doctor now follows the ordinary office-idle rule.
 		_add_worker(world,"clin_round","doctor",[51,72],"outpatient",{"diagnosis":2,"treatment":1,"care":0,"surgery":0})
 		if team_floor>1:
 			# Declared built hospital and initial spawn, before simulation exists.
 			# All subsequent connector travel and gathering remain real work.
-			# OR nursing keeps its existing same-floor workbench rule. Move the
-			# original public base into this initial floor; do not add a base or
-			# prefill preparation. Floor one keeps the original ward workbench.
-			world.facts.facilities.nurse_workbench.floor_id = team_floor
 			for index: int in 3:
 				world.facts.actors[["clin_surgeon","clin_anesthesia","clin_or_nurse"][index]].location = {"kind":"floor","floor_id":team_floor,"cell":[54+index*2,72],"height_m":0.0}
 	if initial_bed_grade>0:
 		assert(world.sim_tick==0,"Declare initial equipment before its first real step")
-		for id: String in world.facility_ids("EQ05"):
+		for id: String in world.facility_ids("core:EQ05"):
 			world.facts.facilities[id].grade=initial_bed_grade
 			world.facts.facilities[id].upgrade_level=initial_bed_grade
+	if start_at_night:
+		# The initial hospital opens on the night shift. Staff work this night
+		# and the following morning, with the middle shift reserved for rest.
+		world.facts.sim_tick = WorldState.TICKS_PER_DAY-3500
+		for staff: Dictionary in world.facts.staff.values():
+			if staff.role not in ["doctor","nurse"]: continue
+			var middle: Dictionary = staff.schedule[1]
+			staff.schedule[1] = staff.schedule[2]
+			staff.schedule[2] = middle
 	var simulation: HospitalSimulation = HospitalSimulation.new(world,_content)
 	_simulations.append(simulation)
 	var c: Dictionary = {"sim":simulation,"world":world,"serial":0,"visit_id":"","doctors":doctors,"started":{},"group_seen":false,"beats":{},"errors":[],"fixture_ready":true}
 	c.capture_events = capture_events
 	c.event_log = []
-	c.nursing_handoff_ticks = {}
-	c.nursing_handoff_not_at_base = []
-	_command(c,"set_intake_open",{"open":false})
+	_command(c,"arrivals_intake",{"open":false})
 	_command(c,"tutorial_set_enabled",{"enabled":false})
-	_command(c,"set_auto_restock",{"enabled":false})
+	_command(c,"supply_auto",{"enabled":false})
 	_fixture_arrival_plan(world)
 	_fixture_preflight(c,c_profile,surgical)
 	if not initial_guidance_cell.is_empty():
@@ -105,36 +110,36 @@ func _context(surgical: bool = false, c_profile: bool = false, chairs: bool = tr
 	return c
 
 func _fixture_preflight(c: Dictionary, c_profile: bool, surgical: bool) -> void:
-	var binding_id: String = "B_S22_D14_M14" if c_profile else "B_S13_D09_M09"
-	var disease_id: String = "D14" if c_profile else "D09"
+	var binding_id: String = "core:B_S22_D14_M14" if c_profile else "core:B_S13_D09_M09"
+	var disease_id: String = "core:D14" if c_profile else "core:D09"
 	var binding: Dictionary = _content.definition("treatment_bindings",binding_id)
 	var disease: Dictionary = _content.definition("diseases",disease_id)
 	var routine: Dictionary = _content.definition("treatment_routines",str(binding.get("routine_id","")))
-	var plan: Dictionary = _content.definition("treatment_plans","P_"+disease_id+"_COMMON")
+	var plan: Dictionary = _content.definition("treatment_plans","core:P_"+str(disease_id).get_slice(":",1)+"_COMMON")
 	var missing: Array = []
 	if binding.is_empty() or binding.get("disease_id","")!=disease_id or _content.definition("species",str(binding.get("species_id",""))).is_empty(): missing.append("病例、种族或疾病绑定不完整："+binding_id)
 	if disease.is_empty() or routine.is_empty() or plan.get("disease_id","")!=disease_id or _content.definition("treatment_protocols",str(plan.get("protocol_id",""))).is_empty(): missing.append("疾病、治疗流程或常规协议定义不完整")
-	if routine.get("equipment_id","")!="M09": missing.append("本病例的权威治疗主体不是预期M09")
+	if routine.get("equipment_id","")!="core:M09": missing.append("本病例的权威治疗主体不是预期M09")
 	if not HospitalResearch.disease_unlocked(c.world,_content,disease_id): missing.append("本病例研究尚未完成："+disease_id)
-	var required: Array = ["SE01","FUR02","M09"]
-	if surgical: required.append_array(["EQ01","EQ05","SE06"])
+	var required: Array = ["core:SE01","core:FUR02","core:M09"]
+	if surgical: required.append_array(["core:EQ01","core:EQ05","core:SE06"])
 	for definition_id: String in required:
 		var placed: bool = false
 		for facility: Dictionary in c.world.facts.facilities.values():
 			if facility.definition_id!=definition_id or bool(facility.failed): continue
-			if definition_id!="EQ01" and int(facility.floor_id)!=1: continue
+			if definition_id!="core:EQ01" and int(facility.floor_id)!=1: continue
 			var room_id: String = str(facility.get("room_id",""))
-			if definition_id in ["FUR02","M09","EQ01","EQ05"] and not c.world.facts.rooms.has(room_id): continue
+			if definition_id in ["core:FUR02","core:M09","core:EQ01","core:EQ05"] and not c.world.facts.rooms.has(room_id): continue
 			placed = true
 		if not placed: missing.append("缺少实际摆放且有合法房间的设施："+definition_id)
-	var research_ids: Array = ["R11"] if c_profile else []
-	if surgical: research_ids.append_array(["R33","R34"])
+	var research_ids: Array = ["core:R11"] if c_profile else []
+	if surgical: research_ids.append_array(["core:R33","core:R34"])
 	for research_id: String in research_ids:
 		if not research_id in c.world.facts.research: missing.append("缺少正式前置研究："+research_id)
 	if surgical:
 		var adapter_found: bool = false
 		for adapter: Dictionary in _content.catalog.surgical_adapters:
-			if adapter.binding_id==binding_id and adapter.plan_id=="P_"+disease_id+"_SURGERY": adapter_found = true
+			if adapter.binding_id==binding_id and adapter.plan_id=="core:P_"+str(disease_id).get_slice(":",1)+"_SURGERY": adapter_found = true
 		if not adapter_found: missing.append("缺少本病例的正式手术适配")
 	c.fixture_preflight = {"hospital_id":c.world.hospital_id,"binding_id":binding_id,"required_equipment":required,"missing":missing}
 	if not missing.is_empty(): _fixture_failure(c,c.fixture_preflight)
@@ -161,13 +166,12 @@ func _fixture_arrival_plan(world: WorldState) -> void:
 func _schedule(kind: String, rooms: Array = []) -> Array:
 	return [{"kind":kind,"pools":rooms.duplicate(),"locked":false},{"kind":kind,"pools":rooms.duplicate(),"locked":false},{"kind":"rest","pools":[],"locked":false}]
 
-func _add_worker(world: WorldState, id: String, role: String, position: Array, duty: String, abilities: Dictionary, title: String = "DT01", room_id: String = "") -> void:
+func _add_worker(world: WorldState, id: String, role: String, position: Array, duty: String, abilities: Dictionary, title: String = "core:DT01", room_id: String = "") -> void:
 	HospitalFactory._add_staff(world,id,id,role,position,_content)
 	var staff: Dictionary = world.facts.staff[id]
 	staff.abilities = abilities.duplicate(true)
 	staff.title_id = title if role=="doctor" else ""
-	if role=="nurse": staff.base_prepared = false
-	staff.personality_id = "DP05"
+	staff.personality_id = "core:DP05"
 	staff.schedule = _schedule(duty,[] if room_id.is_empty() else [room_id])
 	staff.on_shift = duty!="rest"
 
@@ -187,18 +191,18 @@ func _add_layout(world: WorldState, layout_id: String, room_id: String, origin: 
 		HospitalFactory._add_facility(world,{"id":id,"definition_id":item.definition_id,"anchor":cell,"size":definition.footprint,"room_id":room_id},_content)
 		var facility: Dictionary = world.facts.facilities[id]
 		facility.floor_id=floor_id
-		if item.definition_id=="EQ01":
+		if item.definition_id=="core:EQ01":
 			facility.patient_cell = _layout_point(layout,"patient_staging",origin)
 			facility.operator_cells = [_layout_point(layout,"surgeon",origin),_layout_point(layout,"anesthetist",origin),_layout_point(layout,"nurse",origin)]
 			facility.repair_cell = [int(origin[0])+int(layout.repair_points[0][0]),int(origin[1])+int(layout.repair_points[0][1])]
-		elif item.definition_id=="EQ05":
+		elif item.definition_id=="core:EQ05":
 			bed_index += 1
 			facility.patient_cell = _layout_point(layout,"patient_staging_"+str(bed_index),origin)
 			var care: Array = _layout_point(layout,"care_"+str(bed_index),origin)
 			# The second doctor's point remains in the one-cell aisle, inside this ward.
 			facility.operator_cells = [care,[int(origin[0])+4,int(origin[1])+(1 if bed_index==1 else 3)]]
 			facility.repair_cell = [int(origin[0])+int(layout.repair_points[bed_index-1][0]),int(origin[1])+int(layout.repair_points[bed_index-1][1])]
-		elif item.definition_id=="SE06":
+		elif item.definition_id=="core:SE06":
 			facility.operator_cells = [_layout_point(layout,"nurse_base",origin)]
 
 func _layout_point(layout: Dictionary, kind: String, origin: Array) -> Array:
@@ -210,9 +214,9 @@ func _command(c: Dictionary, kind: String, payload: Dictionary) -> CommandResult
 	c.serial = int(c.serial)+1
 	return c.sim.apply(GameCommand.new("clinical_command_"+str(c.serial),c.world.hospital_id,c.world.revision,kind,BusinessPayload.new(payload)))
 
-func _arrive(c: Dictionary, binding: String = "B_S13_D09_M09", plan: String = "P_D09_COMMON", allow_visitors: bool = false) -> bool:
+func _arrive(c: Dictionary, binding: String = "core:B_S13_D09_M09", plan: String = "core:P_D09_COMMON", allow_visitors: bool = false) -> bool:
 	if not bool(c.get("fixture_ready",true)): return false
-	var result: CommandResult = _command(c,"clinical_arrive",{"arrival_key":"patient-"+str(c.serial),"binding_id":binding,"requested_plan_id":plan,"personality_id":"PP01","expression":"clear"})
+	var result: CommandResult = _command(c,"clinical_arrive",{"arrival_key":"patient-"+str(c.serial),"binding_id":binding,"requested_plan_id":plan,"personality_id":"core:PP01","expression":"clear"})
 	if not result.accepted:
 		_fixture_failure(c,{"hospital_id":c.world.hospital_id,"binding_id":binding,"formal_arrival_readiness":result.to_record()})
 		return false
@@ -223,22 +227,7 @@ func _arrive(c: Dictionary, binding: String = "B_S13_D09_M09", plan: String = "P
 func _tick(c: Dictionary) -> void:
 	if not bool(c.get("fixture_ready",true)): return
 	_fixture_arrival_plan(c.world)
-	var before_bases: Dictionary = {}
-	if c.get("capture_events",false):
-		for id: String in c.world.ids("staff"):
-			if c.world.facts.staff[id].role=="nurse": before_bases[id] = c.world.facts.staff[id].get("base_task",{}).duplicate(true)
 	var result: TickResult = ClinicalStep.step(c.sim) if c.get("clinical_scenario",false) else c.sim.step()
-	for id: String in before_bases:
-		var before: Dictionary = before_bases[id]
-		var after: Dictionary = c.world.facts.staff[id].get("base_task",{})
-		var delta: int = 0
-		var facility_id: String = str(after.get("facility_id",before.get("facility_id","")))
-		if before.is_empty() and not after.is_empty(): delta = 60-int(after.remaining_ticks)
-		elif not before.is_empty(): delta = int(before.remaining_ticks)-int(after.get("remaining_ticks",0)) if not after.is_empty() or c.world.facts.staff[id].get("base_prepared",false) else 0
-		if delta>0:
-			c.nursing_handoff_ticks[id] = int(c.nursing_handoff_ticks.get(id,0))+delta
-			var layout: Dictionary = c.sim.space.facility_layout(c.world,facility_id)
-			if layout.is_empty() or not c.sim.space.at(c.world,id,int(layout.floor_id),layout.operator_cells[0]): c.nursing_handoff_not_at_base.append({"staff_id":id,"tick":c.world.sim_tick})
 	for event: SimEvent in result.facts:
 		if c.get("capture_events",false) and event.kind!="tick_completed": c.event_log.append(event.to_record())
 		if event.kind=="service_started":
@@ -320,8 +309,8 @@ func _checkpoint_recipes() -> Dictionary:
 	var recipes: Dictionary = {
 		"gp_started":{"generator":"_gp_checkpoint","condition":{"phase":"gp"}},
 		"c_diagnosed":{"generator":"_diagnosis_state","arguments":[false],"condition":{"diagnosed":true}},
-		"surgery_queue":{"generator":"_surgery_queue","arguments":[false],"condition":{"phase":"wait_surgery","stay_phase":"waiting_surgery"}},
-		"c_surgery_queue":{"generator":"_surgery_queue","arguments":[true],"condition":{"phase":"wait_surgery","stay_phase":"waiting_surgery"}},
+		"surgery_queue":{"generator":"_surgery_queue_next_day","arguments":[false],"condition":{"phase":"wait_surgery","stay_phase":"waiting_surgery"}},
+		"c_surgery_queue":{"generator":"_surgery_queue_next_day","arguments":[true],"condition":{"phase":"wait_surgery","stay_phase":"waiting_surgery"}},
 		"outpatient_queue":{"parent":"gp_started","maximum_ticks":2200,"condition":{"phase":"wait_outpatient","preparation":true,"no_attempt":true},"output_flags":{"queue_ready":true}},
 		"outpatient_started":{"parent":"outpatient_queue","maximum_ticks":2200,"condition":{"phase":"outpatient"}},
 		"surgery_prepared":{"parent":"surgery_queue","maximum_ticks":600,"condition":{"preparation":true}},
@@ -335,6 +324,8 @@ func _checkpoint_recipes() -> Dictionary:
 		"ward_before_settlement":{"parent":"ward_after_care","maximum_ticks":2200,"condition":{"stay_flag":"care_completed","stay_remaining_ticks":1}},
 		"ward_settled":{"parent":"ward_before_settlement","maximum_ticks":300,"condition":{"final_result":true}}}
 	for recipe: Dictionary in recipes.values(): recipe.methods = ["_ensure_boundary","_boundary_input","_at_boundary"]
+	for key: String in ["surgery_queue","c_surgery_queue"]:
+		recipes[key].methods.append_array(["_surgery_queue","_next_inpatient_day","_shift_fixture_ticks","_fixture_arrival_plan"])
 	_checkpoint_recipe_cache = recipes
 	return recipes
 
@@ -455,7 +446,7 @@ func _state(c: Dictionary) -> Dictionary:
 		var actor: Dictionary = c.world.facts.actors[id]
 		var staff: Dictionary = c.world.facts.staff.get(id,{})
 		var move: Dictionary = c.world.facts.moves.get(id,{})
-		participants.append({"id":id,"location":actor.location.duplicate(true),"release":staff.get("clinical_release",{}).duplicate(true),"base":staff.get("base_task",{}).duplicate(true),"move":{"target":move.get("target_cell",[]),"cursor":move.get("cursor",-1),"blocked_since":move.get("blocked_since",-1),"yielding":move.get("yielding",false),"pending":move.get("route_pending",false),"next":move.get("path",[]).slice(int(move.get("cursor",0)),int(move.get("cursor",0))+3)}})
+		participants.append({"id":id,"location":actor.location.duplicate(true),"release":staff.get("clinical_release",{}).duplicate(true),"move":{"target":move.get("target_cell",[]),"cursor":move.get("cursor",-1),"blocked_since":move.get("blocked_since",-1),"yielding":move.get("yielding",false),"pending":move.get("route_pending",false),"next":move.get("path",[]).slice(int(move.get("cursor",0)),int(move.get("cursor",0))+3)}})
 	return {"tick":c.world.sim_tick,"visit":_visit(c).duplicate(true),"sessions":c.world.facts.sessions.duplicate(true),"preparations":c.world.facts.preparations.duplicate(true),"stays":c.world.facts.ward_stays.duplicate(true),"participants":participants,"errors":c.errors}
 
 func _seed_stream(world: WorldState, stream: String, first_success: bool, second_success: bool, first_limit: int, second_limit: int) -> bool:
@@ -512,7 +503,7 @@ func _surgery_queue(t, c_profile: bool = false, allow_visitors: bool = false, or
 	c.ward_return={"ok":false,"reason":"ward_base_not_ready"}
 	c.plan_selection=CommandResult.new(false,"diagnosis_missing").to_record()
 	if c_profile:
-		c.world.facts.staff.clin_surgeon.title_id="DT03"
+		c.world.facts.staff.clin_surgeon.title_id="core:DT03"
 		c.world.facts.staff.clin_surgeon.abilities.surgery=3
 		c.world.facts.staff.clin_or_nurse.abilities.surgery=2
 	# Nursing setup is an actual prefix before the patient arrives, so waiting
@@ -520,8 +511,8 @@ func _surgery_queue(t, c_profile: bool = false, allow_visitors: bool = false, or
 	var nurse_ready: bool=await _until(t,c,func()->bool:return _surgery_staff_ready(c),1200)
 	c.ward_return={"ok":nurse_ready,"reason":"" if nurse_ready else "ward_base_not_ready","after":_ward_nurse_return_state(c)}
 	if not nurse_ready: return c
-	var binding: String="B_S22_D14_M14" if c_profile else "B_S13_D09_M09"
-	var plan: String="P_D14_SURGERY" if c_profile else "P_D09_SURGERY"
+	var binding: String="core:B_S22_D14_M14" if c_profile else "core:B_S13_D09_M09"
+	var plan: String="core:P_D14_SURGERY" if c_profile else "core:P_D09_SURGERY"
 	_seed_stream(c.world,"treatment",false,true,3200 if c_profile else 4000,9600)
 	# Bed/nurse cases use the lawful no-family branch; family scenarios opt in
 	# to the two independent hit outcomes and still execute all actual travel.
@@ -551,9 +542,36 @@ func _surgery_queue(t, c_profile: bool = false, allow_visitors: bool = false, or
 	c.errors.append({"missing":"actual_admission"})
 	return c
 
+func _surgery_queue_next_day(t, c_profile: bool) -> Dictionary:
+	var c: Dictionary=await _surgery_queue(t,c_profile)
+	if _stay(c).has("admitted_tick"): _next_inpatient_day(c)
+	return c
+
+# Place downstream work on the next hospital day with its relative timers
+# intact. Actual admission and first entry remain on the previous day.
+func _next_inpatient_day(c: Dictionary) -> void:
+	var world: WorldState=c.world
+	var stay: Dictionary=_stay(c)
+	var admitted: int=int(stay.admitted_tick)
+	if world.sim_tick/WorldState.TICKS_PER_DAY!=admitted/WorldState.TICKS_PER_DAY: return
+	var entered: int=int(stay.get("companion_ward_entry_tick",-1))
+	_shift_fixture_ticks(world.facts,WorldState.TICKS_PER_DAY)
+	stay.admitted_tick=admitted
+	if entered>=0: stay.companion_ward_entry_tick=entered
+	_fixture_arrival_plan(world)
+
+func _shift_fixture_ticks(value: Variant, delta: int) -> void:
+	if value is Dictionary:
+		for key: Variant in value.keys():
+			# A newly hired employee can have a real wage watermark of -1.
+			if (str(key)=="tick" or str(key).ends_with("_tick")) and (value[key] is int or value[key] is float) and (int(value[key])>=0 or str(key)=="wage_settled_tick"): value[key]=int(value[key])+delta
+			else: _shift_fixture_ticks(value[key],delta)
+	elif value is Array:
+		for child: Variant in value: _shift_fixture_ticks(child,delta)
+
 func _surgery_staff_ready(c: Dictionary) -> bool:
 	var nurse: Dictionary=c.world.facts.staff.clin_or_nurse
-	return bool(_ward_nurse_return_state(c).ready) and nurse.on_shift and bool(nurse.get("base_prepared",false)) and nurse.get("base_task",{}).is_empty() and str(nurse.get("life_task",{}).get("phase","idle")) in ["idle","wait_safe"] and not c.world.facts.moves.has("clin_or_nurse") and not c.sim.clinic.staff_busy(c.world,"clin_or_nurse")
+	return bool(_ward_nurse_return_state(c).ready) and nurse.on_shift and str(nurse.get("life_task",{}).get("phase","idle")) in ["idle","wait_safe"] and not c.world.facts.moves.has("clin_or_nurse") and not c.sim.clinic.staff_busy(c.world,"clin_or_nurse")
 
 func _ward_nurse_return_state(c: Dictionary) -> Dictionary:
 	var nurse: Dictionary = c.world.facts.staff.clin_cover
@@ -563,8 +581,8 @@ func _ward_nurse_return_state(c: Dictionary) -> Dictionary:
 	var ward_id: String = str(assignment.pools[0]) if assignment.kind=="work" and not assignment.pools.is_empty() else ""
 	var ward: Dictionary = c.world.facts.rooms.get(ward_id,{})
 	var inside: bool = not ward.is_empty() and location.kind=="floor" and int(location.floor_id)==int(ward.floor_id) and Rect2(float(ward.origin[0]),float(ward.origin[1]),float(ward.size[0]),float(ward.size[1])).has_point(Vector2(float(location.cell[0]),float(location.cell[1])))
-	var ready: bool = ward_id=="clin_ward" and nurse.on_shift and bool(nurse.get("base_prepared",false)) and "q_ward" in nurse.certificates and not bool(nurse.get("block_new_work",false)) and nurse.get("base_task",{}).is_empty() and str(nurse.get("life_task",{}).get("phase","idle")) in ["idle","wait_safe"] and not c.world.facts.moves.has("clin_cover") and not c.sim.clinic.staff_busy(c.world,"clin_cover")
-	return {"ready":ready,"nurse_id":"clin_cover","ward_id":ward_id,"location":location.duplicate(true),"inside_assigned_ward":inside,"on_shift":nurse.on_shift,"base_prepared":nurse.get("base_prepared",false),"move":c.world.facts.moves.get("clin_cover",{}).duplicate(true),"clinical_release":nurse.get("clinical_release",{}).duplicate(true)}
+	var ready: bool = ward_id=="clin_ward" and nurse.on_shift and "q_ward" in nurse.certificates and not bool(nurse.get("block_new_work",false)) and str(nurse.get("life_task",{}).get("phase","idle")) in ["idle","wait_safe"] and not c.world.facts.moves.has("clin_cover") and not c.sim.clinic.staff_busy(c.world,"clin_cover")
+	return {"ready":ready,"nurse_id":"clin_cover","ward_id":ward_id,"location":location.duplicate(true),"inside_assigned_ward":inside,"on_shift":nurse.on_shift,"move":c.world.facts.moves.get("clin_cover",{}).duplicate(true),"clinical_release":nurse.get("clinical_release",{}).duplicate(true)}
 
 func _wait_ward_nurse_return(t, c: Dictionary) -> Dictionary:
 	var before: Dictionary = _ward_nurse_return_state(c)
@@ -639,7 +657,7 @@ func _visitor(c: Dictionary) -> Dictionary:
 
 func _remove_waiting_chairs(world: WorldState) -> void:
 	for id: String in world.ids("facilities"):
-		if world.facts.facilities[id].definition_id=="FUR09": world.facts.facilities.erase(id)
+		if world.facts.facilities[id].definition_id=="core:FUR09": world.facts.facilities.erase(id)
 	world.touch()
 
 func _diagnosis_state(t, upgraded: bool, initial_guidance_cell: Array = []) -> Dictionary:
@@ -648,7 +666,7 @@ func _diagnosis_state(t, upgraded: bool, initial_guidance_cell: Array = []) -> D
 	c.world.facts.staff[c.doctors[0]].abilities.diagnosis=3 if upgraded else 2
 	if upgraded: c.world.facts.facilities.gp_station.grade=2
 	_seed_stream(c.world,"treatment",false,true,2400 if upgraded else 3200,9200)
-	var arrived: bool=_arrive(c,"B_S22_D14_M14","P_D14_COMMON")
+	var arrived: bool=_arrive(c,"core:B_S22_D14_M14","core:P_D14_COMMON")
 	var diagnosed: bool=arrived and await _until(t,c,func()->bool:return _visit(c).get("diagnosis",{}).get("state","")=="diagnosed" and _visit(c).phase=="wait_outpatient",2200)
 	if not diagnosed: c.errors.append({"missing":"actual_diagnosis_before_treatment"})
 	return c

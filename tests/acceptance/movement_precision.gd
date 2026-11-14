@@ -12,8 +12,8 @@ class ContactObserver extends HospitalMovement:
 		var before: Dictionary = actor.duplicate(true)
 		var result: HospitalMovement.MotionResult = super._move_step(world,actor,movement,segment)
 		if actor.id=="walker":
-			blocked_step=result.blocked
-			rejected_pose_atomic=result.blocked and before==actor
+			blocked_step=result!=null and result.blocked
+			rejected_pose_atomic=blocked_step and before==actor
 		return result
 
 func run(suite: RefCounted, selected: PackedStringArray = [], evidence: String = "") -> Dictionary:
@@ -39,13 +39,13 @@ func run(suite: RefCounted, selected: PackedStringArray = [], evidence: String =
 		rows.append(_journey(suite,{"name":"off_line_alignment_retained","start":[35.25,80.02],"goal":[40.625,80]},evidence))
 	if selected.is_empty() or "timing" in selected:
 		for item: Array in [
-			["integer_x_positive",[40,80],[41,80],"S49",5,false],
-			["integer_x_negative",[41,80],[40,80],"S49",5,false],
-			["integer_y_rounding_witness",[35,64],[35,65],"S49",5,false],
-			["integer_y_negative",[35,65],[35,64],"S49",5,false],
-			["convoy_integer_y_rounding_witness",[35,66],[35,67],"S49",5,true],
-			["two_cell_speed",[40,80],[41,80],"S01",7,false],
-			["three_cell_speed",[40,80],[41,80],"S59",8,false]]:
+			["integer_x_positive",[40,80],[41,80],"core:S49",5,false],
+			["integer_x_negative",[41,80],[40,80],"core:S49",5,false],
+			["integer_y_rounding_witness",[35,64],[35,65],"core:S49",5,false],
+			["integer_y_negative",[35,65],[35,64],"core:S49",5,false],
+			["convoy_integer_y_rounding_witness",[35,66],[35,67],"core:S49",5,true],
+			["two_cell_speed",[40,80],[41,80],"core:S01",7,false],
+			["three_cell_speed",[40,80],[41,80],"core:S59",8,false]]:
 			rows.append(_journey(suite,{"name":item[0],"start":item[1],"goal":item[2],"species":item[3],"expected_motion_steps":item[4],"group":item[5]},evidence))
 		rows.append(_journey(suite,{"name":"fractional_two_axis_stub","start":[40.125,80.375],"goal":[40.625,80.625]},evidence))
 	if selected.is_empty() or "restore" in selected:
@@ -93,15 +93,15 @@ func _observe(suite: RefCounted, sim: HospitalSimulation, trace: Array, errors: 
 func _journey(suite: RefCounted, data: Dictionary, evidence: String) -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
 	var start: Array = data.start; var goal: Array = data.goal; var group: bool = data.get("group",false)
-	suite._add_actor(sim,"walker",data.get("species","S49"),start)
+	suite._add_actor(sim,"walker",data.get("species","core:S49"),start)
 	var members: Array = ["walker","follower"]
 	if group:
 		var direction: Vector2 = (ConvoyTrail.point(goal)-ConvoyTrail.point(start)).normalized()
 		var tail: Vector2 = ConvoyTrail.point(start)-direction*2.0
-		suite._add_actor(sim,"follower","S49",[tail.x,tail.y])
+		suite._add_actor(sim,"follower","core:S49",[tail.x,tail.y])
 	var rear_gap: float = 0.0; var backstep_blocked: bool = false
 	if data.get("rear",false):
-		suite._add_actor(sim,"rear","S49",[34.53363037109375,80])
+		suite._add_actor(sim,"rear","core:S49",[34.53363037109375,80])
 		var a: Rect2 = sim.space.body_rectangle(sim.world.facts.actors.walker)
 		var b: Rect2 = sim.space.body_rectangle(sim.world.facts.actors.rear)
 		rear_gap = a.position.x-b.end.x
@@ -110,7 +110,7 @@ func _journey(suite: RefCounted, data: Dictionary, evidence: String) -> Dictiona
 	var initial_validation: String = sim.world.validate(suite.content)
 	_save(evidence,data.name+".input",sim.world.freeze())
 	var location: Dictionary = sim.world.facts.actors.walker.location.duplicate(true)
-	var request: String = sim.space.request_group_move(sim.world,"walker",members,{},1,goal) if group else sim.space.request_move(sim.world,"walker",1,goal)
+	var request: String = sim.space.request_group_move(sim.world,"walker",members,1,goal) if group else sim.space.request_move(sim.world,"walker",1,goal)
 	var no_jump: bool = location==sim.world.facts.actors.walker.location
 	var sequence: int = int(sim.world.facts.moves.get("walker",{}).get("request_sequence",-1))
 	var trace: Array = []; var errors: Array = []; var motion_steps: int = 0; var original: bool = true; var first_dot: float = 0.0
@@ -139,13 +139,13 @@ func _blocked_restore(suite: RefCounted, group: bool, evidence: String) -> Dicti
 	var sim: HospitalSimulation = suite._fixture()
 	var observer: ContactObserver = ContactObserver.new(sim.space)
 	sim.space.movement=observer
-	suite._add_actor(sim,"walker","S49",[40,80])
-	if group: suite._add_actor(sim,"follower","S49",[38,80])
-	suite._add_actor(sim,"blocker","S49",[41.2,80])
+	suite._add_actor(sim,"walker","core:S49",[40,80])
+	if group: suite._add_actor(sim,"follower","core:S49",[38,80])
+	suite._add_actor(sim,"blocker","core:S49",[41.2,80])
 	var validation: String = sim.world.validate(suite.content)
 	_save(evidence,name+".input",sim.world.freeze())
 	var goal: Array = [44.625,80]
-	var request: String = sim.space.request_group_move(sim.world,"walker",["walker","follower"],{},1,goal) if group else sim.space.request_move(sim.world,"walker",1,goal)
+	var request: String = sim.space.request_group_move(sim.world,"walker",["walker","follower"],1,goal) if group else sim.space.request_move(sim.world,"walker",1,goal)
 	var sequence: int = int(sim.world.facts.moves.get("walker",{}).get("request_sequence",-1))
 	var trace: Array = []; var errors: Array = []; var blocked: bool = false; var atomic: bool = false
 	for tick: int in 12:

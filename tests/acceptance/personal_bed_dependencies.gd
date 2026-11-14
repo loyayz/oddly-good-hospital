@@ -17,8 +17,8 @@ func _initialize() -> void: call_deferred("_run")
 
 func _input(roles: Dictionary = {"candidate":"doctor"}) -> Dictionary:
 	var x: Dictionary = _fixture._fixture(roles)
-	var room: String = _fixture._room(x)
-	_fixture._facility(x,"bed","SE04",[40,70],room)
+	var room: String = _fixture._room(x,"core:dormitory")
+	_fixture._facility(x,"bed","core:SE04",[40,70],room)
 	var blocker: Dictionary = x.world.facts.actors.candidate.duplicate(true)
 	blocker.id = "blocker"
 	blocker.location.cell = [40,72]
@@ -77,11 +77,13 @@ func _run() -> void:
 	_fixture._position(y,"blocker",[44,72])
 	# Sweeps normally expire before wellbeing runs. This calculation-boundary
 	# check preserves the full helper contract if a caller observes one in flight.
-	y.space.movement._sweep_index.update("blocker",1,Rect2(40,72,1,1))
+	var sweep := BodyIndex.Record.new()
+	sweep.id = "blocker"; sweep.sweep_from = Rect2(40,72,1,1); sweep.sweep_to = sweep.sweep_from
+	y.space._actor_index.commit_sweep(sweep,1)
 	y.w.ensure(y.world)
 	var sweep_denied: bool = _owner(y).is_empty()
 	_validate(y,"sweep_input")
-	y.space.movement._sweep_index.expire_boundary()
+	y.space._actor_index.expire_sweeps()
 	y.w.ensure(y.world)
 	_checks.sweep_expiry_rechecks = sweep_denied and _owner(y)=="candidate"
 
@@ -131,9 +133,9 @@ func _run() -> void:
 
 	var incompatible: Dictionary = _input({"candidate":"doctor","giant":"nurse"})
 	_fixture._position(incompatible,"giant",[52,82])
-	incompatible.world.facts.actors.giant.species_id = "S53"
+	incompatible.world.facts.actors.giant.species_id = "core:S53"
 	incompatible.d.ensure(incompatible.world)
-	_fixture._facility(incompatible,"chair","FUR06",[42,73],"support_room")
+	_fixture._facility(incompatible,"chair","core:FUR06",[42,73],"support_room")
 	incompatible.world.touch()
 	incompatible.w.ensure(incompatible.world)
 	_validate(incompatible,"incompatible_input")
@@ -172,19 +174,22 @@ func _run() -> void:
 	var plots: Array = HospitalSpace.floor_plots(connector.world,1).duplicate(true)
 	connector.world.facts.floors.completed_top_floor = {}
 	for plot: Array in plots: connector.world.facts.floors.completed_top_floor[HospitalSpace.plot_key(plot)] = 2
-	connector.world.facts.floors.height_intervals = [{"first":1,"last":2,"height_m":float(_content.balance.floors.clear_height_m)}]
+
 	connector.world.facts.floors.overrides["2"] = {"plots":plots,"blocked":[],"doors":[],"paths":[]}
-	connector.world.facts.connectors["lift"] = {"id":"lift","definition_id":"VC02","first_floor":1,"last_floor":2,"cell":[58,84],"footprint":[4,4],"rotation":0,"anchor":[59,88],"repair_cell":[57,85],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"ticket_next":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
+	connector.world.facts.connectors["lift"] = {"id":"lift","definition_id":"core:VC03","first_floor":1,"last_floor":2,"cell":[54,81],"footprint":[7,7],"rotation":0,"anchor":[54,88],"repair_cell":[61,88],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
+	LiftController.initialize(connector.world.facts.connectors.lift)
 	connector.world.touch()
 	connector.w.ensure(connector.world)
 	_validate(connector,"connector_input")
 	trips = connector.space.trip_calls
-	connector.world.facts.connectors.lift.remaining_ticks = 10
-	connector.world.facts.connectors.lift.ticket_next = 3
+	connector.world.facts.connectors.lift.direction = 1
+	LiftController._start_leg(connector.space,connector.world,connector.world.facts.connectors.lift,2)
+	connector.world.facts.connectors.lift.remaining_ticks -= 1
 	connector.w.ensure(connector.world)
 	_validate(connector,"connector_queue_result")
-	_checks.connector_queue_counters_do_not_rematch = connector.space.trip_calls==trips
+	_checks.connector_travel_counters_do_not_rematch = connector.space.trip_calls==trips
 	connector.world.facts.connectors.lift.pending_failure = true
+	connector.world.fact_record_changed("facility_availability","lift")
 	connector.w.ensure(connector.world)
 	_validate(connector,"connector_direction_result")
 	_checks.connector_direction_change_rechecks = connector.space.trip_calls==trips+1

@@ -1,43 +1,26 @@
 extends "res://tests/acceptance/waiting_query_batches.gd"
 
-# The legacy anger caller sees only patient_summary. This wrapper forces that
-# compatibility path while delegating the observation to the native service.
-class LegacySummary extends RefCounted:
-	var life: HospitalWaitingLife
-	var reads: int = 0
-	func patient_summary(w: WorldState, id: String) -> Dictionary:
-		reads += 1
-		return life.patient_summary(w,id)
-	func noise_multiplier(w: WorldState, id: String) -> float:
-		return life.noise_multiplier(w,id)
-
 func _observe(x: Dictionary, label: String, expected: Variant = null) -> Dictionary:
 	var w: WorldState = x.world
 	var visit: Dictionary = w.facts.visits.choice
 	var before: Dictionary = w.freeze()
 	var summary: Dictionary = x.l.patient_summary(w,visit.id)
-	var legacy: bool = not summary.get("seat",{}).is_empty() and summary.seat.phase=="seated" and not summary.get("reasons",[]).is_empty()
-	var value: bool = x.l.has_positive_seat_reason(w,visit.id)
+	var summary_has_reason: bool = not summary.get("seat",{}).is_empty() and summary.seat.phase=="seated" and not summary.get("reasons",[]).is_empty()
+	var location: Dictionary = w.facts.actors[visit.actor_id].location
+	var observation: Dictionary = x.l._environment(w,visit.actor_id,int(location.floor_id),location.cell)
+	var value: bool = x.l.has_positive_seat_reason(w,visit.id,observation)
 	var readonly: bool = before==w.freeze()
-	var old: LegacySummary = LegacySummary.new(); old.life=x.l
-	var a: Dictionary = {"anger_sources":{},"cause_clocks":{}}
-	var b: Dictionary = {"anger_sources":{},"cause_clocks":{}}
 	var anger: float = float(visit.anger)
-	# Independent anger-boundary input has no elapsed growth causes. Real
-	# environmental transitions are tested separately below.
-	var observation: Dictionary = {"value":43.0,"noise":0.0,"clean":true}
-	x.p.waiting_life = old
-	x.p._sample_anger(w,visit,a,observation)
-	var old_anger: float = float(visit.anger)
-	visit.anger=anger
-	x.p.waiting_life=x.l
-	x.p._sample_anger(w,visit,b,observation)
+	x.p.waiting_life = x.l
+	x.p._apply_patient_sample(w,visit,observation)
 	var new_anger: float = float(visit.anger)
 	visit.anger=anger
-	var decay: float = float(_content.balance.anger.natural_decay)*float(_content.definition("patient_personalities",visit.personality_id).anger_decay_multiplier)+(float(_content.balance.anger.preferred_seat_decay) if value else 0.0)
-	var expected_anger: float = clampf(anger-decay,0,100)
-	var row: Dictionary = {"case":label,"personality":visit.personality_id,"legacy":legacy,"value":value,"reasons":summary.get("reasons",[]),"readonly":readonly,"anger_equal":old_anger==new_anger and a==b,"anger":new_anger,"expected_anger":expected_anger,"fallback_summary_reads":old.reads,"validation":w.validate(_content)}
-	row.ok = value==legacy and readonly and row.anger_equal and is_equal_approx(new_anger,expected_anger) and old.reads==1 and (expected==null or value==expected)
+	var personality: Dictionary = _content.definition("patient_personalities",visit.personality_id)
+	var decay: float = float(personality.anger_decay_multiplier)+(0.5 if value else 0.0)
+	var ambient: float = maxf(0.0 if observation.clean else 0.4,0.4*x.l.noise_multiplier(w,visit.id) if int(observation.noise)>0 else 0.0)
+	var expected_anger: float = clampf(anger+(ambient*float(personality.anger_growth_multiplier) if ambient>0 else -decay),0,100)
+	var row: Dictionary = {"case":label,"personality":visit.personality_id,"summary_has_reason":summary_has_reason,"value":value,"reasons":summary.get("reasons",[]),"readonly":readonly,"anger":new_anger,"expected_anger":expected_anger,"validation":w.validate(_content)}
+	row.ok = readonly and is_equal_approx(new_anger,expected_anger) and (value==summary_has_reason if expected==null else value==expected)
 	return row
 
 func _input_reason(criterion: String) -> Dictionary:
@@ -49,10 +32,10 @@ func _input_reason(criterion: String) -> Dictionary:
 		for id: String in x.world.facts.actors.keys():
 			if id!=x.world.facts.visits.choice.actor_id and not x.world.facts.staff.has(id):x.world.facts.actors.erase(id)
 	if criterion in ["calm_available","calm_below","calm_claimed"]:
-		_facility(x,"seat_A","FUR49",[42,75])
+		_facility(x,"seat_A","core:FUR49",[42,75])
 		x.world.facts.visits.choice.anger=float(_content.balance.seat_choice.calm_minimum_anger)-(0.01 if criterion=="calm_below" else 0.0)
 		x.world.facts.visits.choice.chair_calm_claimed=criterion=="calm_claimed"
-	if criterion=="noise_reduction":_facility(x,"seat_A","FUR50",[42,75])
+	if criterion=="noise_reduction":_facility(x,"seat_A","core:FUR50",[42,75])
 	x.world.touch()
 	var visit: Dictionary=x.world.facts.visits.choice
 	x.seated=_seat_checkpoint(x,visit,"seat_A")
@@ -82,17 +65,17 @@ func boundaries()->Dictionary:
 		if kind=="failed":x.world.facts.facilities.seat_A.failed=true
 		elif kind=="removed":x.world.facts.facilities.erase("seat_A")
 		elif kind=="remodel":x.world.facts.get_or_add("remodels",{})["test"]={"id":"test","state":"preparing","target_ids":["seat_A"],"member_ids":["seat_A"],"facility_ids":["seat_A"],"room_ids":[]}
-		elif kind=="not_public":x.world.facts.facilities.seat_A.definition_id="SE02";x.world.invalidate_geometry()
+		elif kind=="not_public":x.world.facts.facilities.seat_A.definition_id="core:SE02";x.world.invalidate_geometry()
 		elif kind=="not_seated":x.world.facts.waiting_life.seats.choice.phase="area_travel"
 		elif kind=="need":x.world.facts.waiting_life.needs.choice={"phase":"fallback","purpose":"water","remaining_ticks":10}
 		elif kind=="no_seat":x.world.facts.waiting_life.seats.erase("choice")
 		elif kind=="missing_visit":
 			var before:Dictionary=x.world.freeze()
-			rows.append({"case":kind,"ok":not x.l.has_positive_seat_reason(x.world,"missing") and before==x.world.freeze()})
+			rows.append({"case":kind,"ok":not x.l.has_positive_seat_reason(x.world,"missing",{}) and before==x.world.freeze()})
 			continue
 		# Removed/invalid/stale ownership inputs explicitly test rejection, not a
 		# legal progression into those states. They do not assert whole-world validity.
-		var row:Dictionary=_observe(x,kind,kind=="failed")
+		var row:Dictionary=_observe(x,kind,false)
 		rows.append(row)
 	return {"ok":rows.all(func(r:Dictionary)->bool:return r.ok),"rows":rows}
 
@@ -146,7 +129,7 @@ func _purpose_observation(x: Dictionary, actor_id: String, label: String, expect
 func friend_purposes() -> Dictionary:
 	var rows: Array=[]
 	var private_input: Dictionary=_fixture()
-	HospitalFactory._add_room(private_input.world,{"id":"private_friend_room","type":"gp","anchor":[34,66],"size":[8,8],"door":{"definition_id":"DR04","offset":3}},_content)
+	HospitalFactory._add_room(private_input.world,{"id":"private_friend_room","type":"core:gp","anchor":[34,66],"size":[8,8],"door":{"definition_id":"core:DR04","offset":3}},_content)
 	var patient: Dictionary=_visit(private_input,"private_friend",[37,69]);private_input.world.touch()
 	rows.append(_purpose_observation(private_input,patient.actor_id,"private_medical_ground",false))
 	rows.append(outside_friend_case())
@@ -181,21 +164,21 @@ func friend_purposes() -> Dictionary:
 
 func outside_friend_case() -> Dictionary:
 	var outside: Dictionary=_fixture();var actor_id: String="outside_friend"
-	outside.world.facts.actors[actor_id]={"id":actor_id,"name":"院外朋友","species_id":"S49","location":{"kind":"outside"},"facing":0.0,"posture":"standing"};outside.world.touch()
+	outside.world.facts.actors[actor_id]={"id":actor_id,"name":"院外朋友","species_id":"core:S49","location":{"kind":"outside"},"facing":0.0,"posture":"standing"};outside.world.touch()
 	return _purpose_observation(outside,actor_id,"outside_without_floor_fields",false)
 
 func live()->Dictionary:
 	var x:Dictionary=_fixture()
 	preload("res://tests/acceptance/waiting_environment_sample.gd").new().canonical_floors(x.world)
-	_facility(x,"seat_A","FUR06",[42,75])
-	_facility(x,"tool","SE02",[38,80])
-	var visit:Dictionary=_visit(x,"choice",[38,76],"PP02")
+	_facility(x,"seat_A","core:FUR06",[42,75])
+	_facility(x,"tool","core:SE02",[38,80])
+	var visit:Dictionary=_visit(x,"choice",[38,76],"core:PP02")
 	x.world.facts.tickets[visit.ticket_id].waited_ticks=0
 	var seated:bool=_seat_checkpoint(x,visit,"seat_A")
 	var rows:Array=[];var started:bool=false;var order_id:String=""
 	for state:String in ["quiet","working","paused","restore"]:
 		if state=="working":
-			var order:CommandResult=x.e.execute(x.world,"renovation_order",{"material_id":"MAT01","floor_id":1,"units":[{"cell":[42,78]}],"allow_waiting":true})
+			var order:CommandResult=x.e.execute(x.world,"renovation_order",{"material_id":"core:MAT01","floor_id":1,"units":[{"cell":[42,78]}],"allow_waiting":true})
 			if not order.accepted:return {"ok":false,"reason":order.reason}
 			order_id=str(order.changed_ids[0])
 			for tick:int in 400:
@@ -216,22 +199,22 @@ func friends(selected: Array = ["own_move","convoy","transit"])->Dictionary:
 	for kind:String in selected:
 		var x:Dictionary=_input_reason("friendly_neighbor")
 		var w:WorldState=x.world
-		var visit:Dictionary=w.facts.visits.choice;visit.personality_id="PP08"
+		var visit:Dictionary=w.facts.visits.choice;visit.personality_id="core:PP08"
 		for id:String in w.facts.actors.keys():
 			if id!=visit.actor_id and id!="z_neighbor" and not w.facts.staff.has(id):w.facts.actors.erase(id)
 		if kind=="convoy":
-			w.facts.actors["leader"]={"id":"leader","name":"leader","species_id":"S49","location":{"kind":"floor","floor_id":1,"cell":[46,76],"height_m":0.0},"facing":0.0,"posture":"standing"}
+			w.facts.actors["leader"]={"id":"leader","name":"leader","species_id":"core:S49","location":{"kind":"floor","floor_id":1,"cell":[46,76],"height_m":0.0},"facing":0.0,"posture":"standing"}
 		if kind=="transit":
 			var plots:Array=HospitalSpace.floor_plots(w,1).duplicate(true)
 			for plot:Array in plots:w.facts.floors.completed_top_floor[HospitalSpace.plot_key(plot)]=2
-			w.facts.floors.height_intervals=[{"first":1,"last":2,"height_m":float(_content.balance.floors.clear_height_m)}]
+
 			w.facts.floors.overrides["2"]={"plots":plots,"blocked":[],"doors":[],"paths":[]}
-			w.facts.connectors["lift"]={"id":"lift","definition_id":"VC02","stops":[1,2],"cell":[58,84],"footprint":[4,4],"rotation":0,"anchor":[59,88],"repair_cell":[57,85],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"ticket_next":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
+			_add_lift_fixture(w)
 			x.m.ensure(w)
 		w.touch()
 		var initial:Dictionary=_observe(x,kind+"_idle",true)
 		var origin:Dictionary=w.facts.actors.z_neighbor.location.duplicate(true)
-		var request:String=x.space.request_group_move(w,"leader",["leader","z_neighbor"],{},1,[53,80]) if kind=="convoy" else x.space.request_move(w,"z_neighbor",2,[52,88]) if kind=="transit" else x.space.request_move(w,"z_neighbor",1,[53,80])
+		var request:String=x.space.request_group_move(w,"leader",["leader","z_neighbor"],1,[53,80]) if kind=="convoy" else x.space.request_move(w,"z_neighbor",2,[52,88]) if kind=="transit" else x.space.request_move(w,"z_neighbor",1,[53,80])
 		var progressed:bool=false
 		for tick:int in (1000 if kind=="transit" else 4):
 			x.space.advance(w);w.facts.sim_tick+=1;w.touch(false)

@@ -23,26 +23,8 @@ func ensure(world: WorldState) -> void:
 	if not world.facts.has("research_jobs"):
 		world.facts.research_jobs = {}
 	if not world.facts.has("research_progress"):
-		world.facts.research_progress = {"opened_tick":-1,"materials":{},"mail":{},"todo":[]}
-		# Existing completed diagnostic work is the migration evidence; no visit is
-		# created to open the panel or to supply a research topic.
-		for visit: Dictionary in world.facts.visits.values():
-			if visit.get("diagnosis",{}).get("gp_completed",false):
-				var occurred: int = int(world.facts.ledger.entries.get(visit.id+":gp",{}).get("tick",world.sim_tick))
-				var opened_tick: int = int(world.facts.research_progress.opened_tick)
-				world.facts.research_progress.opened_tick = occurred if opened_tick<0 else mini(opened_tick,occurred)
-			if visit.get("diagnosis",{}).get("state","")=="diagnosed":
-				_collect_diagnosis(world,visit)
-		for research_id: String in _diagnoses:
-			world.facts.research_progress.materials[research_id] = _diagnoses[research_id]
-		_diagnoses.clear()
-	if not world.facts.research_progress.has("first_profile_b_tick"):
-		world.facts.research_progress.first_profile_b_tick=-1
-		for visit: Dictionary in world.facts.visits.values():
-			if content.definition("diseases",str(visit.disease_id)).get("profile","")=="B":
-				var occurred: int=int(visit.get("arrived_tick",world.sim_tick))
-				var previous: int=int(world.facts.research_progress.first_profile_b_tick)
-				world.facts.research_progress.first_profile_b_tick=occurred if previous<0 else mini(previous,occurred)
+		world.facts.research_progress = {"opened_tick":-1,"first_profile_b_tick":-1,"materials":{},"mail":{},"todo":[]}
+
 	for definition: Dictionary in content.catalog.research:
 		if definition.disease_ids.is_empty() and not world.facts.research_progress.materials.has(definition.id):
 			world.facts.research_progress.materials[definition.id] = {"kind":"initial","tick":0}
@@ -116,6 +98,7 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 				return payment
 			job.refund = refund
 			job.state = "cancelled"
+			world.operation_records_changed("research_jobs")
 			job.finished_tick = world.sim_tick
 			job.reason = "已取消，按原实付款退还未完成比例"
 		_:
@@ -189,7 +172,7 @@ func record_diagnostic_work(world: WorldState, visit: Dictionary, kind: String) 
 		_collect_diagnosis(world,visit)
 
 func record_arrival(world: WorldState, visit: Dictionary) -> void:
-	if content.definition("diseases",str(visit.disease_id)).get("profile","")!="B": return
+	if content.definition("diseases",str(visit.disease_id)).get("profile","")!="core:B": return
 	if int(world.facts.research_progress.first_profile_b_tick)<0: world.facts.research_progress.first_profile_b_tick=world.sim_tick
 
 func _collect_diagnosis(world: WorldState, visit: Dictionary) -> void:
@@ -303,10 +286,14 @@ func settle(world: WorldState) -> void:
 			continue
 		_release(world,job)
 		job.state = "completed"
+		world.operation_records_changed("research_jobs")
 		job.finished_tick = world.sim_tick
 		job.reason = "研究完成，已开放原定义选项；接诊仍需实际人员与空间"
 		if not job.research_id in world.facts.research:
 			world.facts.research.append(job.research_id)
+			if job.research_id==str(content.balance.doctor_training.advanced_research):
+				for staff_id: String in world.ids("staff"):
+					world.fact_record_changed("staff_growth",staff_id)
 		progress.todo.erase(job.research_id)
 		_events.append(SimEvent.new(world.sim_tick,"research_completed",[job.research_id,job.id],{"rewards":job.rewards.duplicate(true)}))
 
@@ -348,7 +335,7 @@ func desk_maintenance_view(world: WorldState) -> Dictionary:
 
 func desk_reason(world: WorldState, desk_id: String, maintenance: Dictionary = {}) -> String:
 	var desk: Dictionary = world.facts.facilities.get(desk_id,{})
-	if desk.is_empty() or desk.definition_id!="FUR05":
+	if desk.is_empty() or desk.definition_id!="core:FUR05":
 		return "研究桌尚未实际放置"
 	var room_reason: String=space.room_use.facility_reason(world,desk)
 	if not room_reason.is_empty(): return room_reason
@@ -362,7 +349,7 @@ func desk_reason(world: WorldState, desk_id: String, maintenance: Dictionary = {
 
 func _worker_ready(world: WorldState, worker_id: String, own_job: String = "", upcoming_schedule: bool = false) -> bool:
 	var staff: Dictionary = world.facts.staff.get(worker_id,{})
-	if staff.is_empty() or staff.role!="researcher" or staff.get("departed",false) or not world.facts.actors.has(worker_id):
+	if staff.is_empty() or staff.role!="researcher" or staff.get("departed",false) or staff.get("dismissal_requested",false) or not world.facts.actors.has(worker_id):
 		return false
 	var kind: String = str(staff.get("scheduled_kind","work"))
 	if upcoming_schedule and scheduler!=null:
@@ -372,9 +359,7 @@ func _worker_ready(world: WorldState, worker_id: String, own_job: String = "", u
 	var leave: Dictionary = staff.get("leave_plan",{})
 	if not leave.is_empty() and world.sim_tick>=int(leave.get("requested_start_tick",0)):
 		return false
-	if staff.get("supply_strike",false) or staff.get("rest_obligation",false) or int(staff.get("sleep_remaining_ticks",0))>0 or int(staff.get("rest_debt_ticks",0))>0 or float(staff.get("energy",0))<=float(content.balance.wellbeing.recreation_max_energy_priority):
-		return false
-	if int(staff.get("awake_ticks",0))>=ceili(float(content.balance.staff_sleep.awake_limit_seconds)/WorldState.TICK_SECONDS):
+	if staff.get("supply_strike",false) or staff.get("rest_obligation",false) or int(staff.get("rest_debt_ticks",0))>0 or float(staff.get("energy",0))<=float(content.balance.wellbeing.recreation_max_energy_priority):
 		return false
 	var location_kind: String = str(world.facts.actors[worker_id].location.kind)
 	var travelling: bool = location_kind=="transit" and not own_job.is_empty() and world.facts.moves.get(worker_id,{}).get("owner_job_id","")==own_job
@@ -384,7 +369,7 @@ func _find_pair(world: WorldState, preferred_desk: String = "", preferred_worker
 	if desks.is_empty(): desks = HospitalClinicalDevelopment.desk_view(world)
 	var maintenance: Dictionary = desks.get("maintenance",{})
 	if maintenance.is_empty(): maintenance = desk_maintenance_view(world)
-	var desk_ids: Array = [preferred_desk] if not preferred_desk.is_empty() else world.facility_ids("FUR05")
+	var desk_ids: Array = [preferred_desk] if not preferred_desk.is_empty() else world.facility_ids("core:FUR05")
 	var worker_ids: Array = []
 	var workers_ready: bool = false
 	for desk_id: String in desk_ids:
@@ -420,10 +405,9 @@ func _resource_reason(world: WorldState, preferred_desk: String, preferred_worke
 		if not reason.is_empty(): return reason
 	var researchers: bool = false
 	var desks: bool = false
-	for staff: Dictionary in world.facts.staff.values():
-		researchers = researchers or (staff.role=="researcher" and not staff.get("departed",false))
-	for facility: Dictionary in world.facts.facilities.values():
-		desks = desks or facility.definition_id=="FUR05"
+	for id: String in world.staff_ids("researcher"):
+		if not world.facts.staff[id].get("departed",false): researchers = true; break
+	desks = not world.facility_ids("core:FUR05").is_empty()
 	if not researchers:
 		return "缺少在职研究员，可前往招聘"
 	if not desks:
@@ -435,7 +419,7 @@ func _resource_reason(world: WorldState, preferred_desk: String, preferred_worke
 func _selection_reason(world: WorldState, payload: Dictionary) -> String:
 	var desk_id: String = str(payload.get("desk_id",""))
 	var worker_id: String = str(payload.get("worker_id",""))
-	if not desk_id.is_empty() and world.facts.facilities.get(desk_id,world.facts.inventory.get("build_items",{}).get(desk_id,{})).get("definition_id","")!="FUR05":
+	if not desk_id.is_empty() and world.facts.facilities.get(desk_id,world.facts.inventory.get("build_items",{}).get(desk_id,{})).get("definition_id","")!="core:FUR05":
 		return "指定研究桌不存在"
 	if not worker_id.is_empty() and (world.facts.staff.get(worker_id,{}).get("role","")!="researcher" or world.facts.staff[worker_id].get("departed",false)):
 		return "指定研究员已不在职"
@@ -463,6 +447,7 @@ func _use_desk(world: WorldState, job: Dictionary) -> void:
 		for category: Dictionary in content.balance.equipment.classes:
 			if category.id==definition.get("equipment_class",""):
 				desk.condition = maxf(0.0,float(desk.condition)-float(category.wear_per_use))
+				world.fact_record_changed("equipment_condition",str(desk.id))
 
 func _reward_snapshot(research_id: String) -> Dictionary:
 	var result: Dictionary = {"disease_ids":content.definition("research",research_id).disease_ids.duplicate(),"definitions":[]}
@@ -503,7 +488,7 @@ func reception_readiness(world: WorldState, research_id: String) -> Array:
 				continue
 			var ready: Dictionary = clinic.arrival_readiness(world,binding.id)
 			result.append({"binding_id":binding.id,"disease_id":disease_id,"species_id":binding.species_id,
-				"ok":bool(ready.ok),"reason":str(ready.reason),"plans":ready.get("plans",[])})
+				"ok":bool(ready.ok),"reason":str(ready.reason)})
 	return result
 
 func rewards(world: WorldState, research_id: String) -> Dictionary:
@@ -519,15 +504,23 @@ static func disease_unlocked(world: WorldState, database: HospitalContent, disea
 		return true
 	if index.is_empty(): index = JobIndex.build(world)
 	for research_id: String in world.facts.research:
-		var definition: Dictionary = database.definition("research",research_id)
-		for id: String in index.groups.get(research_id,[]):
-			var job: Dictionary = index.records[id]
-			if job.research_id==research_id and job.state=="completed":
-				definition = job.rewards
-				break
-		if disease_id in definition.get("disease_ids",[]):
+		if disease_id in _research_disease_ids(database,research_id,index):
 			return true
 	return false
+
+static func unlocked_diseases(world: WorldState, database: HospitalContent, index: Dictionary) -> Dictionary:
+	var unlocked: Dictionary = {}
+	for disease_id: String in database.catalog.get("initial_disease_ids",[]): unlocked[disease_id] = true
+	for research_id: String in world.facts.research:
+		for disease_id: String in _research_disease_ids(database,research_id,index): unlocked[disease_id] = true
+	return unlocked
+
+static func _research_disease_ids(database: HospitalContent, research_id: String, index: Dictionary) -> Array:
+	for id: String in index.groups.get(research_id,[]):
+		var job: Dictionary = index.records[id]
+		if job.research_id==research_id and job.state=="completed":
+			return job.rewards.get("disease_ids",[])
+	return database.definition("research",research_id).get("disease_ids",[])
 
 static func _in_region(cell: Array, region: Dictionary) -> bool:
 	var origin: Array = region.get("origin",[0,0])
@@ -608,7 +601,7 @@ func validate(world: WorldState) -> String:
 		if not str(job.worker_id).is_empty():
 			if workers.has(job.worker_id) or not world.facts.staff.has(job.worker_id) or world.facts.staff[job.worker_id].role!="researcher" or world.facts.staff[job.worker_id].get("active_job_id","")!=id:
 				return "研究实际人员缺失或重复分派"
-			if occupied.has(job.desk_id) or not world.facts.facilities.has(job.desk_id) or world.facts.facilities[job.desk_id].definition_id!="FUR05" or HospitalClinicalDevelopment.training_desk_taken(world,job.desk_id,"",desks):
+			if occupied.has(job.desk_id) or not world.facts.facilities.has(job.desk_id) or world.facts.facilities[job.desk_id].definition_id!="core:FUR05" or HospitalClinicalDevelopment.training_desk_taken(world,job.desk_id,"",desks):
 				return "研究共享桌位不存在或重复占用"
 			workers[job.worker_id] = id
 			occupied[job.desk_id] = id

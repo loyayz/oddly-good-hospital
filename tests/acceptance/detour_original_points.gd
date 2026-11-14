@@ -14,7 +14,7 @@ func _flow(suite:RefCounted,fractional:bool)->Dictionary:
  var sim:HospitalSimulation=suite._fixture()
  var start:Array=[35.25,71.5] if fractional else [35,70]
  var goal:Array=[38.25,73.75] if fractional else [45,70]
- suite._add_actor(sim,"walker","S49",start)
+ suite._add_actor(sim,"walker","core:S49",start)
  var request:String=sim.space.request_move(sim.world,"walker",1,goal)
  var move:Dictionary=sim.world.facts.moves.walker
  var original:Array=[_p(35.75,71.5),_p(38.25,71.5),_p(38.25,73.75)] if fractional else [_p(45,70)]
@@ -24,7 +24,7 @@ func _flow(suite:RefCounted,fractional:bool)->Dictionary:
  move.local_move={"origin":start.duplicate(),"target":_p(float(start[0]),float(start[1])+1)}
  var sequence:int=move.request_sequence
  var ids:Array=["walker"]
- if not fractional:suite._add_actor(sim,"far_occupant","S49",[45,70]);ids.append("far_occupant")
+ if not fractional:suite._add_actor(sim,"far_occupant","core:S49",[45,70]);ids.append("far_occupant")
  var errors:Array=[];var first_rejoin:Array=[];var departed:bool=false;var kept:bool=true;var trace:Array=[];var max_side:float=0.0
  var probe:RefCounted=load("res://tests/acceptance/movement_detour.gd").new()
  for tick:int in 150:
@@ -46,7 +46,7 @@ func _flow(suite:RefCounted,fractional:bool)->Dictionary:
  sim.dispose();return {"case":"fractional_short_then_turn" if fractional else "far_occupied_endpoint_keeps_near_return","ok":ok,"checks":checks,"errors":errors,"first_rejoin":first_rejoin,"trace":trace}
 func _boundary(suite:RefCounted,connector:bool)->Dictionary:
  var sim:HospitalSimulation=suite._fixture()
- suite._add_actor(sim,"walker","S49",[35,71]);suite._add_actor(sim,"near_occupant","S49",[36,70])
+ suite._add_actor(sim,"walker","core:S49",[35,71]);suite._add_actor(sim,"near_occupant","core:S49",[36,70])
  var marker:Dictionary={"kind":"connector","connector_id":"predicate_boundary_only","from":1,"to":2}
  var path:Array=[_p(36,70),marker,_p(37,70,2)] if connector else [_p(36,70),_p(37,70)]
  var saved:Array=path.duplicate(true)

@@ -12,11 +12,11 @@ func run(t, database: HospitalContent) -> void:
 func tea_rules() -> Dictionary:
 	var x: Dictionary = _fixture({"searcher":"doctor","other":"nurse"})
 	var room_id: String = _room(x)
-	_facility(x,"chair","FUR06",[43,75],room_id)
+	_facility(x,"chair","core:FUR06",[43,75],room_id)
 	x.world.touch()
 	var checks: Array = []
 	var immutable: bool = true
-	for species_id: String in ["S49","S01","S08"]:
+	for species_id: String in ["core:S49","core:S01","core:S08"]:
 		x.world.facts.actors.searcher.species_id = species_id
 		var before: Dictionary = x.world.freeze()
 		var point: Dictionary = x.w._tea_position(x.world,"searcher")
@@ -27,9 +27,9 @@ func tea_rules() -> Dictionary:
 
 func facility_rules() -> Dictionary:
 	var x: Dictionary = _fixture({"searcher":"doctor","reserved":"nurse"})
-	var room_id: String = _room(x,"dormitory")
-	_facility(x,"a_bed","SE04",[40,75],room_id)
-	_facility(x,"b_bed","SE04",[48,75],room_id)
+	var room_id: String = _room(x,"core:dormitory")
+	_facility(x,"a_bed","core:SE04",[40,75],room_id)
+	_facility(x,"b_bed","core:SE04",[48,75],room_id)
 	_position(x,"searcher",[38,79])
 	x.w.ensure(x.world)
 	var before: Dictionary = x.world.freeze()

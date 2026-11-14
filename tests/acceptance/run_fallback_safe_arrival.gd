@@ -5,13 +5,13 @@ class SafetyFlow extends CurrentBoundary:
 		var rows: Array=[]
 		for foreign: bool in [false,true]:
 			var x: Dictionary=_areas()
-			_facility(x,"toilet","FUR07",[39,68],"west")
+			_facility(x,"toilet","core:FUR07",[39,68],"west")
 			var visit: Dictionary=_visit(x,"safe_waypoint",[37,78])
 			var actor: Dictionary=x.world.facts.actors[visit.actor_id]
 			var blocker: Dictionary=actor.duplicate(true)
 			blocker.id="waypoint_blocker";blocker.name="waypoint_blocker";blocker.location.cell=[42,90]
 			x.world.facts.actors[blocker.id]=blocker;x.space.sync_actor(x.world,blocker.id);x.world.touch(false)
-			x.l._begin_need(x.world,visit)
+			x.l._begin_need(x.world,visit,"toilet")
 			var need: Dictionary=x.world.facts.waiting_life.needs[visit.id]
 			var start: int=need.started_tick
 			var ticket_id: String=visit.ticket_id
@@ -100,7 +100,7 @@ class SupportGuard extends "res://tests/acceptance/arrival_entry_ownership_edges
 	func support_guard_journey() -> Dictionary:
 		var x: Dictionary=_fixture({"sleeper":"nurse"})
 		var room: String=_room(x)
-		_facility(x,"bed","SE04",[43,75],room)
+		_facility(x,"bed","core:SE04",[43,75],room)
 		_position(x,"sleeper",[43,80])
 		var actor: Dictionary=x.world.facts.actors.sleeper
 		var staff: Dictionary=x.world.facts.staff.sleeper
@@ -130,11 +130,11 @@ func _guard_cases(directory: String) -> Array:
 	check("REAL-SUPPORT-GUARD",support_result.ok and not support.observations.is_empty() and support.observations.any(func(row:Dictionary)->bool:return row.support_exit) and support.observations.all(func(row:Dictionary)->bool:return row.denied and row.unchanged and row.validation.is_empty()),{"journey":support_result,"probes":support.observations})
 	var suite=preload("res://tests/acceptance/space.gd").new();suite.content=content
 	var sim: HospitalSimulation=suite._fixture()
-	suite._add_actor(sim,"leader","S49",[54,80]);suite._add_actor(sim,"follower","S49",[52,80])
+	suite._add_actor(sim,"leader","core:S49",[54,80]);suite._add_actor(sim,"follower","core:S49",[52,80])
 	var form: Dictionary=ConvoyTrail.formation(sim.space,sim.world,"leader",["leader","follower"],Vector2.RIGHT)
 	for id: String in ["leader","follower"]:
 		sim.world.facts.actors[id].location.cell=form.targets[id];sim.space.sync_actor(sim.world,id)
-	var reason: String=sim.space.request_group_move(sim.world,"leader",["leader","follower"],{},1,[58,80])
+	var reason: String=sim.space.request_group_move(sim.world,"leader",["leader","follower"],1,[58,80])
 	var movement: Dictionary=sim.world.facts.moves.get("leader",{})
 	movement.waiting_need_id="guard-probe"
 	var before: Dictionary=sim.world.freeze()

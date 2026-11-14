@@ -1,7 +1,5 @@
 extends "res://tests/acceptance/clinical_fixtures.gd"
 
-const WardContract = preload("res://tests/acceptance/ward_room_guidance_contract.gd")
-
 func run_case(database: HospitalContent, mode: String) -> Dictionary:
 	_content = database
 	var started: int = Time.get_ticks_msec()
@@ -16,9 +14,9 @@ func run_case(database: HospitalContent, mode: String) -> Dictionary:
 	return result
 
 func _auto_need() -> Dictionary:
-	var clock: Dictionary = _clock_boundary()
+	var eligibility: Dictionary = _need_eligibility()
 	var gp: Dictionary = _gp_need_cycles()
-	var runs: Array = [clock,gp]
+	var runs: Array = [eligibility,gp]
 	if gp.has("first_return_input"):
 		var source: Dictionary = gp.first_return_input
 		gp.erase("first_return_input")
@@ -29,188 +27,142 @@ func _auto_need() -> Dictionary:
 		runs.append(failed)
 	return {"ok":runs.size()==3 and runs.all(func(row: Dictionary)->bool:return row.ok),"runs":runs}
 
-func _clock_boundary() -> Dictionary:
-	# A declared hospital immediately before the first due boundary. No active
-	# movement/work is supplied: nurses must really walk to SE06 and work.
-	var world: WorldState = HospitalFactory.create(HospitalSnapshots.uuid(),"员工首次需求边界",true,_content)
-	world.facts.sim_tick = 1799
+func _need_eligibility() -> Dictionary:
+	var world: WorldState = HospitalFactory.create(HospitalSnapshots.uuid(),"员工随机需求",true,_content)
+	world.facts.sim_tick = 49
 	var sim := HospitalSimulation.new(world,_content)
 	_simulations.append(sim)
 	var c: Dictionary = _context_record(sim,world)
-	_command(c,"set_intake_open",{"open":false})
+	_command(c,"arrivals_intake",{"open":false})
 	_command(c,"tutorial_set_enabled",{"enabled":false})
-	_command(c,"set_auto_restock",{"enabled":false})
-	var nurse_id: String = "starter_nurse"
-	var checks: Dictionary = {"hired_zero_first_due_1800":int(world.facts.staff[nurse_id].hired_tick)==0 and world.facts.staff[nurse_id].amenity_clock=={"next_need_tick":1800,"next_purpose":"toilet"},"before_due_no_need":true,"due_entry_exact":false,"base_rejection_atomic":false,"due_stays_pending":true,"actual_base_work":false,"automatic_after_base":false}
+	_command(c,"supply_auto",{"enabled":false})
 	var errors: Array = []
+	AmenityInput.set_draws(world.facts,_content,["water"])
+	var rng_before: Dictionary = world.facts.rng.amenity.duplicate()
 	_step_checked(c,errors,true)
-	checks.before_due_no_need = world.sim_tick==1800 and world.facts.staff[nurse_id].life_task.phase=="idle"
-	var due_source: Dictionary = _freeze_context(c)
+	var checks: Dictionary = {"no_draw_between_checks":world.sim_tick==50 and world.facts.rng.amenity==rng_before}
+	var scan_source: Dictionary = _freeze_context(c)
 	var doctor_id: String = ""
 	for id: String in world.ids("staff"):
 		if world.facts.staff[id].role=="doctor": doctor_id=id; break
-	var sleep: Dictionary = _clone(due_source)
-	# Independent legal mandatory-sleep boundary; no sleep work is supplied.
+	var sleep: Dictionary = _clone(scan_source)
 	sleep.world.facts.staff[doctor_id].awake_ticks = ceili(float(_content.balance.staff_sleep.awake_limit_seconds)/WorldState.TICK_SECONDS)
 	_step_checked(sleep,errors,true)
-	checks.sleep_priority = sleep.world.facts.staff[doctor_id].life_task.get("kind","")=="sleep" and sleep.world.facts.staff[doctor_id].amenity_clock.next_need_tick==1800
-	var leave: Dictionary = _clone(due_source)
+	checks.sleep_priority = sleep.world.facts.staff[doctor_id].life_task.get("kind","")=="sleep"
+	var leave: Dictionary = _clone(scan_source)
 	var planned: CommandResult = _command(leave,"plan_leave",{"staff_id":doctor_id,"days":1,"start":"now"})
 	_step_checked(leave,errors,true)
-	checks.leave_priority = planned.accepted and leave.world.facts.staff[doctor_id].life_task.get("kind","")=="leave" and leave.world.facts.staff[doctor_id].amenity_clock.next_need_tick==1800
-	var frozen: Dictionary = world.freeze()
-	checks.base_rejection_atomic = not c.sim.services.wellbeing.begin_amenity(world,nurse_id,"toilet") and world.freeze()==frozen and not world.facts.staff[nurse_id].get("base_task",{}).is_empty()
+	checks.leave_priority = planned.accepted and leave.world.facts.staff[doctor_id].life_task.get("kind","")=="leave"
 	_step_checked(c,errors,true)
-	for staff: Dictionary in world.facts.staff.values():
-		if staff.get("life_task",{}).get("kind","")=="amenity" and staff.life_task.get("started_tick",-1)==1800: checks.due_entry_exact = true
-	for index: int in 900:
-		var staff: Dictionary = world.facts.staff[nurse_id]
-		if staff.life_task.get("kind","")=="amenity":
-			checks.automatic_after_base = staff.get("base_prepared",false) and staff.base_task.is_empty() and staff.life_task.purpose=="toilet"
-			break
-		checks.due_stays_pending = checks.due_stays_pending and staff.amenity_clock=={"next_need_tick":1800,"next_purpose":"toilet"}
-		if not _step_checked(c,errors): break
-	checks.actual_base_work = int(c.nursing_handoff_ticks.get(nurse_id,0))==60 and c.nursing_handoff_not_at_base.is_empty()
-	return _result(c,checks,{"name":"first_1800_and_nurse_base","tick":world.sim_tick,"nursing_handoff_ticks":c.nursing_handoff_ticks,"clock":world.facts.staff[nurse_id].amenity_clock.duplicate(true),"errors":errors})
+	checks.early_random_water = world.facts.staff.values().any(func(staff: Dictionary)->bool:
+		var task: Dictionary = staff.life_task
+		return task.get("kind","")=="amenity" and task.get("purpose","")=="water" and task.get("started_tick",-1)==50)
+	return _result(c,checks,{"name":"automatic_draw","tick":world.sim_tick,"errors":errors})
 
 func _gp_need_cycles() -> Dictionary:
 	var c: Dictionary = _context(false,false,true,[],true)
+	var quiet: Array = []
+	quiet.resize(180)
+	quiet.fill("")
+	AmenityInput.set_draws(c.world.facts,_content,quiet)
 	var errors: Array = []
-	# These are real fixed steps, not a rewritten clock or called reservation.
 	while c.world.sim_tick<1480:
 		if not _step_checked(c,errors): break
 	_seed_stream(c.world,"treatment",true,true,9200,9800)
 	var arrived: bool = _arrive(c)
 	var doctor_id: String = str(c.doctors[0])
-	var checks: Dictionary = {"patient_arrived":arrived,"clock_not_rewritten":int(c.world.facts.staff[doctor_id].hired_tick)==0 and int(c.world.facts.staff[doctor_id].amenity_clock.next_need_tick)==1800,"before_1800_no_need":false,"due_during_called_gp":false,"called_rejection_atomic":false,"called_commitment_retained":true,"original_gp_safe_work":true,"original_gp_complete":false,"pending_clock_not_restarted":true,"toilet_80":false,"water_80":false,"first_cooldown_and_alternation":false,"cooldown_before_boundary":false,"next_boundary_automatic":false,"second_cooldown_and_alternation":false,"all_attempt_clocks_and_purposes":true,"all_failed_attempts_no_use":true,"no_early_attempts":true,"cold_restore":false,"rest_clock_unchanged":true,"one_original_gp_bill":false}
-	var observed: Dictionary = {"arrival_tick":c.world.sim_tick,"called_first_tick":-1,"gp_started_tick":-1,"gp_completed_tick":-1,"gp_work_ticks":0,"gp_total_ticks":-1,"due_clock":1800,"needs":{},"successful_toilet":{},"successful_water":{},"restore":{},"gather_at_due":{},"first_return_input":{}}
+	var checks: Dictionary = {"patient_arrived":arrived,"called_rejection_atomic":false,"called_commitment_retained":true,"original_gp_safe_work":true,"cold_restore":false,"rest_clock_unchanged":true}
+	var needs: Dictionary = {}
+	var purposes: Array[String] = ["toilet","toilet","water"]
+	var requested: Array[int] = []
+	var first_return: Dictionary = {}
+	var restored: Dictionary = {}
+	var gp_ticks: int = 0
+	var gp_total: int = -1
 	var initial_rest: int = int(c.world.facts.staff[doctor_id].last_rest_end_tick)
-	for index: int in 9000:
-		var tick: int = c.world.sim_tick
+	for index: int in 4500:
 		var staff: Dictionary = c.world.facts.staff[doctor_id]
-		var gathering: bool = c.sim.services.wellbeing._staff_query(c.world).gathering.has(doctor_id)
-		if gathering and int(observed.called_first_tick)<0: observed.called_first_tick = tick
-		if tick==1799: checks.before_1800_no_need = staff.life_task.phase=="idle" and staff.amenity_clock.next_need_tick==1800
-		if tick==1800:
-			var called_ticket: Dictionary = c.world.facts.tickets.get(str(_visit(c).get("ticket_id","")),{})
-			checks.due_during_called_gp = gathering and called_ticket.get("kind","")=="gp" and _session(c,"gp").is_empty()
-			observed.gather_at_due = {"gathering":gathering,"ticket":called_ticket.duplicate(true),"adaptations":c.world.facts.adaptations.duplicate(true),"doctor_move":c.world.facts.moves.get(doctor_id,{}).duplicate(true)}
-			if gathering:
-				var before: Dictionary = c.world.freeze()
-				checks.called_rejection_atomic = not c.sim.services.wellbeing.begin_amenity(c.world,doctor_id,"toilet") and c.world.freeze()==before
-		var before_need: Dictionary = staff.life_task.duplicate(true)
 		var before_gp: Dictionary = _session(c,"gp").duplicate(true)
-		var held: Dictionary = {}
-		if tick>=1800 and gathering and int(observed.gp_started_tick)<0: held = _gathering_owners(c,doctor_id)
-		if not observed.successful_toilet.is_empty():
-			var first: Dictionary = observed.successful_toilet
-			if first.has("clock_at_return") and tick==int(first.clock_at_return.next_need_tick)-1: checks.cooldown_before_boundary = staff.life_task.get("kind","")!="amenity" and staff.amenity_clock==first.clock_at_return
+		var gathering: Dictionary = _gathering_owners(c,doctor_id) if gp_total<0 else {}
+		if not gathering.is_empty() and not checks.called_rejection_atomic:
+			AmenityInput.set_draws(c.world.facts,_content,["toilet"])
+			var before: Dictionary = c.world.freeze()
+			checks.called_rejection_atomic = not c.sim.services.wellbeing.begin_amenity(c.world,doctor_id) and c.world.freeze()==before
+			AmenityInput.set_draws(c.world.facts,_content,quiet)
+		var finished: Array = needs.values().filter(func(row: Dictionary)->bool:return row.has("returned_tick"))
+		if finished.size()==1 and first_return.is_empty(): first_return = _freeze_context(c)
+		if requested.size()==purposes.size() and finished.size()==purposes.size(): break
+		var first_request: bool = requested.is_empty() and not before_gp.is_empty()
+		var later_request: bool = not requested.is_empty() and requested.size()<purposes.size() and finished.size()==requested.size()
+		if first_request or later_request:
+			var rolls: Array = quiet.duplicate()
+			rolls.push_front(purposes[requested.size()])
+			AmenityInput.set_draws(c.world.facts,_content,rolls)
+			if not c.sim.services.wellbeing.begin_amenity(c.world,doctor_id): break
+			requested.append(c.world.sim_tick)
+		var before_need: Dictionary = staff.life_task.duplicate(true)
 		if not _step_checked(c,errors,not before_gp.is_empty() or before_need.get("phase","")=="using"): break
-		staff = c.world.facts.staff[doctor_id]
 		var gp: Dictionary = _session(c,"gp")
-		if not held.is_empty() and gp.is_empty(): checks.called_commitment_retained = checks.called_commitment_retained and _gathering_owners(c,doctor_id)==held and staff.life_task.phase=="idle" and staff.amenity_clock.next_need_tick==1800
-		if not gp.is_empty() and int(observed.gp_started_tick)<0:
-			observed.gp_started_tick = int(gp.start_tick)
-			observed.gp_total_ticks = int(gp.total_ticks)
-			observed.gp_work_ticks += int(gp.total_ticks)-int(gp.remaining_ticks)
-		if not before_gp.is_empty():
-			observed.gp_work_ticks += int(before_gp.remaining_ticks)-int(gp.get("remaining_ticks",0))
-			if gp.is_empty(): observed.gp_completed_tick = tick
+		if not gathering.is_empty() and gp.is_empty():
+			checks.called_commitment_retained = checks.called_commitment_retained and _gathering_owners(c,doctor_id)==gathering and staff.life_task.phase=="idle"
+		if not gp.is_empty() and gp_total<0:
+			gp_total = int(gp.total_ticks)
+			gp_ticks += gp_total-int(gp.remaining_ticks)
+		if not before_gp.is_empty(): gp_ticks += int(before_gp.remaining_ticks)-int(gp.get("remaining_ticks",0))
 		if not gp.is_empty() and staff.life_task.get("kind","")=="amenity":
 			var facility: Dictionary = c.sim.space.facility_layout(c.world,gp.facility_id)
 			checks.original_gp_safe_work = checks.original_gp_safe_work and staff.life_task.phase=="wait_safe" and staff.on_shift and c.sim.space.at(c.world,doctor_id,int(facility.floor_id),facility.operator_cells[0])
-		_measure_need(c,doctor_id,before_need,observed.needs)
-		if staff.life_task.get("kind","")=="amenity" and observed.needs.size()==1: checks.pending_clock_not_restarted = checks.pending_clock_not_restarted and staff.amenity_clock=={"next_need_tick":1800,"next_purpose":"toilet"}
+		_measure_need(c,doctor_id,before_need,needs)
 		checks.rest_clock_unchanged = checks.rest_clock_unchanged and int(staff.last_rest_end_tick)==initial_rest
-		var completed: Array = observed.needs.values().filter(func(row: Dictionary)->bool:return row.has("clock_at_return"))
-		for row: Dictionary in completed:
-			if observed.successful_toilet.is_empty() and row.purpose=="toilet" and _full_use(row) and row.clock_at_return.next_purpose=="water":
-				observed.successful_toilet = row.duplicate(true)
-				observed.first_return_input = _freeze_context(c)
-			elif not observed.successful_toilet.is_empty() and row.purpose=="water" and _full_use(row) and row.clock_at_return.next_purpose=="toilet": observed.successful_water = row.duplicate(true)
-		if observed.restore.is_empty() and staff.life_task.get("phase","")=="using" and int(staff.life_task.remaining_ticks)==40:
+		if restored.is_empty() and staff.life_task.get("phase","")=="using" and int(staff.life_task.remaining_ticks)==40:
 			var facts: Dictionary = c.world.freeze()
-			observed.restore = _roundtrip(c)
-			checks.cold_restore = observed.restore.get("ok",false) and c.world.freeze()==facts
+			restored = _roundtrip(c)
+			checks.cold_restore = restored.get("ok",false) and c.world.freeze()==facts
 			if not checks.cold_restore: break
-		if not observed.successful_water.is_empty(): break
-	var needs: Array = observed.needs.values()
-	var expected_clock: Dictionary = {"next_need_tick":1800,"next_purpose":"toilet"}
-	for row: Dictionary in needs:
-		checks.no_early_attempts = checks.no_early_attempts and int(row.requested_tick)>=int(expected_clock.next_need_tick)
-		checks.all_attempt_clocks_and_purposes = checks.all_attempt_clocks_and_purposes and row.purpose==expected_clock.next_purpose and row.has("clock_at_return")
-		if not row.has("clock_at_return"): continue
-		if row.has("completed_tick"):
-			var next_purpose: String = "water" if row.purpose=="toilet" else "toilet"
-			checks.all_attempt_clocks_and_purposes = checks.all_attempt_clocks_and_purposes and _full_use(row) and row.clock_at_return=={"next_need_tick":int(row.completed_tick)+1800,"next_purpose":next_purpose}
-		else:
-			checks.all_failed_attempts_no_use = checks.all_failed_attempts_no_use and int(row.work_ticks)==0 and int(row.work_steps)==0 and not row.has("use_started_tick") and row.has("finished_tick")
-			checks.all_attempt_clocks_and_purposes = checks.all_attempt_clocks_and_purposes and row.has("finished_tick") and row.clock_at_return=={"next_need_tick":int(row.get("finished_tick",-1))+1800,"next_purpose":str(row.purpose)}
-		expected_clock = row.clock_at_return
-	if not observed.successful_toilet.is_empty():
-		var first: Dictionary = observed.successful_toilet
-		checks.toilet_80 = first.has("use_started_tick") and _full_use(first) and int(first.requested_tick)>=int(observed.gp_started_tick) and int(first.use_started_tick)>int(observed.gp_completed_tick)
-		checks.first_cooldown_and_alternation = first.has("completed_tick") and first.has("clock_at_return") and first.clock_at_return=={"next_need_tick":int(first.completed_tick)+1800,"next_purpose":"water"}
-		for row: Dictionary in needs:
-			if row.purpose=="water" and int(row.requested_tick)>=int(first.returned_tick):
-				checks.next_boundary_automatic = first.has("clock_at_return") and int(row.requested_tick)>=int(first.clock_at_return.next_need_tick)
-				break
-	if not observed.successful_water.is_empty():
-		var second: Dictionary = observed.successful_water
-		checks.water_80 = _full_use(second)
-		checks.second_cooldown_and_alternation = second.has("completed_tick") and second.has("clock_at_return") and second.clock_at_return=={"next_need_tick":int(second.completed_tick)+1800,"next_purpose":"toilet"}
-	checks.original_gp_complete = int(observed.gp_total_ticks)>0 and int(observed.gp_work_ticks)==int(observed.gp_total_ticks) and int(c.started.get("gp",0))==1
+	var rows: Array = needs.values()
+	checks.original_gp_complete = gp_total>0 and gp_ticks==gp_total and int(c.started.get("gp",0))==1
 	checks.one_original_gp_bill = _income(c,"consultation")==20 and _income(c,"gp")==5
-	var source: Dictionary = observed.first_return_input
-	observed.erase("first_return_input")
-	var result: Dictionary = _result(c,checks,{"name":"called_gp_and_automatic_cycles","staff_id":doctor_id,"observed":observed,"errors":errors,"final_tick":c.world.sim_tick})
-	if not source.is_empty(): result.first_return_input = source
+	checks.real_80_tick_uses = rows.size()==purposes.size() and rows.all(func(row: Dictionary)->bool:return row.has("returned_tick") and _full_use(row))
+	checks.random_kind_can_repeat = rows.map(func(row: Dictionary)->String:return row.purpose)==purposes
+	checks.next_draw_can_start_soon = requested.size()>=2 and requested[1]-int(rows[0].get("completed_tick",-1800))<1800
+	var result: Dictionary = _result(c,checks,{"name":"called_gp_and_random_needs","staff_id":doctor_id,"needs":rows,"requested_ticks":requested,"gp_ticks":gp_ticks,"gp_total":gp_total,"restore":restored,"errors":errors})
+	if not first_return.is_empty(): result.first_return_input = first_return
 	return result
 
 func _no_water(source: Dictionary, staff_id: String) -> Dictionary:
 	var c: Dictionary = _clone(source)
-	var checks: Dictionary = {"formal_store":false,"actors_unchanged":true,"stored_before_next_due":false,"no_usage_faked":false,"failed_attempt_cooldown":false,"failed_purpose_not_alternated":false}
+	var checks: Dictionary = {"formal_store":false,"actors_unchanged":true,"random_water":false,"no_usage_faked":false,"returned_to_idle":false}
 	var commands: Array = []
-	var before_clock: Dictionary = c.world.facts.staff[staff_id].amenity_clock.duplicate(true)
-	var due: int = int(before_clock.next_need_tick)
-	var pending: Array = c.world.facility_ids("FUR17")
-	var wait_steps: int = 0
+	var pending: Array = c.world.facility_ids("core:FUR17")
 	var errors: Array = []
-	# Existing users retain the complete use and physical release. Failed store
-	# commands do not create an absent-facility input; only actual commits do.
-	while not pending.is_empty() and c.world.sim_tick<due:
+	# Existing users complete their work and physically release the equipment.
+	for index: int in 1800:
 		for id: String in pending.duplicate():
 			var actors: Dictionary = c.world.facts.actors.duplicate(true)
-			var tick: int = c.world.sim_tick
 			var stored: CommandResult = _command(c,"build_store",{"target_id":id})
-			var unchanged: bool = c.world.facts.actors==actors
-			commands.append({"tick":tick,"target_id":id,"actors_unchanged":unchanged,"result":stored.to_record()})
-			checks.actors_unchanged = checks.actors_unchanged and unchanged
+			checks.actors_unchanged = checks.actors_unchanged and c.world.facts.actors==actors
+			commands.append(stored.to_record())
 			if stored.accepted: pending.erase(id)
-		if pending.is_empty(): break
-		if not _step_checked(c,errors): break
-		wait_steps += 1
-	checks.formal_store = pending.is_empty() and c.world.facility_ids("FUR17").is_empty()
-	checks.stored_before_next_due = checks.formal_store and c.world.sim_tick<due and c.world.facts.staff[staff_id].amenity_clock==before_clock
-	if not checks.stored_before_next_due: return _result(c,checks,{"name":"no_water_failure","prior_clock":before_clock,"wait_steps":wait_steps,"remaining_water_facilities":pending,"commands":commands,"errors":errors})
-	var stored_tick: int = c.world.sim_tick
+		if pending.is_empty() or not _step_checked(c,errors): break
+	checks.formal_store = pending.is_empty() and c.world.facility_ids("core:FUR17").is_empty()
 	var needs: Dictionary = {}
-	for index: int in 2800:
-		var before: Dictionary = c.world.facts.staff[staff_id].life_task.duplicate(true)
-		if not _step_checked(c,errors,before.get("phase","")=="using"): break
-		_measure_need(c,staff_id,before,needs)
-		if needs.values().any(func(row: Dictionary)->bool:return row.has("clock_at_return")): break
-	var rows: Array = needs.values()
-	if rows.size()==1:
-		var row: Dictionary = rows[0]
+	if checks.formal_store:
+		AmenityInput.set_draws(c.world.facts,_content,["water"])
+		checks.random_water = c.sim.services.wellbeing.begin_amenity(c.world,staff_id)
+		for index: int in 800:
+			var before: Dictionary = c.world.facts.staff[staff_id].life_task.duplicate(true)
+			if not _step_checked(c,errors,before.get("phase","")=="using"): break
+			_measure_need(c,staff_id,before,needs)
+			if needs.values().any(func(row: Dictionary)->bool:return row.has("returned_tick")): break
+	if needs.size()==1:
+		var row: Dictionary = needs.values()[0]
 		checks.no_usage_faked = row.purpose=="water" and int(row.work_ticks)==0 and not row.has("completed_tick")
-		checks.failed_attempt_cooldown = row.has("finished_tick") and row.has("clock_at_return") and int(row.clock_at_return.next_need_tick)==int(row.finished_tick)+1800
-		checks.failed_purpose_not_alternated = row.has("clock_at_return") and row.clock_at_return.next_purpose==before_clock.next_purpose
-	return _result(c,checks,{"name":"no_water_failure","prior_clock":before_clock,"wait_steps":wait_steps,"stored_tick":stored_tick,"remaining_water_facilities":pending,"needs":needs,"commands":commands,"errors":errors})
+		checks.returned_to_idle = row.has("finished_tick") and row.has("returned_tick")
+	return _result(c,checks,{"name":"no_water_failure","remaining_water_facilities":pending,"needs":needs,"commands":commands,"errors":errors})
 
 func _social_visit() -> Dictionary:
 	var started: int = Time.get_ticks_msec()
-	var producer: RefCounted = WardContract.new()
+	var producer: RefCounted = load("res://tests/acceptance/ward_room_guidance_contract.gd").new()
 	producer.set("_content",_content)
 	var ward: Dictionary = producer.call("_produce_ward_input")
 	if ward.is_empty(): return {"ok":false,"error":"Fresh real ward_care prerequisite failed","fixture_errors":producer.get("_fixture_failures")}
@@ -230,7 +182,7 @@ func _social_visit() -> Dictionary:
 	var scan_input: Dictionary = _freeze_context(scan)
 	var scan_hash: String = _facts_hash(scan_input.facts)
 	var setup_ms: int = Time.get_ticks_msec()-started
-	var active_source: Dictionary = _near_discharge_scan_input(producer,ward)
+	var active_source: Dictionary = _near_discharge_scan_input(ward)
 	var active_hash: String = _facts_hash(active_source.facts) if not active_source.is_empty() else ""
 	var active_case: Dictionary = _visit_during_discharge(active_source) if not active_source.is_empty() else {"name":"active_visit_is_not_discharge_gate","ok":false,"reason":"Could not align a real admission with a scan near actual settlement","fixture_errors":producer.get("_fixture_failures")}
 	var runs: Array = [_visit_positive(scan_input,doctor_id),_visit_rejections(scan_input,doctor_id),_visit_priority(scan_input,doctor_id),_discharge_without_visit(ward),active_case]
@@ -350,24 +302,17 @@ func _discharge_without_visit(source: Dictionary) -> Dictionary:
 # Keep the full operation under test: natural admission, real treatment and
 # original uninterrupted recovery. Only vary the time the patient enters so
 # the actual next-to-last recovery boundary can intersect a scheduled scan.
-func _near_discharge_scan_input(producer: RefCounted, ward: Dictionary) -> Dictionary:
+func _near_discharge_scan_input(ward: Dictionary) -> Dictionary:
 	var scan_interval: int = ceili(float(_content.balance.doctor_visits.scan_seconds)/WorldState.TICK_SECONDS)
 	var work_ticks: int = ceili(float(_content.balance.doctor_visits.interaction_seconds)/WorldState.TICK_SECONDS)
 	var expected: int = _expected_settlement(ward)
 	var desired: int = ceili(float(expected)/scan_interval)*scan_interval+work_ticks/2
-	var admission: int = int(ward.facts.visits[ward.visit_id].arrived_tick)+desired-expected
-	for variant: int in 3:
-		var candidate: Dictionary = producer.call("_produce_ward_input",admission)
-		if candidate.is_empty(): return {}
-		var settlement: int = _expected_settlement(candidate)
-		var previous_scan: int = (settlement-1)/scan_interval*scan_interval
-		if settlement-previous_scan<work_ticks and int(candidate.facts.sim_tick)<previous_scan-scan_interval+1:
-			return candidate
-		# Recreate from the start with a corrected entry time if the changed
-		# physical routes shifted the real boundary. Do not alter frozen facts.
-		admission += desired-settlement
-		if admission<=int(ward.facts.visits[ward.visit_id].arrived_tick): return {}
-	return {}
+	# Align the legal bedside boundary with the doctor's scan. All elapsed
+	# work and the prior-day admission remain those of the real prefix.
+	var candidate: Dictionary = ward.duplicate(true)
+	_shift_fixture_ticks(candidate.facts,desired-expected)
+	AmenityInput.set_misses(candidate.facts,_content,24)
+	return candidate if WorldState.new(candidate.facts).validate(_content).is_empty() else {}
 
 func _expected_settlement(source: Dictionary) -> int:
 	for stay: Dictionary in source.facts.ward_stays.values():
@@ -449,7 +394,6 @@ func _measure_need(c: Dictionary, staff_id: String, before: Dictionary, rows: Di
 		if source.has(key): row[key] = source[key]
 	if after.phase=="idle":
 		row.returned_tick = c.world.sim_tick
-		row.clock_at_return = c.world.facts.staff[staff_id].amenity_clock.duplicate(true)
 
 func _full_use(row: Dictionary) -> bool:
 	return row.has("completed_tick") and row.has("use_started_tick") and int(row.work_ticks)==80 and int(row.work_steps)==80 and row.at_facility and int(row.completed_tick)-int(row.use_started_tick)+1==80
@@ -480,10 +424,10 @@ func _seed_communication(world: WorldState, success: bool) -> void:
 			return
 
 func _context_record(sim: HospitalSimulation, world: WorldState) -> Dictionary:
-	return {"sim":sim,"world":world,"serial":0,"visit_id":"","doctors":[],"started":{},"group_seen":false,"beats":{},"errors":[],"fixture_ready":true,"capture_events":true,"event_log":[],"nursing_handoff_ticks":{},"nursing_handoff_not_at_base":[]}
+	return {"sim":sim,"world":world,"serial":0,"visit_id":"","doctors":[],"started":{},"group_seen":false,"beats":{},"errors":[],"fixture_ready":true,"capture_events":true,"event_log":[]}
 
 func _freeze_context(c: Dictionary) -> Dictionary:
-	var result: Dictionary = {"facts":c.world.freeze(),"visit_id":c.visit_id,"serial":c.serial,"doctors":c.doctors.duplicate(),"started":c.started.duplicate(),"group_seen":c.group_seen,"beats":c.beats.duplicate(),"capture_events":true,"event_log":c.event_log.duplicate(true),"nursing_handoff_ticks":c.nursing_handoff_ticks.duplicate(true),"nursing_handoff_not_at_base":c.nursing_handoff_not_at_base.duplicate(true)}
+	var result: Dictionary = {"facts":c.world.freeze(),"visit_id":c.visit_id,"serial":c.serial,"doctors":c.doctors.duplicate(),"started":c.started.duplicate(),"group_seen":c.group_seen,"beats":c.beats.duplicate(),"capture_events":true,"event_log":c.event_log.duplicate(true)}
 	return result
 
 func _clone(source: Dictionary) -> Dictionary:

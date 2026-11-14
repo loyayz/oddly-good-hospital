@@ -26,8 +26,8 @@ func _save_input(x: Dictionary, name: String) -> String:
 
 func _add_alternate(x: Dictionary) -> bool:
 	var build: BuildService = BuildService.new(_content,x.space)
-	var room: CommandResult = build.execute(x.world,"build_room",{"id":"alternate_room","room_type_id":"gp","floor_id":1,"origin":[51,66],"size":[10,12],"door":{"definition_id":"DR04","edge":"south","offset":3}})
-	var asset: CommandResult = build.execute(x.world,"build_facility",{"id":"alternate_diagnosis","definition_id":"FUR02","floor_id":1,"cell":[56,69],"room_id":"alternate_room"})
+	var room: CommandResult = build.execute(x.world,"build_room",{"id":"alternate_room","room_type_id":"core:gp","floor_id":1,"origin":[51,66],"size":[10,12],"door":{"definition_id":"core:DR04","edge":"south","offset":3}})
+	var asset: CommandResult = build.execute(x.world,"build_facility",{"id":"alternate_diagnosis","definition_id":"core:FUR02","floor_id":1,"cell":[56,69],"room_id":"alternate_room"})
 	x.world.touch()
 	return room.accepted and asset.accepted
 
@@ -72,7 +72,7 @@ func _ready_order() -> Dictionary:
 	var recovered: String = _pick(x,visit)
 	HospitalFactory._add_staff(x.world,"aaa_doctor","另一医生","doctor",[60,90],_content)
 	x.d.ensure(x.world);x.s.ensure(x.world);x.w.ensure(x.world);x.r.ensure(x.world);x.f.ensure(x.world)
-	x.world.facts.staff.aaa_doctor.base_prepared = true;x.world.touch()
+	x.world.touch()
 	var staff_validation: String = _save_input(x,"same-station-staff-id")
 	var first_pair: Array = x.c.service_candidates(x.world,visit,"gp",false,false,{"first_only":true})
 	var row: Dictionary = {"case":"STATION-READY-ID","ok":staff_validation.is_empty() and first_pair==[{"facility_id":"alternate_diagnosis","staff_id":"aaa_doctor"}] and built and validation.is_empty() and invalid_validation.is_empty() and none_validation.is_empty() and restore_validation.is_empty() and pairs==[{"facility_id":"alternate_diagnosis","staff_id":"doctor"},{"facility_id":"diagnosis","staff_id":"doctor"}] and greater and readonly and selected=="alternate_diagnosis" and restored_pick==selected and closed_pick=="diagnosis" and no_ready and no_ready_pick=="diagnosis" and recovered==selected,"staff_id_first_pair":first_pair,"both_full_ready_pairs":pairs,"routes":routes,"farther_id_first":selected,"read_only_full_facts_rng":readonly,"reverse_membership_restore":restored_pick,"first_closed":closed_pick,"doctor_off_shift_fallback":no_ready_pick,"recovered":recovered,"validation":validation}
@@ -123,7 +123,7 @@ func _ownership() -> Dictionary:
 	var original: Dictionary = x.g.state(x.world,visit.id).duplicate(true)
 	var build: BuildService = BuildService.new(_content,x.space)
 	var removed: CommandResult = build.execute(x.world,"build_demolish",{"target_id":"diagnosis"})
-	var added: CommandResult = build.execute(x.world,"build_facility",{"id":"aaa_near","definition_id":"FUR02","floor_id":1,"cell":[40,75],"room_id":"clinic"})
+	var added: CommandResult = build.execute(x.world,"build_facility",{"id":"aaa_near","definition_id":"core:FUR02","floor_id":1,"cell":[40,75],"room_id":"clinic"})
 	x.world.touch()
 	var challenger_validation: String = _save_input(x,"ownership-challenger")
 	var challenger: String = _pick(x,visit)

@@ -4,17 +4,23 @@ extends RefCounted
 const F = preload("res://game/arrivals/exact_fraction.gd")
 const Plan = preload("res://game/arrivals/day_plan.gd")
 const ResearchJobs = preload("res://game/community/research_job_index.gd")
+const WAITING_PHASES: Dictionary = {"wait_gp":true,"wait_examination":true,"wait_spectrum":true,"wait_resonance":true,"wait_test":true,"wait_plan":true,"wait_consult":true,"wait_consultation":true,"wait_outpatient":true,"wait_surgery":true}
+const EMPTY_MAP: Dictionary = {}
 
 var content: HospitalContent
 var space: HospitalSpace
 var clinic: HospitalClinic
 var experience: RefCounted
-var environment: RefCounted
-var development: RefCounted
 var _research_jobs: RefCounted = ResearchJobs.new()
-var _scheduled: Dictionary = {}
-var _next_due: int = -1
 var _indexed_world: int = 0
+var _wait_tickets: Dictionary = {}
+var _wait_states: Dictionary = {}
+var _ticket_actors: Dictionary = {}
+var _release_world: WeakRef
+var _release_records: Dictionary = {}
+var _release_candidates: Array[String] = []
+var _deterministic_tickets: Dictionary = {}
+var _patience_due: Array[Dictionary] = []
 var _events: Array[SimEvent] = []
 var _slot_world: int = 0
 var _slot_plan: Dictionary = {}
@@ -47,7 +53,7 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 	ensure(world)
 	var settings: Dictionary = world.facts.arrivals
 	match kind:
-		"arrivals_intake", "set_intake_open":
+		"arrivals_intake":
 			if not payload.get("open") is bool:
 				return _reject(world,"invalid_payload","请选择是否开始新接诊")
 			settings.intake_open = payload.open
@@ -60,7 +66,7 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 			if not mode in ["follow_capacity","hold_capacity"]:
 				return _reject(world,"invalid_scale_mode","请选择随医院成长或保持当前客流")
 			if mode == "hold_capacity":
-				var projection: Dictionary = capacity(world,false)
+				var projection: Dictionary = capacity(world)
 				settings.held_capacity_fraction = projection.capacity.duplicate(true)
 				settings.held_scale_numerator = projection.scale_numerator
 			settings.next_mode = mode
@@ -91,10 +97,6 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 		_:
 			return _reject(world,"unknown_command","未知来客命令")
 	return CommandResult.new(true,"applied","",["arrivals"],world.revision)
-
-# Random interest is immediate; there is no background capacity computation.
-func dispose() -> void:
-	pass
 
 func boundaries(world: WorldState) -> bool:
 	ensure(world)
@@ -186,7 +188,7 @@ func arrivals(world: WorldState) -> void:
 			statistics.unready += 1
 			continue
 		if new_resident:
-			world.facts.residents[resident.id] = resident
+			world.put("residents",resident.id,resident)
 		var visit: Dictionary = _result_visit(world,result)
 		if visit.is_empty():
 			continue
@@ -195,7 +197,6 @@ func arrivals(world: WorldState) -> void:
 		actor.appearance = resident.appearance.duplicate(true)
 		visit.arrival_day_index = int(plan.day_index)
 		visit.arrival_slot_index = index
-		visit.arrival_tick = world.sim_tick
 		visit.last_progress_tick = world.sim_tick
 		visit.last_service_tick = world.sim_tick
 		visit.departure_recorded = false
@@ -211,69 +212,100 @@ func arrivals(world: WorldState) -> void:
 
 func advance_wait(world: WorldState) -> void:
 	ensure(world)
+	_bind_wait_departures(world)
+	# Ticket owners publish removals. A finished service needs no per-step
+	# scan of every retained departure receipt.
+	for ticket_id: String in world.pending_fact_ids("arrival_wait_tickets","tickets",world.facts.tickets,self):
+		if world.facts.tickets.has(ticket_id): continue
+		var actor_id: String=str(_ticket_actors.get(ticket_id,""))
+		_ticket_actors.erase(ticket_id)
+		var old: Dictionary=world.facts.wait_departures.get(actor_id,{})
+		if not old.is_empty() and not old.selected and str(old.ticket_id)==ticket_id: world.facts.wait_departures.erase(actor_id)
+	_deterministic_tickets.clear()
+	_patience_due.clear()
+	var excluded: Dictionary = _waiting_exclusions(world)
+	var anger_delay: int = _ticks(content.balance.anger.leave_no_progress_seconds)
+	var stalled_delay: int = _ticks(content.balance.wait_departure.no_progress_seconds) if content.balance.wait_departure.has("no_progress_seconds") else -1
+	var now: int = world.sim_tick
+	var tickets: Dictionary = world.facts.tickets
+	var visits: Dictionary = world.facts.visits
+	var departures: Dictionary = world.facts.wait_departures
 	for ticket_id: String in world.ids("tickets"):
-		var ticket: Dictionary = world.facts.tickets[ticket_id]
-		var visit: Dictionary = world.facts.visits.get(ticket.visit_id,{})
-		if visit.is_empty():
-			continue
-		var state: Dictionary = _departure_state(world,visit,ticket)
+		var ticket: Dictionary = tickets[ticket_id]
+		var visit: Dictionary = visits.get(ticket.visit_id,EMPTY_MAP)
+		if visit.is_empty(): continue
+		var state: Dictionary = departures.get(visit.actor_id,EMPTY_MAP)
+		if state.get("ticket_id","")!=ticket_id:
+			if not state.is_empty(): _ticket_actors.erase(str(state.ticket_id))
+			state = {"ticket_id":ticket_id,"next_check_wait_ticks":_ticks(content.balance.wait_departure.first_check_seconds),"selected":false,"reason":""}
+			departures[visit.actor_id] = state
+			_ticket_actors[ticket_id] = visit.actor_id
 		if not ticket.has("waited_ticks"):
-			ticket.waited_ticks = maxi(0,world.sim_tick-int(ticket.enqueued_tick))
-		if not state.selected and _eligible_wait(world,visit,ticket) and int(ticket.get("wait_accounted_tick",-1)) != world.sim_tick:
+			ticket.waited_ticks = maxi(0,now-int(ticket.enqueued_tick))
+		if state.selected or not _eligible_wait(world,visit,ticket,excluded):
+			continue
+		if int(ticket.get("wait_accounted_tick",-1)) != now:
 			ticket.waited_ticks += 1
-			ticket.wait_accounted_tick = world.sim_tick
+			ticket.wait_accounted_tick = now
+		var threshold: int = int(state.next_check_wait_ticks)
+		if int(ticket.waited_ticks)>=threshold:
+			_patience_due.append({"ticket_id":ticket_id,"actor_id":visit.actor_id,"threshold":threshold})
+		# Anger is sampled next. Only time-eligible tickets can possibly leave
+		# deterministically; test their current anger after that sample.
+		var last_service: int = int(visit.get("last_service_tick",ticket.enqueued_tick))
+		var last_progress: int = int(visit.get("last_progress_tick",last_service))
+		var stalled: bool = stalled_delay>=0 and now-last_progress>=stalled_delay
+		if stalled or now-last_service>=anger_delay:
+			_deterministic_tickets[ticket_id] = stalled
+
+func _bind_wait_departures(world: WorldState) -> void:
+	if _indexed_world==world.get_instance_id() and is_same(_wait_tickets,world.facts.tickets) and is_same(_wait_states,world.facts.wait_departures): return
+	_indexed_world=world.get_instance_id()
+	_wait_tickets=world.facts.tickets
+	_wait_states=world.facts.wait_departures
+	_ticket_actors.clear()
+	for actor_id: String in _wait_states.keys():
+		var state: Dictionary=_wait_states[actor_id]
+		if not _wait_tickets.has(str(state.ticket_id)):
+			if not state.selected: _wait_states.erase(actor_id)
+			continue
+		_ticket_actors[str(state.ticket_id)]=actor_id
 
 # Run after the current tick's department/anger sample. This phase consumes
 # the original queue clock; it never advances a second waiting clock.
 func needs(world: WorldState) -> void:
-	ensure(world)
-	if _indexed_world != world.get_instance_id():
-		_scheduled.clear()
-		_next_due = -1
-		_indexed_world = world.get_instance_id()
-	var active_tickets: Dictionary = {}
-	for ticket_id: String in world.ids("tickets"):
-		var ticket: Dictionary = world.facts.tickets[ticket_id]
-		var visit: Dictionary = world.facts.visits.get(ticket.visit_id,{})
-		if visit.is_empty():
-			continue
-		var actor_id: String = str(visit.actor_id)
-		var state: Dictionary = _departure_state(world,visit,ticket)
-		active_tickets[ticket_id] = true
-		if not ticket.has("waited_ticks"):
-			_unschedule(ticket_id)
-			continue
-		if not _eligible_wait(world,visit,ticket) or state.selected:
-			_unschedule(ticket_id)
-			continue
-		var reason: String = _deterministic_exit(world,visit,ticket)
+	# advance_wait owns the one current eligibility/clock pass. Between these
+	# phases experience sampling changes anger, not ticket or actor ownership.
+	var anger_rules: Dictionary = content.balance.anger
+	var anger_limit: float = float(anger_rules.leave_threshold)
+	var anger_delay: int = _ticks(anger_rules.leave_no_progress_seconds)
+	var wait_rules: Dictionary = content.balance.wait_departure
+	var stall_delay: int = _ticks(wait_rules.no_progress_seconds) if wait_rules.has("no_progress_seconds") else -1
+	var tickets: Dictionary = world.facts.tickets
+	var visits: Dictionary = world.facts.visits
+	for ticket_id: String in _deterministic_tickets:
+		var ticket: Variant = tickets.get(ticket_id)
+		if ticket==null: continue
+		var visit: Variant = visits.get(ticket.visit_id)
+		if visit==null: continue
+		# Sampling can change anger across this handoff. The elapsed waiting
+		# clocks are the ones already checked at this same simulation tick.
+		if not _deterministic_tickets[ticket_id] and float(visit.get("anger",0))<anger_limit: continue
+		var reason: String = _deterministic_exit(world,visit,ticket,anger_limit,anger_delay,stall_delay)
 		if not reason.is_empty():
-			_depart_wait(world,visit,ticket,state,reason)
-			continue
-		_schedule(ticket_id,actor_id,world.sim_tick+maxi(0,int(state.next_check_wait_ticks)-int(ticket.waited_ticks)),int(state.next_check_wait_ticks))
-	for ticket_id: String in _scheduled.keys():
-		if not active_tickets.has(ticket_id):
-			_unschedule(ticket_id)
-	for actor_id: String in world.facts.wait_departures.keys():
-		var old: Dictionary = world.facts.wait_departures[actor_id]
-		if not old.selected and not active_tickets.has(old.ticket_id):
-			world.facts.wait_departures.erase(actor_id)
-	if _next_due < 0 or _next_due > world.sim_tick:
+			_depart_wait(world,visit,ticket,world.facts.wait_departures[visit.actor_id],reason)
+	if _patience_due.is_empty():
 		return
-	var due: Array = []
-	for ticket_id: String in _scheduled:
-		if int(_scheduled[ticket_id].due_tick) <= world.sim_tick:
-			due.append(_scheduled[ticket_id].duplicate())
-	due.sort_custom(func(a: Dictionary,b: Dictionary) -> bool: return a.actor_id < b.actor_id if a.actor_id != b.actor_id else a.ticket_id < b.ticket_id)
-	for entry: Dictionary in due:
+	var excluded: Dictionary = _waiting_exclusions(world)
+	_patience_due.sort_custom(func(a: Dictionary,b: Dictionary) -> bool: return a.actor_id < b.actor_id if a.actor_id != b.actor_id else a.ticket_id < b.ticket_id)
+	for entry: Dictionary in _patience_due:
 		var ticket_id: String = entry.ticket_id
-		_unschedule(ticket_id)
 		var ticket: Dictionary = world.facts.tickets.get(ticket_id,{})
 		var state: Dictionary = world.facts.wait_departures.get(entry.actor_id,{})
 		if ticket.is_empty() or state.is_empty() or state.ticket_id != ticket_id or int(state.next_check_wait_ticks) != int(entry.threshold):
 			continue
 		var visit: Dictionary = world.facts.visits.get(ticket.visit_id,{})
-		if visit.is_empty() or state.selected or not _eligible_wait(world,visit,ticket):
+		if visit.is_empty() or state.selected or not _eligible_wait(world,visit,ticket,excluded):
 			continue
 		if int(ticket.waited_ticks) < int(state.next_check_wait_ticks):
 			continue
@@ -284,27 +316,19 @@ func needs(world: WorldState) -> void:
 		_events.append(SimEvent.new(world.sim_tick,"patience_evaluated",[visit.id,ticket_id],{"waited_ticks":ticket.waited_ticks,"probability_bp":probability,"roll":roll}))
 		if roll < probability:
 			_depart_wait(world,visit,ticket,state,"wait_departure")
-		else:
-			_schedule(ticket_id,str(visit.actor_id),world.sim_tick+maxi(0,int(state.next_check_wait_ticks)-int(ticket.waited_ticks)),int(state.next_check_wait_ticks))
-
-func _departure_state(world: WorldState, visit: Dictionary, ticket: Dictionary) -> Dictionary:
-	var state: Dictionary = world.facts.wait_departures.get(visit.actor_id,{})
-	if state.is_empty() or state.ticket_id != ticket.id:
-		state = {"ticket_id":ticket.id,"next_check_wait_ticks":_ticks(content.balance.wait_departure.first_check_seconds),"selected":false,"reason":""}
-		world.facts.wait_departures[visit.actor_id] = state
-	return state
+	_patience_due.clear()
 
 func settle(world: WorldState) -> void:
 	ensure(world)
-	for visit_id: String in world.active_visit_ids():
+	for visit_id: String in world.pending_fact_ids("arrival_departures","visits",world.facts.visits,self):
+		if not world.facts.visits.has(visit_id): continue
 		var visit: Dictionary = world.facts.visits[visit_id]
 		var actor: Dictionary = world.facts.actors[visit.actor_id]
 		if actor.location.kind != "outside" or visit.get("departure_recorded",false) or visit.phase != "departed":
 			continue
 		visit.departure_recorded = true
 		visit.departure_tick = world.sim_tick
-		if development!=null: development.call("queue_case",world,visit)
-		else: world.fact_record_changed("visits",visit_id)
+		world.departure_settled(visit_id)
 		var statistics: Dictionary = _stat(world,world.sim_tick/WorldState.TICKS_PER_DAY+1)
 		statistics.departed += 1
 		if visit.get("final_result","") in ["cured","success","referred","failed"]:
@@ -324,15 +348,34 @@ func settle(world: WorldState) -> void:
 				resident.memories.pop_front()
 		world.facts.wait_departures.erase(visit.actor_id)
 	var protection: Variant = null
-	for resident_id: String in world.ids("residents"):
+	for resident_id: String in _resident_release_ids(world):
 		var resident: Dictionary = world.facts.residents[resident_id]
-		if not (resident.get("pending_release",false) or not resident.get("remembered",false)): continue
 		if not resident.get("story_binding","").is_empty(): continue
 		var current: Dictionary = world.facts.actors.get(str(resident.get("current_actor_id","")),{})
 		if current.get("resident_id","")==resident_id and current.get("location",{}).get("kind","outside")!="outside": continue
 		if protection==null: protection = _resident_protection(world)
 		if _protected_reasons(world,resident,false,protection).is_empty():
 			_release_identity(world,resident_id)
+
+func _resident_release_ids(world: WorldState) -> Array[String]:
+	var records: Dictionary=world.facts.residents
+	var rebound: bool=_release_world==null or _release_world.get_ref()!=world or not is_same(_release_records,records)
+	if rebound:
+		_release_world=weakref(world)
+		_release_records=records
+		_release_candidates.clear()
+	var changed: Array=world.pending_fact_ids("arrival_resident_release","residents",records,self)
+	if rebound: changed=records.keys()
+	for id: String in changed:
+		var resident: Dictionary=records.get(id,{})
+		var eligible: bool=not resident.is_empty() and (resident.pending_release or not resident.remembered)
+		var index: int=_release_candidates.bsearch(id)
+		var present: bool=index<_release_candidates.size() and _release_candidates[index]==id
+		if eligible and not present: _release_candidates.insert(index,id)
+		elif not eligible and present: _release_candidates.remove_at(index)
+	# Protection remains live for every pending identity. A family/activity
+	# releasing its last reference is observed at this next normal boundary.
+	return _release_candidates.duplicate()
 
 func outpatient_count(world: WorldState) -> int:
 	var bed_visits: Dictionary = {}
@@ -358,11 +401,6 @@ func patience_probability(world: WorldState, visit: Dictionary, ticket: Dictiona
 	var probability: float = float(rules.base_probability)+float(rules.per_extra_wait_second)*maxf(0,waited_seconds-float(rules.first_check_seconds))
 	probability += float(rules.per_extra_anger)*maxf(0,float(visit.get("anger",0))-float(rules.anger_threshold))
 	probability *= float(content.definition("patient_personalities",visit.personality_id).get("wait_leave_multiplier",1))
-	var environment: float = _environment_score(world,visit)
-	for buffer: Dictionary in content.balance.environment.anger_buffer:
-		if environment >= float(buffer.min_value):
-			probability *= float(buffer.multiplier)
-			break
 	return int(floor(clampf(probability,float(rules.probability_min),float(rules.probability_max))*10000.0+0.5))
 
 func daystats(world: WorldState) -> Dictionary:
@@ -396,17 +434,17 @@ func take_events() -> Array[SimEvent]:
 # are provisional pacing values, not promises of completed treatment.
 func demand_desks(world: WorldState) -> int:
 	var count: int = 0
-	for id: String in world.facility_ids("FUR02"):
+	for id: String in world.facility_ids("core:FUR02"):
 		var desk: Dictionary = world.facts.facilities[id]
 		var room: Dictionary = world.facts.rooms.get(str(desk.get("room_id","")),{})
 		if room.is_empty() or not bool(room.get("open",true)) or not bool(desk.get("open",true)) or not bool(desk.get("intake_open",true)):
 			continue
 		if HospitalRemodel.blocked(world,id): continue
-		if room.get("kind","")!="gp" or not room.get("structure_valid",true) or not room.get("open_intent",true): continue
+		if room.get("kind","")!="core:gp" or not room.get("structure_valid",true) or not room.get("open_intent",true): continue
 		count += 1
 	return count
 
-func capacity(world: WorldState, _subtract_existing: bool = true, _cancellation: Callable = Callable()) -> Dictionary:
+func capacity(world: WorldState) -> Dictionary:
 	# Kept as the read-only UI projection entry point, now a demand estimate.
 	# Busy/missing staff, broken treatment equipment and old patients do not
 	# suppress residents' interest. Their consequences happen during real care.
@@ -424,22 +462,26 @@ func _admission_candidates(world: WorldState, weights: Variant = null) -> Array:
 	# guidance, diagnosis and treatment decide what can happen after arrival.
 	var candidates: Array = []
 	var seen: Dictionary = {}
+	var unlocked: Dictionary = HospitalResearch.unlocked_diseases(world,content,_research_jobs.view(world))
+	var requested_weights: Dictionary = world.facts.get("arrivals",{}).get("disease_weights",{})
 	if weights==null: weights = {}
 	for binding: Dictionary in content.catalog.get("treatment_bindings",[]):
 		var disease_id: String = str(binding.disease_id)
 		var key: String = str(binding.species_id)+"|"+disease_id
 		if seen.has(key): continue
-		if not weights.has(disease_id): weights[disease_id] = _disease_weight(world,disease_id)
+		if not weights.has(disease_id): weights[disease_id] = int(requested_weights.get(disease_id,1)) if unlocked.has(disease_id) else 0
 		if int(weights[disease_id])==0: continue
 		seen[key] = true
-		candidates.append({"binding_id":binding.id,"disease_id":binding.disease_id,"species_id":binding.species_id,"variants":_arrival_variants(world,str(binding.disease_id))})
+		candidates.append({"binding_id":binding.id,"disease_id":binding.disease_id,"species_id":binding.species_id})
 	return candidates
 
-func _arrival_variants(world: WorldState, disease_id: String) -> Array:
+func _arrival_can_be_complex(world: WorldState, disease_id: String) -> bool:
 	# Research controls when the complex-case feature opens, not whether this
 	# hospital can already execute a future treatment for a randomly drawn visit.
-	if "R34" in world.facts.research and not content.definition("treatment_plans","P_"+disease_id+"_SURGERY").is_empty(): return [false,true]
-	return [false]
+	if "core:R34" in world.facts.research:
+		for plan: Dictionary in content.registry.treatment_plans(disease_id):
+			if content.definition("treatment_protocols",plan.protocol_id).kind=="surgery": return true
+	return false
 
 func _tutorial_candidate(world: WorldState, request: Dictionary) -> Dictionary:
 	if _disease_weight(world,str(request.disease_id))==0: return {}
@@ -471,9 +513,7 @@ func _choose_case(world: WorldState, candidates: Array, weights: Variant = null)
 	var species_candidates: Array = diseases[disease]
 	species_candidates.sort_custom(func(a: Dictionary,b: Dictionary) -> bool: return a.species_id < b.species_id)
 	var candidate: Dictionary = species_candidates[int(Plan.uniform_decimal(world,str(species_candidates.size())))].duplicate(true)
-	candidate.complex = bool(candidate.variants[0])
-	if candidate.variants.size() > 1:
-		candidate.complex = int(Plan.uniform_decimal(world,"10000")) < roundi(float(content.balance.clinical.complex_probability)*10000)
+	candidate.complex = _arrival_can_be_complex(world,disease) and int(Plan.uniform_decimal(world,"10000")) < roundi(float(content.balance.clinical.complex_probability)*10000)
 	return candidate
 
 func _disease_weight(world: WorldState, disease_id: String) -> int:
@@ -514,7 +554,7 @@ func _personality(world: WorldState) -> String:
 		roll -= int(profile.probability_percent)
 		if roll < 0:
 			return profile.id
-	return "PP01"
+	return "core:PP01"
 
 func _expression(world: WorldState) -> String:
 	var roll: int = world.draw("personality",10000)
@@ -557,7 +597,7 @@ func _remember(world: WorldState, payload: Dictionary, remembered: bool) -> Comm
 	var resident: Dictionary = world.facts.residents.get(resident_id,{})
 	if resident.is_empty():
 		return _reject(world,"resident_missing","该居民已经离开名册，历史文字不能生成回访身份")
-	if remembered and not resident.get("remembered",false):
+	if remembered and not resident.remembered and not resident.pending_release and resident.story_binding.is_empty():
 		var count: int = 0
 		for existing: Dictionary in world.facts.residents.values():
 			if existing.get("remembered",false) or not existing.get("story_binding","").is_empty() or existing.get("pending_release",false):
@@ -566,6 +606,7 @@ func _remember(world: WorldState, payload: Dictionary, remembered: bool) -> Comm
 			return _reject(world,"resident_book_full","熟客名册已满，请先整理一位普通熟客")
 	resident.remembered = remembered
 	resident.pending_release = not remembered
+	world.fact_record_changed("residents",resident_id)
 	if not remembered and _protected_reasons(world,resident).is_empty():
 		_release_identity(world,resident_id)
 	return CommandResult.new(true,"applied","",[resident_id],world.revision)
@@ -626,7 +667,10 @@ func _protected_reasons(world: WorldState, resident: Dictionary, ignore_story: b
 	return reasons
 
 func _release_identity(world: WorldState, resident_id: String) -> void:
-	world.facts.residents.erase(resident_id)
+	world.erase("residents",resident_id)
+	if _release_world!=null and _release_world.get_ref()==world and is_same(_release_records,world.facts.residents):
+		var index: int=_release_candidates.bsearch(resident_id)
+		if index<_release_candidates.size() and _release_candidates[index]==resident_id: _release_candidates.remove_at(index)
 	for resident: Dictionary in world.facts.residents.values():
 		resident.get("relationships",{}).erase(resident_id)
 		for memory: Dictionary in resident.get("memories",[]):
@@ -636,35 +680,37 @@ func _release_identity(world: WorldState, resident_id: String) -> void:
 		var relation: Dictionary = world.facts.relationships[relationship_id]
 		if relation.get("first_id","") == resident_id or relation.get("second_id","") == resident_id:
 			world.facts.relationships.erase(relationship_id)
+			world.fact_record_changed("relationships",relationship_id)
 
-func _eligible_wait(world: WorldState, visit: Dictionary, ticket: Dictionary) -> bool:
-	if not visit.phase in ["wait_gp","wait_examination","wait_spectrum","wait_resonance","wait_test","wait_plan","wait_consult","wait_consultation","wait_outpatient","wait_surgery"]:
+func _waiting_exclusions(world: WorldState) -> Dictionary:
+	var result: Dictionary = {}
+	for session: Dictionary in world.facts.sessions.values(): result[str(session.visit_id)] = true
+	for stay: Dictionary in world.facts.ward_stays.values():
+		if stay.has("admitted_tick"): result[str(stay.visit_id)] = true
+	return result
+
+func _eligible_wait(world: WorldState, visit: Dictionary, ticket: Dictionary, excluded: Dictionary) -> bool:
+	if not WAITING_PHASES.has(visit.phase) or excluded.has(visit.id):
 		return false
-	if not ticket.get("pause_reasons",{}).is_empty() or ticket.get("paused",false):
+	if not ticket.get("pause_reasons",EMPTY_MAP).is_empty() or ticket.get("paused",false):
 		return false
-	var actor: Dictionary = world.facts.actors.get(visit.actor_id,{})
+	var actor: Dictionary = world.facts.actors.get(visit.actor_id,EMPTY_MAP)
 	if actor.is_empty() or actor.location.kind == "outside":
 		return false
-	for session: Dictionary in world.facts.sessions.values():
-		if session.visit_id == visit.id:
-			return false
-	for stay: Dictionary in world.facts.ward_stays.values():
-		if stay.get("visit_id","") == visit.id and stay.has("admitted_tick"):
-			return false
 	if ticket.get("service_assigned",false) and int(ticket.get("called_tick",-1)) >= 0:
-		var move: Dictionary = world.facts.moves.get(visit.actor_id,{})
+		var move: Dictionary = world.facts.moves.get(visit.actor_id,EMPTY_MAP)
 		if actor.location.kind == "transit":
 			return false
-		if not move.is_empty() and not move.has("transit_ticket") and not move.get("route_pending",false) and int(move.get("blocked_since",-1)) < 0:
+		if not move.is_empty() and not move.get("route_pending",false) and int(move.get("blocked_since",-1)) < 0:
 			return false
 	return true
 
-func _deterministic_exit(world: WorldState, visit: Dictionary, ticket: Dictionary) -> String:
-	var last_service: int = int(visit.get("last_service_tick",visit.get("arrival_tick",ticket.enqueued_tick)))
+func _deterministic_exit(world: WorldState, visit: Dictionary, ticket: Dictionary, anger_limit: float, anger_delay: int, stall_delay: int) -> String:
+	var last_service: int = int(visit.get("last_service_tick",ticket.enqueued_tick))
 	var last_progress: int = int(visit.get("last_progress_tick",last_service))
-	if float(visit.get("anger",0)) >= float(content.balance.anger.leave_threshold) and _inside_elapsed(world,visit,last_service) >= _ticks(content.balance.anger.leave_no_progress_seconds):
+	if float(visit.get("anger",0))>=anger_limit and world.sim_tick-last_service>=anger_delay and _inside_elapsed(world,visit,last_service)>=anger_delay:
 		return "anger_no_service"
-	if content.balance.wait_departure.has("no_progress_seconds") and _inside_elapsed(world,visit,last_progress) >= _ticks(content.balance.wait_departure.no_progress_seconds):
+	if stall_delay>=0 and world.sim_tick-last_progress>=stall_delay and _inside_elapsed(world,visit,last_progress)>=stall_delay:
 		return "no_progress"
 	return ""
 
@@ -688,40 +734,7 @@ func _depart_wait(world: WorldState, visit: Dictionary, ticket: Dictionary, stat
 	visit.departure_reason = reason
 	visit.departure_waited_ticks = int(ticket.waited_ticks)
 	visit.outcome_rating = int(content.balance.wait_departure.outcome_rating)
-	_unschedule(str(ticket.id))
 	_events.append(SimEvent.new(world.sim_tick,"wait_departure_selected",[visit.id,visit.actor_id],{"reason":reason,"waited_ticks":ticket.waited_ticks}))
-
-func _environment_score(world: WorldState, visit: Dictionary) -> float:
-	var actor: Dictionary = world.facts.actors[visit.actor_id]
-	if actor.location.kind != "floor":
-		return 0.0
-	var query: HospitalEnvironment = environment as HospitalEnvironment
-	if query==null:
-		# Standalone numerical callers use the same personal water contract.
-		query = HospitalEnvironment.new(content,space)
-		query.waiting_life = HospitalWaitingLife.new(content,space)
-	return float(query.sample_at(world,int(actor.location.floor_id),actor.location.cell,str(actor.id)).value)
-
-func _schedule(ticket_id: String, actor_id: String, tick: int, threshold: int) -> void:
-	if _scheduled.has(ticket_id) and int(_scheduled[ticket_id].due_tick) == tick and int(_scheduled[ticket_id].threshold) == threshold:
-		return
-	if _scheduled.has(ticket_id):
-		_unschedule(ticket_id)
-	_scheduled[ticket_id] = {"ticket_id":ticket_id,"actor_id":actor_id,"due_tick":tick,"threshold":threshold}
-	if _next_due < 0 or tick < _next_due:
-		_next_due = tick
-
-func _unschedule(ticket_id: String) -> void:
-	if not _scheduled.has(ticket_id):
-		return
-	var tick: int = int(_scheduled[ticket_id].due_tick)
-	_scheduled.erase(ticket_id)
-	if tick != _next_due:
-		return
-	_next_due = -1
-	for entry: Dictionary in _scheduled.values():
-		if _next_due < 0 or int(entry.due_tick) < _next_due:
-			_next_due = int(entry.due_tick)
 
 func _stat(world: WorldState, day: int) -> Dictionary:
 	var statistics: Dictionary = world.facts.arrivals.daily_stats

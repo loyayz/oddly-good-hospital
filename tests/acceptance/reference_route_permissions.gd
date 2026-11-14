@@ -7,11 +7,11 @@ const OTHER: String = "permission_other"
 const PEER: String = "permission_peer"
 
 func run_case(sim: HospitalSimulation, content: HospitalContent) -> Dictionary:
-	var built: CommandResult = sim.apply(GameCommand.new("permissions_machine",sim.world.hospital_id,sim.world.revision,"build_facility",BusinessPayload.new({"id":"permissions_machine","definition_id":"M37","floor_id":1,"cell":[42,76]})))
+	var built: CommandResult = sim.apply(GameCommand.new("permissions_machine",sim.world.hospital_id,sim.world.revision,"build_facility",BusinessPayload.new({"id":"permissions_machine","definition_id":"core:M37","floor_id":1,"cell":[42,76]})))
 	if not built.accepted: return {"ok":false,"details":built.to_record()}
 	var goal: Array = sim.space.facility_layout(sim.world,"permissions_machine").patient_cell
 	for sample: Array in [[OWNER,goal],[OTHER,[35,86]],[PEER,[38,86]]]:
-		sim.world.facts.actors[sample[0]] = {"id":sample[0],"name":sample[0],"species_id":"S49","location":{"kind":"floor","floor_id":1,"cell":sample[1].duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
+		sim.world.facts.actors[sample[0]] = {"id":sample[0],"name":sample[0],"species_id":"core:S49","location":{"kind":"floor","floor_id":1,"cell":sample[1].duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
 	HospitalFactory._add_staff(sim.world,STAFF,STAFF,"doctor",[35,82],content)
 	sim._ensure_services()
 	sim.world.touch()
@@ -178,7 +178,7 @@ func _projection_contract(source: Dictionary, content: HospitalContent) -> Dicti
 	for floor_id: int in [2,3]: world.facts.floors.overrides[str(floor_id)] = {"plots":plots.duplicate(true),"blocked":[],"doors":[],"paths":[]}
 	world.facts.floors.completed_top_floor = {}
 	for plot: Array in plots: world.facts.floors.completed_top_floor[HospitalSpace.plot_key(plot)] = 3
-	world.facts.floors.height_intervals = [{"first":1,"last":3,"height_m":float(content.balance.floors.clear_height_m)}]
+
 	world.touch()
 	var space: HospitalSpace = HospitalSpace.new(content)
 	var observations: Array = []

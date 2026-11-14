@@ -63,12 +63,12 @@ func _details() -> String:
 	lines.append("当前阶段："+str(PHASES.get(phase,"诊疗进行中")))
 	var ticket: Dictionary = facts.get("tickets",{}).get(visit.get("ticket_id",""),{})
 	if not ticket.is_empty():
-		lines.append("原号签：%s\n本段候诊已过约 %d 医院分钟" % [ticket.id,ceili(float(ticket.get("waited_ticks",0))/12.5)])
+		lines.append("原号签：%s\n本段候诊已过 %s" % [ticket.id,hospital_duration(int(ticket.get("waited_ticks",0)))])
 	else:
 		lines.append("当前无需候诊号签")
 	var reason: String = str(visit.get("waiting_reason",""))
 	lines.append("当前阻碍："+(reason if not reason.is_empty() else "暂无；按当前流程继续"))
-	lines.append("已完成诊疗尝试：%d" % visit.get("attempt_ids",[]).size())
+	lines.append("已开始治疗：%d 次" % visit.get("attempt_ids",[]).size())
 	if phase in ["leaving","departed"]:
 		lines.append("离院反馈："+departure_feedback(visit))
 	return "\n\n".join(lines)

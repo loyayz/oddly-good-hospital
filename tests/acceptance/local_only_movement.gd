@@ -9,7 +9,7 @@ func _ring(suite:RefCounted,reverse_ids:bool)->Dictionary:
  if reverse_ids:ids.reverse()
  var cells:Array=[[40.0,70.0],[40.6,70.0],[40.6,70.6],[40.0,70.6]]
  var goals:Dictionary={}
- for i:int in ids.size():suite._add_actor(sim,ids[i],"S49",cells[i])
+ for i:int in ids.size():suite._add_actor(sim,ids[i],"core:S49",cells[i])
  sim.world.facts.move_request_next=4
  for i:int in ids.size():
   var goal:Array=cells[(i+1)%4].duplicate();goals[ids[i]]=goal
@@ -33,16 +33,19 @@ func _ring(suite:RefCounted,reverse_ids:bool)->Dictionary:
   sim.world.facts.sim_tick+=1;sim.world.touch(false);ticks=tick+1
   if sim.world.facts.moves.is_empty():break
  var final:String=sim.world.validate(suite.content)
- var checks:Dictionary={"initial_valid":initial.is_empty(),"final_valid":final.is_empty(),"all_arrived":sim.world.facts.moves.is_empty(),"safe":safe,"walking_budget":budget,"requests_kept":original,"no_rejoin_pending":not pending,"actual_collisions":observer.blocked_steps>0,"no_component_search":int(sim.space.query_counts.get("rejoin_component_queries",0))==0}
+ var checks:Dictionary={"initial_valid":initial.is_empty(),"final_valid":final.is_empty(),"all_arrived":sim.world.facts.moves.is_empty(),"safe":safe,"walking_budget":budget,"requests_kept":original,"no_rejoin_pending":not pending,"actual_collisions":observer.blocked_steps>0}
  var result:Dictionary={"case":"local_ring_reversed_ids" if reverse_ids else "local_ring","ok":checks.values().all(func(v:Variant)->bool:return v==true),"checks":checks,"initial_validation":initial,"final_validation":final,"ticks":ticks,"collisions":observer.blocked_steps,"remaining":sim.world.facts.moves.duplicate(true)}
  sim.dispose();return result
 func _clear_return(suite:RefCounted)->Dictionary:
- var sim:HospitalSimulation=suite._fixture();suite._add_actor(sim,"a","S49",[40,71])
+ var sim:HospitalSimulation=suite._fixture();suite._add_actor(sim,"a","core:S49",[40,71])
  var m:Dictionary=_journey("a",[40,70],[43,70]);m.request_sequence=1;m.local_move={"origin":[40,70],"target":_p(40,71)}
  sim.world.facts.move_request_next=1;sim.world.facts.moves.a=m
  var observer:=ObserveMovement.new(sim.space);sim.space.movement=observer
+ var original_path:Array=m.path.duplicate(true)
+ var kept_path:bool=true
  for tick:int in 100:
   sim.space.advance(sim.world);sim.world.facts.sim_tick+=1;sim.world.touch(false)
+  kept_path=kept_path and m.path==original_path and not m.get("route_pending",false)
   if sim.world.facts.moves.is_empty():break
- var result:Dictionary={"case":"clear_return_no_bypass","ok":sim.world.facts.moves.is_empty() and sim.space.at(sim.world,"a",1,[43,70]) and not observer.triggered and observer.blocked_steps==0 and sim.world.validate(suite.content).is_empty(),"no_new_bypass":not observer.triggered,"collisions":observer.blocked_steps,"validation":sim.world.validate(suite.content)}
+ var result:Dictionary={"case":"clear_return_no_bypass","ok":sim.world.facts.moves.is_empty() and sim.space.at(sim.world,"a",1,[43,70]) and kept_path and observer.blocked_steps==0 and sim.world.validate(suite.content).is_empty(),"kept_original_path":kept_path,"collisions":observer.blocked_steps,"validation":sim.world.validate(suite.content)}
  sim.dispose();return result

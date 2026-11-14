@@ -23,7 +23,7 @@ func run_case(database: HospitalContent, mode: String) -> Dictionary:
 	_snapshots.ward_contract = _ward_source.duplicate(true)
 	var c: Dictionary = _copy("ward_contract")
 	setup_ms = Time.get_ticks_msec()-started
-	var input: Dictionary = {"source":source_kind,"key":"actual_surgery_ward_care","sha256":source_hash,"tick":c.world.sim_tick,"setup_ms":setup_ms,"content_fingerprint":database.content_fingerprint,"staff":c.world.facts.staff.size(),"facilities":c.world.facts.facilities.size(),"beds":c.world.facility_ids("EQ05").size(),"real_prefix":_ward_source.prefix.duplicate(true)}
+	var input: Dictionary = {"source":source_kind,"key":"actual_surgery_ward_care","sha256":source_hash,"tick":c.world.sim_tick,"setup_ms":setup_ms,"content_fingerprint":database.content_fingerprint,"staff":c.world.facts.staff.size(),"facilities":c.world.facts.facilities.size(),"beds":c.world.facility_ids("core:EQ05").size(),"real_prefix":_ward_source.prefix.duplicate(true)}
 	var body_started: int = Time.get_ticks_msec()
 	var result: Dictionary = _run_contract(c,mode)
 	result.mode = mode
@@ -36,7 +36,7 @@ func run_case(database: HospitalContent, mode: String) -> Dictionary:
 	_dispose_simulations()
 	return result
 
-func _produce_ward_input(admission_not_before: int = 0) -> Dictionary:
+func _produce_ward_input() -> Dictionary:
 	var started: int = Time.get_ticks_msec()
 	var c: Dictionary = _context(true,false,true,[],true)
 	for warmup: int in 1200:
@@ -45,22 +45,16 @@ func _produce_ward_input(admission_not_before: int = 0) -> Dictionary:
 	if not _surgery_staff_ready(c):
 		_fixture_failures.append({"actual_ward_or_nurse_not_ready":_ward_nurse_return_state(c)})
 		return {}
-	# Optional independently timed admission: advance the real production
-	# world, never move its clock or prefill any medical work.
-	while c.world.sim_tick<admission_not_before:
-		_tick(c)
-	if not _surgery_staff_ready(c):
-		_fixture_failures.append({"delayed_admission_staff_not_ready":_ward_nurse_return_state(c)})
-		return {}
 	_seed_stream(c.world,"treatment",false,true,4000,9600)
 	_seed_stream(c.world,"arrival",false,false,8000,3000)
-	if not _arrive(c,"B_S13_D09_M09","P_D09_SURGERY"):
+	if not _arrive(c,"core:B_S13_D09_M09","core:P_D09_SURGERY"):
 		_fixture_failures.append({"failure_world":_failure_world("WARD-CONTRACT-PREFIX",c.world)})
 		return {}
 	var selected: Dictionary = {}
 	var phases: Array = []
 	var prior_phase: String = ""
 	var ready: bool = false
+	var steps: int = c.world.sim_tick
 	for index: int in 7000:
 		var phase: String = str(_visit(c).phase)
 		if phase!=prior_phase:
@@ -70,21 +64,23 @@ func _produce_ward_input(admission_not_before: int = 0) -> Dictionary:
 			if not bool(_ward_nurse_return_state(c).ready):
 				_fixture_failures.append({"actual_ward_nurse_not_ready":_ward_nurse_return_state(c)})
 				break
-			selected = _command(c,"clinical_select_plan",{"visit_id":c.visit_id,"plan_id":"P_D09_SURGERY"}).to_record()
+			selected = _command(c,"clinical_select_plan",{"visit_id":c.visit_id,"plan_id":"core:P_D09_SURGERY"}).to_record()
 			if not selected.accepted:
 				_fixture_failures.append({"surgery_selection":selected})
 				break
 		var stay: Dictionary = _stay(c)
+		if stay.get("phase","")=="waiting_surgery": _next_inpatient_day(c)
 		if not stay.is_empty() and stay.phase=="recovery" and not _session(c,"care").is_empty() and not c.sim.clinic.staff_busy(c.world,str(stay.escort_id)):
 			ready = true
 			break
 		_tick(c)
+		steps += 1
 	var validation: String = c.world.validate(_content)
 	if not ready or not validation.is_empty():
 		_fixture_failures.append({"ward_care_missing":not ready,"validation":validation,"actual_tick":c.world.sim_tick,"phase":_visit(c).get("phase",""),"failure_world":_failure_world("WARD-CONTRACT-PREFIX",c.world)})
 		return {}
-	var state: Dictionary = {"facts":c.world.freeze(),"visit_id":c.visit_id,"serial":int(c.serial),"doctors":c.doctors.duplicate(),"started":c.started.duplicate(),"group_seen":c.group_seen,"beats":c.beats.duplicate(),"capture_events":true,"event_log":c.event_log.duplicate(true),"nursing_handoff_ticks":c.nursing_handoff_ticks.duplicate(true),"nursing_handoff_not_at_base":c.nursing_handoff_not_at_base.duplicate(true)}
-	state.prefix = {"elapsed_ms":Time.get_ticks_msec()-started,"actual_steps_from_creation":c.world.sim_tick,"phases":phases,"selection":selected,"validation":validation,"nursing_handoff_ticks":c.nursing_handoff_ticks.duplicate(true),"nursing_handoff_not_at_base":c.nursing_handoff_not_at_base.duplicate(true)}
+	var state: Dictionary = {"facts":c.world.freeze(),"visit_id":c.visit_id,"serial":int(c.serial),"doctors":c.doctors.duplicate(),"started":c.started.duplicate(),"group_seen":c.group_seen,"beats":c.beats.duplicate(),"capture_events":true,"event_log":c.event_log.duplicate(true)}
+	state.prefix = {"elapsed_ms":Time.get_ticks_msec()-started,"actual_steps_from_creation":steps,"phases":phases,"selection":selected,"validation":validation}
 	_dispose_simulations()
 	return state
 
@@ -98,7 +94,7 @@ func _run_contract(c: Dictionary, mode: String) -> Dictionary:
 	var immutable_attempt: Dictionary = _commitments({attempt.id:attempt})
 	var initial_remaining: int = int(stay_input.remaining_ticks)
 	var initial_rest_tick: int = int(c.world.facts.staff[nurse_id].last_rest_end_tick)
-	var checks: Dictionary = {"legal_real_input":c.world.validate(_content).is_empty() and stay_input.phase=="recovery" and initial_remaining>0 and int(care_input.total_ticks)==80 and int(c.nursing_handoff_ticks.get(nurse_id,0))==60 and c.nursing_handoff_not_at_base.is_empty(),"one_original_attempt":_visit(c).attempt_ids.size()==1,"real_bodies":true,"world_valid":true,"full_recovery":false,"care_at_bedside":true,"exact_work_rate":true,"no_early_fees":true,"original_commitments":true,"original_stay_resources":true,"actual_safe_bed_exit":false,"actual_departure":false,"unique_original_bill":false,"one_original_supply_issue":false,"no_round":true}
+	var checks: Dictionary = {"legal_real_input":c.world.validate(_content).is_empty() and stay_input.phase=="recovery" and initial_remaining>0 and int(care_input.total_ticks)==80 ,"one_original_attempt":_visit(c).attempt_ids.size()==1,"real_bodies":true,"world_valid":true,"full_recovery":false,"care_at_bedside":true,"exact_work_rate":true,"no_early_fees":true,"original_commitments":true,"original_stay_resources":true,"actual_safe_bed_exit":false,"actual_departure":false,"unique_original_bill":false,"one_original_supply_issue":false,"no_round":true}
 	checks.release_owner_handoff = false
 	checks.release_boundary_idempotent = false
 	checks.release_boundary_cold_restore = false
@@ -119,7 +115,6 @@ func _run_contract(c: Dictionary, mode: String) -> Dictionary:
 		operation = {"kind":"automatic_amenity","purpose":pending.get("purpose",""),"started_tick":pending.get("started_tick",-1),"tick":c.world.sim_tick}
 		checks.automatic_need_preserved = pending.get("kind","")=="amenity" and pending.get("purpose","")=="toilet" and pending.phase=="wait_safe" and int(pending.started_tick)>=1800
 		checks.wait_safe_until_coverage_end = true
-		checks.same_prepared_work_segment = bool(c.world.facts.staff[nurse_id].get("base_prepared",false))
 		checks.rest_clock_unchanged = true
 		checks.actual_amenity_use = false
 		checks.safe_return = false
@@ -194,7 +189,6 @@ func _run_contract(c: Dictionary, mode: String) -> Dictionary:
 			checks.actual_departure = c.world.facts.actors[_visit(c).actor_id].location.kind=="outside"
 			if int(observed.departure_tick)<0: observed.departure_tick = c.world.sim_tick
 		if mode=="nurse_need":
-			checks.same_prepared_work_segment = checks.same_prepared_work_segment and bool(nurse.get("base_prepared",false)) and nurse.get("base_task",{}).is_empty()
 			checks.rest_clock_unchanged = checks.rest_clock_unchanged and int(nurse.last_rest_end_tick)==initial_rest_tick
 			if not stay.is_empty() and not stay.phase in ["release_wait","complete"]:
 				observed.wait_safe_steps += 1
@@ -210,7 +204,7 @@ func _run_contract(c: Dictionary, mode: String) -> Dictionary:
 				var facility: String = str(need.get("facility_id",before_need.get("facility_id","")))
 				observed.amenity_facility_id = facility
 				var amenity: Dictionary = c.sim.space.facility_layout(c.world,facility)
-				observed.amenity_at_facility = observed.amenity_at_facility and not amenity.is_empty() and c.world.facts.facilities[facility].definition_id=="FUR07" and c.sim.space.at(c.world,nurse_id,int(amenity.floor_id),amenity.patient_cell)
+				observed.amenity_at_facility = observed.amenity_at_facility and not amenity.is_empty() and c.world.facts.facilities[facility].definition_id=="core:FUR07" and c.sim.space.at(c.world,nurse_id,int(amenity.floor_id),amenity.patient_cell)
 			if before_need.phase=="using" and need.phase!="using": observed.use_completed_tick = c.world.sim_tick
 			if need.phase in ["returning","release"]: observed.return_target = {"floor_id":need.floor_id,"cell":need.cell.duplicate()}
 			if int(observed.use_work_ticks)>0 and need.phase=="idle" and nurse.on_shift and not c.world.facts.moves.has(nurse_id):

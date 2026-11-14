@@ -10,7 +10,7 @@ func run(content:HospitalContent)->Dictionary:
 func _case(suite:RefCounted,release:bool)->Dictionary:
  var sim:HospitalSimulation=suite._fixture()
  var observer:RefCounted=load("res://tests/acceptance/unified_local_behavior.gd").new()
- suite._add_actor(sim,"walker","S49",[35,70])
+ suite._add_actor(sim,"walker","core:S49",[35,70])
  var request:String=sim.space.request_move(sim.world,"walker",1,[45,70])
  suite._movement_tick(sim)
  var move:Dictionary=sim.world.facts.moves.get("walker",{})
@@ -24,7 +24,7 @@ func _case(suite:RefCounted,release:bool)->Dictionary:
  if not collinear:sim.dispose();return {"case":"compressed_setup","ok":false,"reason":"Fixture route not a straight line"}
  move.path=[{"kind":"floor","floor_id":1,"cell":[45,70]}];move.cursor=0
  var original:Array=move.path.duplicate(true)
- suite._add_actor(sim,"blocker","S49",[40,70])
+ suite._add_actor(sim,"blocker","core:S49",[40,70])
  var expected:Array=[40,70] if release else [41,70]
  var errors:Array=[];var departed:bool=false;var rejoin:Array=[];var kept:bool=true;var no_skip:bool=true;var released:bool=false;var release_error:String="";var restored:Dictionary={};var trace:Array=[]
  for tick:int in 220:

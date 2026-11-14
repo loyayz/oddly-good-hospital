@@ -5,7 +5,7 @@ const GOAL: Array = [45.625,70.375]
 const OriginalNavigation = preload("res://tests/acceptance/navigation_route_subject.gd").OriginalNavigation
 
 func run(suite: RefCounted) -> Dictionary:
-	var rows: Array = [_quotes(suite),_walk(suite,false),_walk(suite,true),_retarget(suite),_rejection(suite,false),_rejection(suite,true),_cross_floor(suite),_cross_floor(suite,true),_cancel(suite),_stale_checkpoint(suite),_departure(suite),_departure(suite,true),_departure(suite,false,true),_departure(suite,true,true),_checkpoint_precision(suite),_sleep_handoff(suite),_body(suite,"S06"),_body(suite,"S50")]
+	var rows: Array = [_quotes(suite),_walk(suite,false),_walk(suite,true),_retarget(suite),_rejection(suite,false),_rejection(suite,true),_cross_floor(suite),_cross_floor(suite,true),_cancel(suite),_stale_checkpoint(suite),_departure(suite),_departure(suite,true),_departure(suite,false,true),_departure(suite,true,true),_checkpoint_precision(suite),_sleep_handoff(suite),_body(suite,"core:S06"),_body(suite,"core:S50")]
 	return {"ok":rows.all(func(row: Dictionary)->bool:return row.ok),"cases":rows,"fixed_tick_seconds":WorldState.TICK_SECONDS}
 
 func _point(cell: Array) -> Vector2:
@@ -21,7 +21,7 @@ func _same_quote(full: Dictionary, cost: Dictionary) -> bool:
 
 func _quotes(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
-	suite._add_actor(sim,"walker","S49",START)
+	suite._add_actor(sim,"walker","core:S49",START)
 	var actor: Dictionary = sim.world.facts.actors.walker
 	var before: Dictionary = sim.world.freeze()
 	var rows: Array = []
@@ -81,7 +81,7 @@ func _tick(suite: RefCounted, sim: HospitalSimulation, goal: Array, floor_id: in
 
 func _walk(suite: RefCounted, repeated: bool) -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
-	suite._add_actor(sim,"walker","S49",START)
+	suite._add_actor(sim,"walker","core:S49",START)
 	var quote: Dictionary = sim.space.route(sim.world,"walker",1,GOAL)
 	var request: String = sim.space.request_move(sim.world,"walker",1,GOAL)
 	var sequence: int = int(sim.world.facts.moves.walker.request_sequence)
@@ -102,7 +102,7 @@ func _walk(suite: RefCounted, repeated: bool) -> Dictionary:
 
 func _retarget(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
-	suite._add_actor(sim,"walker","S49",START)
+	suite._add_actor(sim,"walker","core:S49",START)
 	var request: String = sim.space.request_move(sim.world,"walker",1,GOAL)
 	var errors: Array = []
 	var trace: Array = []
@@ -120,7 +120,7 @@ func _retarget(suite: RefCounted) -> Dictionary:
 
 func _rejection(suite: RefCounted, wall: bool) -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
-	suite._add_actor(sim,"walker","S49",[35,80])
+	suite._add_actor(sim,"walker","core:S49",[35,80])
 	var goal: Array = [44.625,71] if wall else [45.25,70]
 	var setup: bool = true
 	if wall: setup = suite._command(sim,"build_room",suite._room("target_wall",[45,70])).accepted
@@ -146,7 +146,7 @@ func _rejection(suite: RefCounted, wall: bool) -> Dictionary:
 
 func _cross_floor(suite: RefCounted, retarget_in_transit: bool = false) -> Dictionary:
 	var sim: HospitalSimulation = suite._transit_fixture()
-	suite._add_actor(sim,"walker","S49",[44.25,80.25])
+	suite._add_actor(sim,"walker","core:S49",[44.25,80.25])
 	var goal: Array = [46.625,82.375]
 	var before: Dictionary = sim.world.freeze()
 	sim.space.begin_dynamic_route_query(sim.world)
@@ -176,7 +176,7 @@ func _cross_floor(suite: RefCounted, retarget_in_transit: bool = false) -> Dicti
 
 func _cancel(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
-	suite._add_actor(sim,"walker","S49",START)
+	suite._add_actor(sim,"walker","core:S49",START)
 	var requested: String = sim.space.request_move(sim.world,"walker",1,GOAL)
 	for i: int in 4: suite._movement_tick(sim)
 	var cancelled: bool = sim.space.movement.cancel_ground(sim.world,"walker")
@@ -229,7 +229,7 @@ func _departure(suite: RefCounted, restore_at_exit: bool = false, final_rejoin: 
 	var actor: Dictionary = x.world.facts.actors[visit.actor_id]
 	var exit: Array = x.space.exit_cell(x.world,actor)
 	if final_rejoin:
-		x.world.facts.actors["exit_blocker"] = suite._actor("exit_blocker","S49",[float(exit[0])-1,float(exit[1])])
+		x.world.facts.actors["exit_blocker"] = suite._actor("exit_blocker","core:S49",[float(exit[0])-1,float(exit[1])])
 		x.world.touch()
 		x.space.sync_actor(x.world,"exit_blocker")
 	var initial: String = x.world.validate(suite.content)
@@ -315,7 +315,7 @@ func _sleep_handoff(suite: RefCounted) -> Dictionary:
 		var id: String = owners[bed_id].staff_id
 		world.facts.staff[id].awake_ticks = 13500
 		observed[id] = 0
-	var close: CommandResult = sim.apply(GameCommand.from_record({"id":"exact_target_close_intake","hospital_id":world.hospital_id,"kind":"set_intake_open","typed_payload":{"open":false},"expected_revision":world.revision}))
+	var close: CommandResult = sim.apply(GameCommand.from_record({"id":"exact_target_close_intake","hospital_id":world.hospital_id,"kind":"arrivals_intake","typed_payload":{"open":false},"expected_revision":world.revision}))
 	var initial: String = world.validate(suite.content)
 	var errors: Array = []
 	var trace: Array = []
@@ -364,7 +364,10 @@ func _sleep_handoff(suite: RefCounted) -> Dictionary:
 				if not actual_arrival: errors.append("Sleep began without real target arrival: "+id)
 			if world.facts.moves.has(id): errors.append("Completed bed walk retained or requeued after support: "+id)
 			if actor.get("posture","")!="lying": errors.append("Sleep lost supported posture: "+id)
-			if int(staff.sleep_remaining_ticks)!=int(before[id].sleep_remaining_ticks)-1: errors.append("Sleep did not advance by one real fixed tick: "+id)
+			# A fresh six-hour sleep starts on the actual bed arrival. Travel
+			# carries no sleep balance. Subsequent steps consume its remainder.
+			var starting_ticks: int = 4500 if before[id].task.phase!="sleep" else int(before[id].sleep_remaining_ticks)
+			if int(staff.sleep_remaining_ticks)!=starting_ticks-1: errors.append("Sleep did not advance by one real fixed tick: "+id)
 			trace.append({"tick":world.sim_tick,"staff_id":id,"phase":staff.life_task.phase,"location":actor.location.duplicate(true),"remaining_sleep":staff.sleep_remaining_ticks,"move_present":world.facts.moves.has(id)})
 		var validation: String = world.validate(suite.content)
 		if not validation.is_empty(): errors.append(validation)
@@ -377,7 +380,7 @@ func _sleep_handoff(suite: RefCounted) -> Dictionary:
 # Retargeting to A must execute its new route, not reuse that stale checkpoint.
 func _stale_checkpoint(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
-	suite._add_actor(sim,"walker","S49",START)
+	suite._add_actor(sim,"walker","core:S49",START)
 	var request: String = sim.space.request_move(sim.world,"walker",1,GOAL)
 	var trace: Array = []
 	var errors: Array = []
@@ -395,7 +398,7 @@ func _stale_checkpoint(suite: RefCounted) -> Dictionary:
 	var return_dispatches: int = int(sim.space.query_counts.get("route_dispatches",0))
 	sim.dispose()
 	var zero: HospitalSimulation = suite._fixture()
-	suite._add_actor(zero,"walker","S49",[35,70])
+	suite._add_actor(zero,"walker","core:S49",[35,70])
 	var to_b: String = zero.space.request_move(zero.world,"walker",1,GOAL)
 	var to_a: String = zero.space.request_move(zero.world,"walker",1,[35,70])
 	var pending_zero: bool = zero.world.facts.moves.walker.get("route_pending",false)
@@ -412,7 +415,7 @@ func _checkpoint_precision(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
 	var start: Array = [59.89516,94.82844]
 	var goal: Array = [60,95]
-	suite._add_actor(sim,"walker","S49",start)
+	suite._add_actor(sim,"walker","core:S49",start)
 	var quote: Dictionary = sim.space.route(sim.world,"walker",1,goal)
 	var request: String = sim.space.request_move(sim.world,"walker",1,goal)
 	var errors: Array = []

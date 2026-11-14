@@ -2,7 +2,7 @@ extends "res://tests/acceptance/staff_fixtures.gd"
 
 class ClinicalSelectionProbe extends HospitalClinic:
 	var selections: int = 0
-	func _dispatch_service(_world: WorldState, _visit: Dictionary, _ticket: Dictionary) -> void:
+	func _dispatch_service(_world: WorldState, _visit: Dictionary, _ticket: Dictionary, _room_roster: Variant = null) -> void:
 		selections += 1
 	func _prepare_surgery(_world: WorldState, _visit: Dictionary, _ticket: Dictionary) -> void:
 		selections += 1
@@ -25,18 +25,18 @@ func _areas(staff: Dictionary = {}) -> Dictionary:
 		var room: String = ""
 		if not staff.is_empty():
 			room = str(entry[0])
-			HospitalFactory._add_room(x.world,{"id":room,"type":"rest","anchor":[entry[1],66],"size":[10,12],"door":{"definition_id":"DR04","offset":3}},_content)
-		_facility(x,str(entry[0])+"_chair","FUR09",[int(entry[1])+2,68],room)
+			HospitalFactory._add_room(x.world,{"id":room,"type":"core:rest","anchor":[entry[1],66],"size":[10,12],"door":{"definition_id":"core:DR04","offset":3}},_content)
+		_facility(x,str(entry[0])+"_chair","core:FUR09",[int(entry[1])+2,68],room)
 	x.world.touch()
 	return x
 
 func _toilet_areas() -> Dictionary:
 	var x: Dictionary = _areas()
 	# The toilet is a real room and the chair is outside, not in its queue.
-	HospitalFactory._add_room(x.world,{"id":"west","type":"toilet","anchor":[34,66],"size":[10,12],"door":{"definition_id":"DR04","offset":3}},_content)
+	HospitalFactory._add_room(x.world,{"id":"west","type":"core:toilet","anchor":[34,66],"size":[10,12],"door":{"definition_id":"core:DR04","offset":3}},_content)
 	x.world.facts.facilities.erase("west_chair")
-	_facility(x,"west_chair","FUR09",[42,83])
-	_facility(x,"toilet","FUR07",[39,68],"west")
+	_facility(x,"west_chair","core:FUR09",[42,83])
+	_facility(x,"toilet","core:FUR07",[39,68],"west")
 	x.world.touch()
 	return x
 
@@ -87,7 +87,7 @@ func _case_47(t) -> void:
 	x.world.touch()
 	var first: Dictionary = _visit(x,"first",[36,81])
 	x.world.facts.sim_tick = 1800
-	x.l._begin_need(x.world,first)
+	x.l._begin_need(x.world,first,"toilet")
 	var first_using: bool = false
 	for _tick: int in 150:
 		if x.world.facts.waiting_life.needs.get(first.id,{}).get("phase","")=="using": first_using = true; break
@@ -95,7 +95,7 @@ func _case_47(t) -> void:
 	# Register the second visit once, after the first is actually using the
 	# toilet. The ordinary dispatch loop can then never double-start its need.
 	var second: Dictionary = _visit(x,"second",[40,81])
-	x.l._begin_need(x.world,second)
+	x.l._begin_need(x.world,second,"toilet")
 	var queued: bool = false
 	for _tick: int in 60:
 		if x.world.facts.waiting_life.needs.get(second.id,{}).get("phase","")=="local_wait" and second.actor_id in x.l.toilets.members(x.world,"west"):
@@ -105,28 +105,6 @@ func _case_47(t) -> void:
 	if not first_using or not queued:
 		t.check("STAFF-47",false,{"first_started":first_using,"second_reached_real_queue":queued,"actual":x.world.facts.waiting_life.needs})
 		return
-	var area: Dictionary = x.space.public_areas.for_facility(x.world,"toilet")
-	var reordered: Dictionary = {}
-	var keys: Array = area.keys()
-	keys.reverse()
-	for key: String in keys: reordered[key] = area[key]
-	var queue_need: Dictionary = x.world.facts.waiting_life.needs[second.id]
-	var original_area: Dictionary = queue_need.area
-	# The formal room queue is authoritative for live toilet use. Inject only
-	# an explicit region projection into this independent estimate oracle.
-	queue_need.area = reordered
-	var queue_before: Dictionary = x.world.freeze()
-	var service_ticks: int = 0
-	for service: Dictionary in _content.catalog.amenity_services:
-		if service.purpose=="toilet": service_ticks = ceili(float(service.ordinary_seconds)/WorldState.TICK_SECONDS)
-	var expected_wait: int = int(x.world.facts.waiting_life.needs[first.id].remaining_ticks)+service_ticks
-	x.space.begin_route_query(x.world,{},false)
-	var estimate: int = x.space.public_areas._wait_estimate(x.world,area,["toilet"],"toilet")
-	var reverse_estimate: int = x.space.public_areas._wait_estimate(x.world,reordered,["toilet"],"toilet")
-	x.space.end_route_query()
-	var queue_boundary: Dictionary = {"same_region_value":area==reordered,"original_hash":area.hash(),"reordered_hash":reordered.hash(),"former_dictionary_lookup":{reordered:1}.get(area,0),"expected_wait":expected_wait,"estimate":estimate,"reversed_reference_estimate":reverse_estimate,"readonly":queue_before==x.world.freeze()}
-	var queue_order_safe: bool = area==reordered and estimate==expected_wait and reverse_estimate==expected_wait and queue_before==x.world.freeze()
-	queue_need.area = original_area
 	var second_using: bool = false
 	var safe_release: bool = true
 	for _tick: int in 350:
@@ -139,7 +117,7 @@ func _case_47(t) -> void:
 	var y: Dictionary = _toilet_areas()
 	var exact: Dictionary = _visit(y,"exact",[36,81])
 	y.world.facts.sim_tick = 1800
-	y.l._begin_need(y.world,exact)
+	y.l._begin_need(y.world,exact,"toilet")
 	var boundary: Dictionary = y.world.facts.waiting_life.needs.get(exact.id,{})
 	var at_target_before_dispatch: bool = false
 	var fit_cell: Array = y.space.facility_layout(y.world,"toilet").patient_cell
@@ -154,7 +132,7 @@ func _case_47(t) -> void:
 	y.world.facts.sim_tick = int(boundary.get("started_tick",-1))+450
 	y.l.dispatch(y.world)
 	var exact_start: bool = at_target_before_dispatch and boundary.get("phase","")=="using" and boundary.get("remaining_ticks",-1)==80
-	t.check("STAFF-47",modes.passed and queue_order_safe and first_using and queued and second_using and safe_release and exact_start,{"nominal_actual_queue_modes":modes,"queue_region_key_order":queue_boundary,"first_started":first_using,"queued":queued,"second_started":second_using,"prior_physically_left":safe_release,"exact_45_seconds":exact_start,"arrived_before_exact_boundary":at_target_before_dispatch,"boundary_need":boundary,"second":x.world.facts.waiting_life.needs.get(second.id,{})})
+	t.check("STAFF-47",modes.passed and first_using and queued and second_using and safe_release and exact_start,{"nominal_actual_queue_modes":modes,"first_started":first_using,"queued":queued,"second_started":second_using,"prior_physically_left":safe_release,"exact_45_seconds":exact_start,"arrived_before_exact_boundary":at_target_before_dispatch,"boundary_need":boundary,"second":x.world.facts.waiting_life.needs.get(second.id,{})})
 
 func _queue_mode_boundary() -> Dictionary:
 	var x: Dictionary = _toilet_areas()
@@ -168,13 +146,13 @@ func _queue_mode_boundary() -> Dictionary:
 	for nominal_first: bool in [true,false]:
 		x.space.begin_route_query(x.world,{"nominal":true},false)
 		var nominal: Dictionary = {}
-		if nominal_first: nominal = x.space.public_areas._queue_fit(x.world,"toilet",[requester.actor_id])
+		if nominal_first: nominal = x.space.facility_quote(x.world,"toilet",requester.actor_id)
 		x.space.begin_route_query(x.world,{},false)
-		var actual: Dictionary = x.space.public_areas._queue_fit(x.world,"toilet",[requester.actor_id])
+		var actual: Dictionary = x.space.facility_quote(x.world,"toilet",requester.actor_id)
 		x.space.end_route_query()
-		if not nominal_first: nominal = x.space.public_areas._queue_fit(x.world,"toilet",[requester.actor_id])
+		if not nominal_first: nominal = x.space.facility_quote(x.world,"toilet",requester.actor_id)
 		x.space.end_route_query()
-		var cold: Dictionary = x.space.public_areas._queue_fit(x.world,"toilet",[requester.actor_id])
+		var cold: Dictionary = x.space.facility_quote(x.world,"toilet",requester.actor_id)
 		var exact: bool = nominal.ok and not actual.ok and actual==cold and source==x.world.freeze()
 		passed = passed and exact
 		observations.append({"nominal_first":nominal_first,"nominal_ok":nominal.ok,"actual_ok":actual.ok,"actual_matches_cold":actual==cold,"readonly":source==x.world.freeze()})
@@ -222,7 +200,7 @@ func _arrival_first_seat() -> Dictionary:
 
 func _case_49(t) -> void:
 	var x: Dictionary = _areas({"first":"doctor","second":"nurse"})
-	_facility(x,"game","RC03",[36,71],"west")
+	_facility(x,"game","core:RC03",[36,71],"west")
 	x.world.touch()
 	for staff: Dictionary in x.world.facts.staff.values():
 		staff.energy = 60.0
@@ -287,9 +265,9 @@ func _case_52(t) -> void:
 
 func _beds() -> Dictionary:
 	var x: Dictionary = _fixture({"first":"doctor","second":"nurse"})
-	var room: String = _room(x,"dormitory")
-	_facility(x,"bed_a","SE04",[40,70],room)
-	_facility(x,"bed_b","SE04",[50,70],room)
+	var room: String = _room(x,"core:dormitory")
+	_facility(x,"bed_a","core:SE04",[40,70],room)
+	_facility(x,"bed_b","core:SE04",[50,70],room)
 	x.world.touch()
 	x.w.ensure(x.world)
 	return x
@@ -301,17 +279,65 @@ func _case_53(t) -> void:
 	var other: Dictionary = x.space.facility_quote(x.world,own,"second")
 	x.world.facts.staff.second.awake_ticks = 13500
 	x.world.facts.staff.second.energy = 1.0
+	x.world.fact_record_changed("staff_vitals","second")
 	x.w.ensure(x.world)
 	var fixed: bool = owners==x.world.facts.staff_life.personal_beds and owners.size()==2 and x.world.facts.adaptations.is_empty()
 	x = _restore(x)
-	t.check("STAFF-53",fixed and not other.ok and other.reason=="他人个人床" and owners==x.world.facts.staff_life.personal_beds and x.w.validate(x.world).is_empty(),{"fixed":fixed,"owners":owners,"other_employee":other,"validation":x.w.validate(x.world)})
+	var retry: Dictionary = _sleep_retry_basis()
+	t.check("STAFF-53",fixed and not other.ok and other.reason=="他人个人床" and owners==x.world.facts.staff_life.personal_beds and x.w.validate(x.world).is_empty() and retry.ok,{"fixed":fixed,"owners":owners,"other_employee":other,"validation":x.w.validate(x.world),"sleep_retry_basis":retry})
+
+func _sleep_retry_basis() -> Dictionary:
+	var x: Dictionary = _beds()
+	var checks: Dictionary = {}
+	var original: Array = x.w._sleep_basis(x.world)
+	var stable: bool = true
+	for _tick: int in 3:
+		x.space.advance(x.world)
+		x.world.facts.sim_tick += 1
+		x.world.touch(false)
+		x.space.finish_boundary(x.world)
+		stable = stable and is_same(original,x.w._sleep_basis(x.world))
+	checks.stationary_steps_reuse_observation = stable
+	var own: String = x.w.personal_beds.bed_for(x.world,"first")
+	var tick: int = x.world.sim_tick
+	var revision: int = x.space.reservation_revision
+	x.w._begin(x.world,"first","sleep",{"facility_id":own})
+	var reserved: bool = x.world.facts.staff_life.reservations.has(own) and x.world.facts.adaptations.has(own)
+	var after_reserve: Array = x.w._sleep_basis(x.world)
+	checks.same_tick_personal_bed_reservation = reserved and not x.world.facts.staff.first.life_task.has("public_purpose") and x.world.sim_tick==tick and x.space.reservation_revision>revision and not is_same(original,after_reserve) and original!=after_reserve
+	if not reserved: return {"ok":false,"checks":checks,"task":x.world.facts.staff.first.life_task}
+	# Cancel before travel: the body is still at its original legal position.
+	# The life owner releases its claim, then space releases the actual layout.
+	x.w._interrupt(x.world,"first")
+	x.w._dispatch_task(x.world,"first")
+	revision = x.space.reservation_revision
+	x.space.release_adaptations(x.world)
+	var after_release: Array = x.w._sleep_basis(x.world)
+	checks.same_tick_actual_release = x.world.sim_tick==tick and not x.world.facts.staff_life.reservations.has(own) and not x.world.facts.adaptations.has(own) and x.space.reservation_revision>revision and not is_same(after_reserve,after_release) and after_reserve!=after_release
+	# This next selection boundary begins beside the bed; only the actual
+	# ordinary movement step changes the observed local body rectangle.
+	_position(x,"second",[39,74])
+	var origin: Array = x.world.facts.actors.second.location.cell.duplicate()
+	var requested: String = x.space.request_move(x.world,"second",1,[39,76])
+	var before_move: Array = x.w._sleep_basis(x.world)
+	x.space.advance(x.world)
+	var after_move: Array = x.w._sleep_basis(x.world)
+	checks.same_tick_actual_body_move = requested.is_empty() and x.world.sim_tick==tick and x.world.facts.actors.second.location.cell!=origin and not is_same(before_move,after_move) and before_move!=after_move
+	var failed: Array = after_move
+	x.world.facts.facilities[own].failed = true
+	x.world.fact_record_changed("facility_availability",own)
+	var after_failure: Array = x.w._sleep_basis(x.world)
+	checks.same_tick_failure_publication = not is_same(failed,after_failure) and failed!=after_failure
+	x.world.facts = x.world.facts.duplicate()
+	checks.rebound_facts_rebuild = not is_same(after_failure,x.w._sleep_basis(x.world))
+	return {"ok":not false in checks.values(),"checks":checks}
 
 func _case_54(t) -> void:
 	var input: Dictionary = {"small":[{"bed_id":"A","travel_ticks":1},{"bed_id":"B","travel_ticks":2}],"giant":[{"bed_id":"A","travel_ticks":1}]}
 	var before: Dictionary = input.duplicate(true)
-	var complete: Dictionary = HospitalPersonalBedMatching.solve(["small","giant"],input)
-	var scarce: Dictionary = HospitalPersonalBedMatching.solve(["first","second"],{"first":[{"bed_id":"A","travel_ticks":9}],"second":[{"bed_id":"A","travel_ticks":1}]})
-	var tied: Dictionary = HospitalPersonalBedMatching.solve(["first","second"],{"first":[{"bed_id":"A","travel_ticks":1},{"bed_id":"B","travel_ticks":1}],"second":[{"bed_id":"A","travel_ticks":2},{"bed_id":"B","travel_ticks":2}]})
+	var complete: Dictionary = HospitalPersonalBedMatching.compute(["small","giant"],input).owners
+	var scarce: Dictionary = HospitalPersonalBedMatching.compute(["first","second"],{"first":[{"bed_id":"A","travel_ticks":9}],"second":[{"bed_id":"A","travel_ticks":1}]}).owners
+	var tied: Dictionary = HospitalPersonalBedMatching.compute(["first","second"],{"first":[{"bed_id":"A","travel_ticks":1},{"bed_id":"B","travel_ticks":1}],"second":[{"bed_id":"A","travel_ticks":2},{"bed_id":"B","travel_ticks":2}]}).owners
 	t.check("STAFF-54",complete=={"B":"small","A":"giant"} and scarce=={"A":"first"} and tied=={"A":"first","B":"second"} and input==before,{"full_compatible_matching":complete,"scarce_priority":scarce,"stable_tie":tied,"input_unchanged":input==before})
 
 func _case_55(t) -> void:
@@ -323,7 +349,7 @@ func _case_55(t) -> void:
 	x.w.ensure(x.world)
 	var kept: bool = stored.accepted and owners==x.world.facts.staff_life.personal_beds and HospitalPersonalBeds.validate(x.world).is_empty()
 	var item: Dictionary = x.world.facts.inventory.get("build_items",{}).get(bed_id,{})
-	var placed: CommandResult = builder.execute(x.world,"build_facility",{"inventory_id":bed_id,"definition_id":"SE04","floor_id":1,"cell":item.get("cell",[40,70]),"room_id":"support_room"})
+	var placed: CommandResult = builder.execute(x.world,"build_facility",{"inventory_id":bed_id,"definition_id":"core:SE04","floor_id":1,"cell":item.get("cell",[40,70]),"room_id":"support_room"})
 	x.w.ensure(x.world)
 	var same_id: bool = placed.accepted and owners==x.world.facts.staff_life.personal_beds and x.world.facts.facilities.has(bed_id)
 	var removed: CommandResult = builder.execute(x.world,"build_demolish",{"target_id":bed_id})
@@ -344,63 +370,9 @@ func _case_56(t) -> void:
 	var task: Dictionary = rewritten.staff[new_id+":staff"].life_task
 	t.check("STAFF-56",owner.get("staff_id","")==new_id+":staff" and task.area.room_id==new_id+":room" and task.manual_facility_id==new_id+":bed" and data.staff_life.personal_beds.has(old_bed),{"owner":owner,"task":task,"source_unchanged":data.staff_life.personal_beds.has(old_bed)})
 
-func _case_57(t) -> void:
-	var x: Dictionary = _areas()
-	x.world.facts.entry = {"floor_id":1,"cell":[38,90],"exit_cell":[38,90]}
-	var fixture: RefCounted = preload("res://tests/acceptance/public_yield_wait_recovery.gd").new()
-	fixture._content = _content
-	var input: Dictionary = fixture.inpatient_host(x)
-	var owner: Dictionary = input.host
-	var owner_id: String = str(owner.get("id",""))
-	var admitted: bool = input.error.is_empty() and not owner.is_empty() and x.c.visitors._admit(x.world,owner,{"purpose":"companion","window":""})
-	var seated: bool = false
-	var visitor: Dictionary = {}
-	for tick: int in 500:
-		visitor = x.c.visitors._present(x.world,owner_id)
-		if visitor.get("public_use",{}).get("phase","")=="seated": seated = true; break
-		fixture.tick_public_wait(x,owner_id)
-	var patient: Dictionary = _visit(x,"priority",[40,74])
-	var request: CommandResult = x.l.execute(x.world,"waiting_select_seat",{"visit_id":patient.id,"facility_id":"west_chair"})
-	var taken: bool = false
-	var restored: bool = false
-	var courtesy: Dictionary = {}
-	for _tick: int in 600:
-		if HospitalWaitingLife.is_seated(x.world,patient.id): taken = true; break
-		fixture.tick_public_wait(x,owner_id)
-		visitor = x.c.visitors._present(x.world,owner_id)
-		if not restored and visitor.get("public_use",{}).has("yielded_seat"):
-			courtesy = _yield_courtesy_boundaries(x,visitor,patient)
-			var before: Dictionary = x.world.freeze()
-			x = _restore(x)
-			patient = x.world.facts.visits[patient.id]
-			visitor = x.c.visitors._present(x.world,owner_id)
-			restored = before==x.world.freeze() and visitor.public_use.has("yielded_seat") and x.world.validate(_content).is_empty()
-	var clear: bool = not visitor.is_empty() and not x.space.overlaps_facility(x.world,visitor.actor_id,"west_chair")
-	var final_intent: Dictionary = x.world.facts.waiting_life.seats.get(patient.id,{})
-	var manual_kept: bool = final_intent.get("mode","")=="manual" and final_intent.get("manual_facility_id","")=="west_chair"
-	var nearby_release: Dictionary = fixture.run_case(_content)
-	t.check("STAFF-57",admitted and seated and request.accepted and taken and clear and manual_kept and restored and courtesy.get("ok",false) and nearby_release.ok,{"inpatient_input_error":input.error,"visitor_admitted":admitted,"visitor_actually_seated":seated,"patient_request":request.to_record(),"patient_seated":taken,"visitor_actually_clear":clear,"manual_target_kept_through_handoff":manual_kept,"yield_courtesy_restored_before_real_handoff":restored,"courtesy_boundaries":courtesy,"patient_intent":x.world.facts.waiting_life.seats.get(patient.id,{}),"patient_actor":x.world.facts.actors[patient.actor_id],"visitor":visitor,"quote":x.l._seat_quote(x.world,patient,"west_chair"),"adaptations":x.world.facts.adaptations,"other_seats":x.world.facts.waiting_life.seats,"nonqueue_body_release_restarts_real_yield":nearby_release})
-
-func _yield_courtesy_boundaries(x: Dictionary, visitor: Dictionary, patient: Dictionary) -> Dictionary:
-	var before: Dictionary = x.world.freeze()
-	var offered: Dictionary = visitor.public_use.yielded_seat
-	var active: bool = x.c.visitors._yielded_seat(x.world,visitor.public_use)=="west_chair"
-	# Clinical cancellation is a real owner operation in an independent copy.
-	var cancelled: Dictionary = _restore(x)
-	cancelled.l.call_patient(cancelled.world,patient.id)
-	var cancelled_visitor: Dictionary = cancelled.c.visitors._present(cancelled.world,str(visitor.visit_id))
-	var released: bool = cancelled.c.visitors._yielded_seat(cancelled.world,cancelled_visitor.public_use).is_empty()
-	var malformed: WorldState = WorldState.new(before.duplicate(true))
-	malformed.facts.visitors.stays[visitor.id].public_use.yielded_seat = {"facility_id":42,"visit_id":patient.id}
-	var rejected: bool = not x.c.visitors.validate(malformed).is_empty()
-	var library: HospitalLibrary = HospitalLibrary.new(_content,null)
-	var remapped: Dictionary = library._rewrite_ids(offered,"",x.world.hospital_id,HospitalSnapshots.uuid(),{offered.facility_id:"imported_chair",offered.visit_id:"imported_patient"})
-	var ids_rewritten: bool = remapped=={"facility_id":"imported_chair","visit_id":"imported_patient"}
-	return {"ok":active and released and rejected and ids_rewritten and x.world.freeze()==before,"courtesy_is_active":active,"called_patient_releases_courtesy":released,"malformed_optional_state_rejected":rejected,"hospital_import_rewrites_target_ids":ids_rewritten,"source_unchanged":x.world.freeze()==before}
-
 func _case_58(t) -> void:
 	var x: Dictionary = _areas({"cleaner":"cleaner"})
-	_facility(x,"game","RC01",[36,71],"west")
+	_facility(x,"game","core:RC01",[36,71],"west")
 	x.world.touch()
 	_position(x,"cleaner",[40,75])
 	var staff: Dictionary = x.world.facts.staff.cleaner
@@ -410,7 +382,7 @@ func _case_58(t) -> void:
 	staff.dispatch_idle = true
 	staff.dispatch_idle_tick = x.world.sim_tick
 	var request: CommandResult = x.w.execute(x.world,"staff_recreation",{"staff_id":"cleaner","facility_id":"game"})
-	var dirt: String = x.e.spawn_dirt(x.world,"CL01","real_public_handoff","receipt_public_handoff",1,[41,75])
+	var dirt: String = x.e.spawn_dirt(x.world,"core:CL01","real_public_handoff","receipt_public_handoff",1,[41,75])
 	x.e.dispatch(x.world)
 	var cancelled: bool = staff.life_task.phase=="returning" and staff.recreation_count==0 and not x.world.facts.staff_life.reservations.has("game")
 	var returned: bool = _reach_life_phase(x,"cleaner","idle")
@@ -422,7 +394,7 @@ func _case_59(t) -> void:
 	var checks: Array = []
 	for change: String in ["stress","quota"]:
 		var x: Dictionary = _areas({"waiting":"nurse"})
-		_facility(x,"game","RC01",[36,71],"west")
+		_facility(x,"game","core:RC01",[36,71],"west")
 		x.world.touch()
 		_position(x,"waiting",[54,87])
 		var staff: Dictionary = x.world.facts.staff.waiting
@@ -456,10 +428,11 @@ func _case_61(t) -> void:
 	var plots: Array = HospitalSpace.floor_plots(x.world,1).duplicate(true)
 	x.world.facts.floors.completed_top_floor = {}
 	for plot: Array in plots: x.world.facts.floors.completed_top_floor[HospitalSpace.plot_key(plot)] = 2
-	x.world.facts.floors.height_intervals = [{"first":1,"last":2,"height_m":float(_content.balance.floors.clear_height_m)}]
+
 	x.world.facts.floors.overrides["2"] = {"plots":plots,"blocked":[],"doors":[],"paths":[]}
 	x.world.facts.actors[visit.actor_id].location.floor_id = 2
-	x.world.facts.connectors.lift = {"id":"lift","definition_id":"VC02","first_floor":1,"last_floor":2,"cell":[58,84],"footprint":[4,4],"rotation":0,"anchor":[59,88],"repair_cell":[57,85],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"ticket_next":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
+	x.world.facts.connectors.lift = {"id":"lift","definition_id":"core:VC03","first_floor":1,"last_floor":2,"cell":[54,81],"footprint":[7,7],"rotation":0,"anchor":[54,88],"repair_cell":[61,88],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
+	LiftController.initialize(x.world.facts.connectors.lift)
 	x.world.touch()
 	var area: Dictionary = x.space.public_areas.for_facility(x.world,"west_chair")
 	var before: Dictionary = x.world.freeze()
@@ -479,9 +452,6 @@ func _case_61(t) -> void:
 	x.space.end_route_query()
 	var tight: Dictionary = x.space.public_areas.waiting_point(x.world,visit.actor_id,area,expected-1)
 	var boundary: Dictionary = x.space.public_areas.waiting_point(x.world,visit.actor_id,area,expected)
-	var fractional: int = x.space.public_areas._entry_lower_bound(x.world.facts.actors[visit.actor_id],Vector2(40.35,90.35),Vector2i(40,90),{"landings":[],"unknown":false})
-	var actual_stub: Dictionary = x.space.travel_quote(x.world,visit.actor_id,2,[40,90])
-	var safe_fraction: bool = actual_stub.get("ok",false) and fractional<=int(actual_stub.travel_ticks)
 	var readonly: bool = before==x.world.freeze()
 	var mixed: MixedEntryKnowledge = MixedEntryKnowledge.new(x.space)
 	var mixed_point: Dictionary = mixed.waiting_point(x.world,visit.actor_id,area)
@@ -510,7 +480,7 @@ func _case_61(t) -> void:
 		x.world.touch(false)
 	var restored: Dictionary = x.space.public_areas.waiting_point(x.world,visit.actor_id,area)
 	var unknown_handled: bool = not unknown.unknown and not unknown.landings.is_empty() and no_entries and not unknown_point.is_empty() and not lowering.is_empty() and not upward.get("ok",true) and moved.is_empty() and not restored.is_empty()
-	t.check("STAFF-61",exact_quotes and not optimized.is_empty() and candidates>0 and optimized.travel_ticks==expected and tight.is_empty() and boundary.get("travel_ticks",-1)==expected and safe_fraction and readonly and finite_retained and unknown_handled,{"all_quote_fields_match_complete_routes":exact_quotes,"exact_all_legal_entries":candidates,"expected_ticks":expected,"optimized":optimized,"below_boundary_empty":tight.is_empty(),"exact_boundary":boundary,"fractional_origin_lower_bound_valid":safe_fraction,"readonly":readonly,"finite_landing_retained_with_unknown":finite_retained,"unknown_landings":unknown,"all_legal_entries_remain_reachable":no_entries,"unknown_result":unknown_point,"failed_lift_downward_retained":not lowering.is_empty(),"failed_lift_upward_refused":not upward.get("ok",true),"actual_body_departure":moved,"restored_after_real_exit":restored})
+	t.check("STAFF-61",exact_quotes and not optimized.is_empty() and candidates>0 and optimized.travel_ticks==expected and tight.is_empty() and boundary.get("travel_ticks",-1)==expected and readonly and finite_retained and unknown_handled,{"all_quote_fields_match_complete_routes":exact_quotes,"exact_all_legal_entries":candidates,"expected_ticks":expected,"optimized":optimized,"below_boundary_empty":tight.is_empty(),"exact_boundary":boundary,"readonly":readonly,"finite_landing_retained_with_unknown":finite_retained,"unknown_landings":unknown,"all_legal_entries_remain_reachable":no_entries,"unknown_result":unknown_point,"failed_lift_downward_retained":not lowering.is_empty(),"failed_lift_upward_refused":not upward.get("ok",true),"actual_body_departure":moved,"restored_after_real_exit":restored})
 
 func _case_62(t) -> void:
 	var x: Dictionary = _areas()
@@ -547,9 +517,8 @@ func _case_63(t) -> void:
 		need.phase = input[1]
 		need.queued_ticks = input[2]
 		visit.anger = 50.0
-		var data: Dictionary = {"anger_sources":{},"cause_clocks":{}}
-		x.p._sample_anger(x.world,visit,data,{"value":50.0,"clean":true,"noise":0.0})
-		results.append(float(data.anger_sources.get("wait_toilet",0.0)))
+		x.p._apply_patient_sample(x.world,visit,{"value":50.0,"clean":true,"noise":0.0})
+		results.append(maxf(0.0,float(visit.anger)-50.0))
 	need.phase = "local_wait"
 	need.purpose = "toilet"
 	need.queued_ticks = 200
@@ -558,22 +527,20 @@ func _case_63(t) -> void:
 	x.l.dispatch(x.world)
 	var foreign_preserved: bool = foreign.is_empty() and need.queued_ticks==200 and x.world.facts.moves.has(visit.actor_id)
 	var cancelled: bool = x.space.cancel_ground_move(x.world,visit.actor_id)
-	# Use the real room door queue point. The toilet task itself now starts
-	# the public walk, so the continuous stationary wait must end immediately.
+	# The toilet task starts the actual walk toward the door queue area.
 	need.toilet_room_id = "west"
-	var point: Dictionary = x.l.toilets.point(x.world,"west",visit.actor_id)
 	x.l.dispatch(x.world)
 	var motion: Dictionary = x.world.facts.moves.get(visit.actor_id,{})
-	var moved: bool = not point.is_empty() and motion.get("waiting_need_id","")==need.id and motion.target_cell==point.cell and need.phase=="area_travel"
+	var moved: bool = motion.get("waiting_need_id","")==need.id and need.phase=="area_travel" and not visit.actor_id in x.l.toilets.members(x.world,"west")
 	var cleared: bool = need.queued_ticks==0 and int(need.started_tick)==1800
 	var expected: Array = [0.0,1.4,0.0,0.0,0.0] # Original base 2 × PP01 growth 0.7, no environment buffer.
 	var correct: bool = true
 	for index: int in expected.size(): correct = correct and is_equal_approx(float(results[index]),float(expected[index]))
-	t.check("STAFF-63",correct and foreign_preserved and cancelled and moved and cleared,{"toilet_19_9_seconds_toilet_20_seconds_walking_using_water":results,"expected_original_personality_applied":expected,"foreign_move_preserved":foreign_preserved,"actual_move_requested":moved,"movement":motion,"queue_point":point,"continuous_queue_cleared_while_moving":cleared})
+	t.check("STAFF-63",correct and foreign_preserved and cancelled and moved and cleared,{"toilet_19_9_seconds_toilet_20_seconds_walking_using_water":results,"expected_original_personality_applied":expected,"foreign_move_preserved":foreign_preserved,"actual_move_requested":moved,"movement":motion,"continuous_queue_cleared_while_moving":cleared})
 
 func _case_64(t) -> void:
 	var x: Dictionary = _areas()
-	_facility(x,"west_second","FUR09",[39,68])
+	_facility(x,"west_second","core:FUR09",[39,68])
 	x.world.touch()
 	var first: Dictionary = _visit(x,"first_device",[35,70])
 	var second: Dictionary = _visit(x,"second_device",[40,70])
@@ -588,7 +555,7 @@ func _case_64(t) -> void:
 func _case_65(t) -> void:
 	var x: Dictionary = _areas()
 	var visit: Dictionary = _visit(x,"wide_body",[38,73])
-	x.world.facts.actors[visit.actor_id].species_id = "S08"
+	x.world.facts.actors[visit.actor_id].species_id = "core:S08"
 	x.world.touch()
 	var west: Dictionary = x.space.public_areas.for_facility(x.world,"west_chair")
 	x.world.facts.sim_tick = 50
@@ -617,7 +584,7 @@ func _case_65(t) -> void:
 func _case_66(t) -> void:
 	var x: Dictionary = _fixture({"cleaner":"cleaner"})
 	_position(x,"cleaner",[38,90])
-	var dirt: String = x.e.spawn_dirt(x.world,"CL01","real_cleaning_trip","receipt_cleaning_trip",1,[48,90])
+	var dirt: String = x.e.spawn_dirt(x.world,"core:CL01","real_cleaning_trip","receipt_cleaning_trip",1,[48,90])
 	x.e.dispatch(x.world)
 	x.e.advance(x.world)
 	var moving: bool = x.world.facts.moves.has("cleaner") and not dirt.is_empty() and x.world.facts.environment.dirt[dirt].worker_id=="cleaner"
@@ -637,8 +604,8 @@ func _case_66(t) -> void:
 
 func _case_67(t) -> void:
 	var x: Dictionary = _fixture({"unassigned":"doctor"})
-	var room: String = _room(x,"dormitory")
-	_facility(x,"blocked_bed","SE04",[40,70],room)
+	var room: String = _room(x,"core:dormitory")
+	_facility(x,"blocked_bed","core:SE04",[40,70],room)
 	var target: Array = x.space.facility_layout(x.world,"blocked_bed").patient_cell
 	var visitor: Dictionary = _visit(x,"temporary_body",target)
 	x.world.touch()
@@ -664,7 +631,7 @@ func _case_68(t) -> void:
 		if kind!="gp": x.c._retarget_ticket(x.world,visit,kind)
 		var ticket_id: String = str(visit.ticket_id)
 		x.world.facts.sim_tick = 1800
-		x.l._begin_need(x.world,visit)
+		x.l._begin_need(x.world,visit,"toilet")
 		for tick: int in 200:
 			if x.world.facts.waiting_life.needs.get(visit.id,{}).get("phase","")=="using": break
 			_tick_waiting(x)

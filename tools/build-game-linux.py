@@ -14,7 +14,7 @@ spec=importlib.util.spec_from_file_location('linux_build',Path(__file__).parent/
 b=importlib.util.module_from_spec(spec);spec.loader.exec_module(b)
 pck_spec=importlib.util.spec_from_file_location('linux_pck',Path(__file__).parent/'linux/pck.py')
 pck=importlib.util.module_from_spec(pck_spec);pck_spec.loader.exec_module(pck)
-COMPONENTS={'project','godot','sqlite','rapidjson','boost','scip','soplex','minizip-ng','zlib','gmp','mpfr','compiler-runtime','glibc'}
+COMPONENTS={'project','godot','sqlite','rapidjson','boost','minizip-ng','zlib','gmp','compiler-runtime','glibc'}
 
 
 def select_template(preset, template, root):
@@ -33,7 +33,7 @@ def select_template(preset, template, root):
 def source_identity(root):
     records={}
     for directory,dirs,files in os.walk(root):
-        dirs[:]=sorted(d for d in dirs if d not in {'.git','.godot','.cache','.build','__pycache__'})
+        dirs[:]=sorted(d for d in dirs if d not in {'.git','.godot','.cache','.build','__pycache__'} and (Path(directory) != root or d != 'perf-work'))
         for name in sorted(files):
             path=Path(directory)/name
             if path.suffix=='.pyc': continue
@@ -93,7 +93,7 @@ def build_commands(godot,root,output):
         ('export',[str(godot),'--headless','--path',str(root),'--export-release','Linux x86_64 Release',str(output.resolve()/'OddlyGoodHospital.x86_64')])]
 
 def validate_distribution_component(name,component):
-    if name in ('gmp','mpfr','compiler-runtime','glibc'):
+    if name in ('gmp','compiler-runtime','glibc'):
         if component.get('distribution') not in ('bundled','system'): raise ValueError('Explicit component distribution mode required: '+name)
         runtime_exception=(name=='compiler-runtime' and component.get('source_obligation')=='runtime-library-exception' and component.get('license_basis'))
         if component['distribution']=='bundled' and not component.get('sources') and not runtime_exception:

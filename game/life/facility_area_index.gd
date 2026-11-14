@@ -7,7 +7,6 @@ var regions: Array = []
 var by_facility: Dictionary = {}
 var by_floor: Dictionary = {}
 var room_cells: Dictionary = {}
-var room_points: Dictionary = {}
 var _world: WeakRef
 var _revision: int = -1
 var _facts: Dictionary = {}
@@ -25,19 +24,12 @@ func refresh(world: WorldState, space: HospitalSpace) -> bool:
 	_world=weakref(world)
 	_revision=world.geometry_revision
 	_facts=world.facts
-	_walls.clear(); _plots.clear(); _obstacles.clear(); room_cells.clear(); room_points.clear()
+	_walls.clear(); _plots.clear(); _obstacles.clear()
+	room_cells = space.room_use.cell_owners(world)
 	var floors: Dictionary = {}
 	for key: String in world.facts.floors.overrides: floors[int(key)]=true
 	for room: Dictionary in world.facts.rooms.values():
 		floors[int(room.floor_id)]=true
-		if not room.get("structure_valid",true): continue
-		var cells: Dictionary=room_cells.get_or_add(int(room.floor_id),{})
-		var points: Array=[]
-		for cell: Array in BuildGeometry.cells(room):
-			var point:=Vector2i(int(cell[0]),int(cell[1]))
-			cells[point]=room.id
-			points.append(point)
-		room_points[room.id]=points
 	for facility: Dictionary in world.facts.facilities.values():
 		if facility.get("stored",false): continue
 		floors[int(facility.floor_id)]=true
@@ -69,7 +61,7 @@ func refresh(world: WorldState, space: HospitalSpace) -> bool:
 			for unit: int in range(low,low+int(door.span)): walls[_key(str(door.axis),line,unit)]=true
 		_walls[floor_id]=walls
 	var definitions: Array=HospitalWaitingLife.PUBLIC_SEAT_DEFINITIONS.duplicate()
-	definitions.append_array(["FUR07","FUR17","AE02","AE03"])
+	definitions.append_array(["core:FUR07","core:FUR17","core:AE02","core:AE03"])
 	for item: Dictionary in space.content.catalog.get("staff_recreation_equipment",[]):
 		var id: String=str(item.get("equipment_id",item.get("definition_id",item.get("id",""))))
 		if not id.is_empty(): definitions.append(id)
@@ -87,29 +79,33 @@ func refresh(world: WorldState, space: HospitalSpace) -> bool:
 		var room_id: String=str(room_cells.get(floor_id,{}).get(Vector2i(int(facility.cell[0]),int(facility.cell[1])),""))
 		var rect:=Rect2i(Vector2i(int(facility.cell[0]),int(facility.cell[1])),Vector2i(int(facility.footprint[0]),int(facility.footprint[1])))
 		var bounds: Rect2i=rect.grow(3)
+		var floor_walls: Dictionary=_walls.get(floor_id,{})
+		var floor_obstacles: Dictionary=_obstacles.get(floor_id,{})
+		var floor_plots: Dictionary=_plots.get(floor_id,{})
+		var floor_rooms: Dictionary=room_cells.get(floor_id,{})
 		var local_walls: Array=[]
 		var local_obstacles: Array=[]
 		for x: int in range(bounds.position.x,bounds.end.x+1):
 			for y: int in range(bounds.position.y,bounds.end.y+1):
-				for axis: String in ["x","y"]:
-					var key: String=_key(axis,y if axis=="x" else x,x if axis=="x" else y)
-					if _walls.get(floor_id,{}).has(key): local_walls.append(key)
+				var horizontal:=Vector3i(0,y,x)
+				if floor_walls.has(horizontal): local_walls.append(horizontal)
+				var vertical:=Vector3i(1,x,y)
+				if floor_walls.has(vertical): local_walls.append(vertical)
 				var point:=Vector2i(x,y)
-				if _obstacles.get(floor_id,{}).has(point): local_obstacles.append([point,_obstacles[floor_id][point]])
+				if floor_obstacles.has(point): local_obstacles.append([point,floor_obstacles[point]])
 		var local_land: Array=[]
 		var local_rooms: Array=[]
 		for x: int in range(bounds.position.x,bounds.end.x):
 			for y: int in range(bounds.position.y,bounds.end.y):
 				var point:=Vector2i(x,y)
-				if _plots.get(floor_id,{}).has(Vector2i(x/32,y/32)): local_land.append(point)
-				var enclosing: String=str(room_cells.get(floor_id,{}).get(point,""))
+				if floor_plots.has(Vector2i(x/32,y/32)): local_land.append(point)
+				var enclosing: String=str(floor_rooms.get(point,""))
 				if not enclosing.is_empty(): local_rooms.append([point,enclosing,world.facts.rooms[enclosing].kind])
 		var basis: Array=[floor_id,room_id,rect,world.facts.rooms.get(room_id,{}).get("kind",""),local_walls,local_obstacles,local_land,local_rooms]
 		bases[id]=basis
 		if same_world and _basis.get(id,[])==basis and by_facility.has(id): next[id]=by_facility[id]
 		else:
 			next[id]=_build(world,id,floor_id,room_id,rect,bounds)
-			space.query_counts["public_local_area_builds"]=int(space.query_counts.get("public_local_area_builds",0))+1
 	_basis=bases
 	by_facility=next
 	regions.clear(); by_floor.clear()
@@ -144,7 +140,7 @@ func public_point(world: WorldState, floor_id: int, point: Vector2i) -> bool:
 	if point.x<0 or point.y<0 or point.x>=96 or point.y>=96: return false
 	if not _plots.get(floor_id,{}).has(Vector2i(point.x/32,point.y/32)): return false
 	var room: Dictionary=world.facts.rooms.get(room_cells.get(floor_id,{}).get(point,""),{})
-	return room.is_empty() or room.get("kind","") in ["rest","toilet"]
+	return room.is_empty() or room.get("kind","") in ["core:rest","core:toilet"]
 
 func _build(world: WorldState, id: String, floor_id: int, room_id: String, rect: Rect2i, bounds: Rect2i) -> Dictionary:
 	var distances: Dictionary={}
@@ -162,7 +158,7 @@ func _build(world: WorldState, id: String, floor_id: int, room_id: String, rect:
 			if distances.has(candidate) or not public_point(world,floor_id,candidate): continue
 			if str(room_cells.get(floor_id,{}).get(candidate,""))!=room_id: continue
 			var axis: String="x" if offset.y!=0 else "y"
-			var key: String=_key(axis,maxi(point.y,candidate.y) if axis=="x" else maxi(point.x,candidate.x),point.x if axis=="x" else point.y)
+			var key: Vector3i=_key(axis,maxi(point.y,candidate.y) if axis=="x" else maxi(point.x,candidate.x),point.x if axis=="x" else point.y)
 			if _walls.get(floor_id,{}).has(key): continue
 			var occupied: Array=_obstacles.get(floor_id,{}).get(candidate,[])
 			if not occupied.is_empty() and not (occupied.size()==1 and occupied[0]==id): continue
@@ -171,5 +167,5 @@ func _build(world: WorldState, id: String, floor_id: int, room_id: String, rect:
 	for point: Vector2i in distances: cells[point]=true
 	return {"ref":{"floor_id":floor_id,"room_id":room_id,"facility_id":id,"anchor":[rect.position.x,rect.position.y]},"cells":cells,"facilities":[],"facility_definitions":{},"bounds":bounds,"geometry":JSON.stringify([id,distances],"",true,true)}
 
-static func _key(axis: String,line: int,unit: int) -> String:
-	return axis+":"+str(line)+":"+str(unit)
+static func _key(axis: String,line: int,unit: int) -> Vector3i:
+	return Vector3i(0 if axis=="x" else 1,line,unit)

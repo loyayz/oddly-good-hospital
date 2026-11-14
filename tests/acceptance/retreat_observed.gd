@@ -9,29 +9,34 @@ class Observer extends HospitalMovement:
   var result:MotionResult=super._move_step(world,actor,movement,segment)
   if actor.id in ["bench_patient_0044","bench_patient_0048"]:
    observed+=1
-   if result.blocked and actor!=before:errors.append({"tick":world.sim_tick,"error":"blocked_pose_changed"})
-   if result.actual_motion.length()>space.walking_speed(actor)*WorldState.TICK_SECONDS+0.00002:errors.append({"tick":world.sim_tick,"error":"walking_budget"})
-   if not result.blocked and actor.location.cell!=before.location.cell:
+   var blocked:bool=result!=null and result.blocked
+   if blocked and actor!=before:errors.append({"tick":world.sim_tick,"error":"blocked_pose_changed"})
+   var displacement:float=ConvoyTrail.point(actor.location.cell).distance_to(ConvoyTrail.point(before.location.cell))
+   if displacement>space.walking_speed(actor)*WorldState.TICK_SECONDS+0.00002:errors.append({"tick":world.sim_tick,"error":"walking_budget"})
+   if not blocked and actor.location.cell!=before.location.cell:
     var other_id:String="bench_patient_0044" if actor.id=="bench_patient_0048" else "bench_patient_0048"
     var other:Dictionary=world.facts.actors[other_id]
     if other.location.kind=="floor" and actor.location.floor_id==other.location.floor_id and space.body_rectangle(actor).intersects(space.body_rectangle(other),false):errors.append({"tick":world.sim_tick,"error":"pair_overlap"})
   return result
- func _local_choose_options(world:WorldState,actor:Dictionary,movement:Dictionary,motion:Vector2,fixed:Array)->bool:
+ func _local_choose_options(world:WorldState,actor:Dictionary,movement:Dictionary,motion:Vector2,fixed:Array,allow_retreat:bool=true)->bool:
   var before:Dictionary=movement.duplicate(true)
   var pose:Dictionary=actor.duplicate(true)
-  var ok:bool=super._local_choose_options(world,actor,movement,motion,fixed)
+  var ok:bool=super._local_choose_options(world,actor,movement,motion,fixed,allow_retreat)
   if actor.id in ["bench_patient_0044","bench_patient_0048"] and ok:
    var retained:bool=true
-   for key:String in ["path","cursor","request_sequence","target_cell","travelled","waiting_need_id"]:
+   var keys: Array = ["request_sequence","target_cell","travelled","waiting_need_id"]
+   if movement.has("local_move"): keys.append_array(["path","cursor"])
+   for key:String in keys:
     retained=retained and movement.get(key)==before.get(key)
    if not retained or pose!=actor:errors.append({"tick":world.sim_tick,"error":"ownership_or_pose_changed"})
+   if not movement.has("local_move"): return ok
    var target:Vector2=ConvoyTrail.point(movement.local_move.target.cell)
    var final_pose:Dictionary=actor.duplicate()
    var direction:Vector2=target-ConvoyTrail.point(actor.location.cell)
    final_pose.facing=atan2(direction.x,direction.y)
    var rect:Rect2=space._actor_rect(final_pose,target)
-   for door:Dictionary in space.movement_doors(world,actor,rect,[]):
-    if rect.intersects(space._door_rect(door,space._door_span(actor,door)),false):errors.append({"tick":world.sim_tick,"error":"stops_in_door"})
+   if movement.local_move.get("retreat",false):
+    if not is_equal_approx(direction.length(),1.0):errors.append({"tick":world.sim_tick,"error":"retreat_distance"})
    choices.append({"tick":world.sim_tick,"actor":actor.id,"from":actor.location.cell.duplicate(),"target":movement.local_move.target.cell.duplicate(),"request":movement.request_sequence})
   return ok
 func _initialize() -> void: call_deferred("run")
@@ -43,7 +48,7 @@ func run() -> void:
  var sim:=HospitalSimulation.new(w,content)
  sim.services.experience.sample_workers_enabled=true
  sim.services.experience.sample_worker_tasks=4
- var ops=load("res://tools/performance/current/comprehensive_operations.gd").new()
+ var ops=load("res://tests/fixtures/hospital_operations.gd").new()
  for key:String in w.facts.command_receipts:
   if key.begins_with(ops.PREFIX):ops.submitted[key.trim_prefix(ops.PREFIX)]={}
  var observer:=Observer.new(sim.space)

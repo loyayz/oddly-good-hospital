@@ -14,12 +14,13 @@ const CASES: Dictionary = {
 	"FAMILY-11":"统一临床规格§6；12秒后医疗打断，两类实际出房、暂停余量",
 	"FAMILY-12":"统一临床规格§5.2；300有效步后实际离院，不转换角色或产生生活需求",
 	"FAMILY-13":"统一临床规格§4.3；饮水和如厕不阻患者，完成后先真实返房",
-	"FAMILY-14":"统一临床规格§4.3；生活返房时按患者现状继续，不追过期术台",
+	"FAMILY-14":"统一临床规格§4.3；术后按当前陪同状态随机产生需求，返房不追过期术台",
 	"FAMILY-15":"统一临床规格§7.2；出院终止探视和请求，设施与运输安全退出",
 	"FAMILY-16":"统一临床规格§9；换床、重试、夜间及暂停存档保留身份和进度",
-	"FAMILY-17":"统一临床规格§6、8；真实身体与受阻入口合法等待，不缩身或夺医疗位置",
+	"FAMILY-17":"统一临床规格§4、15.2；住院次日、入口等待、实际进房和保存恢复",
 	"FAMILY-18":"统一临床规格§8；停止接诊不取消家属，同意探视仅约束探视者",
-	"FAMILY-19":"统一临床规格§9；双角色、往返和终结不额外收费或无限累积身份"
+	"FAMILY-19":"统一临床规格§9；双角色、往返和终结不额外收费或无限累积身份",
+	"FAMILY-20":"统一临床规格§6；病房暂时无合法站位时在该病房外等待，腾出空间后实际进房"
 }
 
 var _admission_source: Dictionary = {}
@@ -94,7 +95,7 @@ func _compact_failure(c: Dictionary, boundary: String, reason: String) -> Dictio
 	var staff: Array=[]
 	for id: String in ["clin_cover","clin_or_nurse","clin_surgeon","clin_anesthesia"]:
 		var value: Dictionary=c.world.facts.staff.get(id,{})
-		if not value.is_empty(): staff.append({"id":id,"on_shift":value.on_shift,"base_prepared":value.get("base_prepared",false),"ward_id":value.get("ward_id",""),"life_phase":value.get("life_task",{}).get("phase","idle"),"clinical_release":value.has("clinical_release")})
+		if not value.is_empty(): staff.append({"id":id,"on_shift":value.on_shift,"ward_id":value.get("ward_id",""),"life_phase":value.get("life_task",{}).get("phase","idle"),"clinical_release":value.has("clinical_release")})
 	var family: Array=[]
 	for stay: Dictionary in c.world.facts.get("visitors",{}).get("stays",{}).values():
 		if stay.visit_id==c.visit_id: family.append({"purpose":stay.purpose,"phase":stay.phase,"remaining_ticks":stay.remaining_ticks,"life_phase":stay.get("life_task",{}).get("phase",""),"location":c.world.facts.actors[stay.actor_id].location.duplicate(true)})
@@ -176,7 +177,10 @@ func _spatially_forgotten(c: Dictionary, actor_id: String) -> bool:
 	var space: HospitalSpace=c.sim.space
 	if space._actor_index._records.has(actor_id) or space._actor_shapes.has(actor_id): return false
 	var areas: HospitalPublicAreas=space.public_areas
-	return areas._decision_world==null or areas._decision_world.get_ref()!=c.world or not areas._wait_dependencies._actors.has(actor_id)
+	if areas._decision_world==null or areas._decision_world.get_ref()!=c.world: return true
+	areas._observe_wait_dependencies(c.world)
+	var observation: Array=areas._wait_dependencies.resources.get("actor:"+actor_id,{}).get("value",[])
+	return observation.is_empty() or observation[2].kind=="outside"
 
 func _report(t, id: String, checks: Dictionary, details: Dictionary = {}) -> void:
 	details.checks=checks
@@ -188,20 +192,12 @@ func _report(t, id: String, checks: Dictionary, details: Dictionary = {}) -> voi
 # Only absolute timestamps move together; the tested entry/exit still walks.
 func _clock_boundary(c: Dictionary, tick: int, nurse_night: bool = false) -> Dictionary:
 	var facts: Dictionary=c.world.freeze()
-	_shift_ticks(facts,tick-int(facts.sim_tick))
+	_shift_fixture_ticks(facts,tick-int(facts.sim_tick))
 	if nurse_night:
 		facts.staff.clin_cover.schedule=[{"kind":"rest","pools":[],"locked":false},{"kind":"work","pools":["clin_ward"],"locked":false},{"kind":"work","pools":["clin_ward"],"locked":false}]
 	var result: Dictionary=_copy_facts(facts,c.visit_id)
 	print("CASE_INPUT "+JSON.stringify({"boundary":"family_shift_boundary","source_tick":c.world.sim_tick,"start_tick":tick,"nursing_night_coverage":nurse_night}))
 	return result
-
-func _shift_ticks(value: Variant, delta: int) -> void:
-	if value is Dictionary:
-		for key: Variant in value.keys():
-			if (str(key)=="tick" or str(key).ends_with("_tick")) and (value[key] is int or value[key] is float) and int(value[key])>=0: value[key]=int(value[key])+delta
-			else: _shift_ticks(value[key],delta)
-	elif value is Array:
-		for child: Variant in value: _shift_ticks(child,delta)
 
 func _case_01(t) -> void:
 	var c: Dictionary=_context()
@@ -244,11 +240,15 @@ func _case_02(t) -> void:
 			var consent: CommandResult=_command(c,"clinical_visit_consent",{"visit_id":c.visit_id,"allow":false})
 			checks["fresh_command_identity_%d"%roll]=consent.accepted and not _visit(c).visitor_consent and int(c.serial)==serial_before+1 and c.world.facts.command_receipts.size()==receipt_count+1
 			var input: Dictionary=c.world.freeze()
-			input.waiting_life.clocks[c.visit_id].next_need_tick=int(input.sim_tick)
+			var scan: int=ceili(float(_content.balance.patient_behavior.scan_seconds)/WorldState.TICK_SECONDS)
+			input.sim_tick=ceili(float(input.sim_tick)/scan)*scan
+			AmenityInput.set_draws(input,_content,["toilet"])
 			var inpatient: Dictionary=_copy_facts(input,c.visit_id)
 			var actor_before: Dictionary=inpatient.world.facts.actors[_visit(inpatient).actor_id].duplicate(true)
 			var move_before: Dictionary=inpatient.world.facts.moves.get(_visit(inpatient).actor_id,{}).duplicate(true)
+			var rng_before: Dictionary=inpatient.world.facts.rng.amenity.duplicate()
 			inpatient.sim.services.waiting.dispatch(inpatient.world)
+			checks["no_inpatient_draw_%d"%roll]=inpatient.world.facts.rng.amenity==rng_before
 			checks["ward_owns_patient_%d"%roll]=not inpatient.sim.services.waiting._waiting_ticket(inpatient.world,_visit(inpatient)) and not inpatient.world.facts.waiting_life.needs.has(inpatient.visit_id) and not inpatient.world.facts.waiting_life.seats.has(inpatient.visit_id) and inpatient.world.facts.actors[_visit(inpatient).actor_id]==actor_before and inpatient.world.facts.moves.get(_visit(inpatient).actor_id,{})==move_before
 			var called: bool=inpatient.sim.services.waiting.call_patient(inpatient.world,inpatient.visit_id)
 			checks["ward_call_keeps_bed_support_%d"%roll]=called and actor_before.posture=="lying" and inpatient.world.facts.actors[_visit(inpatient).actor_id]==actor_before and not inpatient.world.facts.moves.has(_visit(inpatient).actor_id)
@@ -309,7 +309,8 @@ func _case_06(t) -> void:
 		checks.spatial_and_identity_valid=c.world.validate(_content).is_empty() and c.sim.clinic.validate(c.world).is_empty()
 	_report(t,"FAMILY-06",checks)
 
-func _open_surgery(c: Dictionary) -> bool:
+func _open_surgery(c: Dictionary, next_day: bool = true) -> bool:
+	if next_day: _next_inpatient_day(c)
 	return _command(c,"build_room_open",{"target_id":"clin_or","open_intent":true}).accepted
 
 func _before_start(t, c: Dictionary) -> Dictionary:
@@ -325,12 +326,12 @@ func _or_outside(c: Dictionary, actor_id: String) -> bool:
 	if not c.world.facts.actors.has(actor_id): return false
 	var actor: Dictionary=c.world.facts.actors[actor_id]
 	var table_id: String=""
-	for id: String in c.world.facility_ids("EQ01"): table_id=id; break
+	for id: String in c.world.facility_ids("core:EQ01"): table_id=id; break
 	if table_id.is_empty() or actor.location.kind!="floor": return false
 	return c.sim.clinic.visitors.waiting_scope.allows(c.world,actor_id,table_id,int(actor.location.floor_id),actor.location.cell)
 
 func _returned_from_surgery(t, c: Dictionary, purpose: String = "companion", visitor_clock: Dictionary = {}) -> Dictionary:
-	var trace: Dictionary={"started":false,"actual_or_wait":false,"never_entered_or":true,"kept_original_bed":true,"did_not_leave_early":true,"returned":false,"wake_seen":false}
+	var trace: Dictionary={"started":false,"actual_or_wait":false,"waited_during_surgery":false,"no_new_need_during_surgery":true,"never_entered_or":true,"kept_original_bed":true,"did_not_leave_early":true,"returned":false,"wake_seen":false}
 	var bed_id: String=str(_stay(c).bed_id)
 	for index: int in 3400:
 		var relative: Dictionary=_role(c,purpose)
@@ -341,7 +342,11 @@ func _returned_from_surgery(t, c: Dictionary, purpose: String = "companion", vis
 		trace.wake_seen=trace.wake_seen or not _session(c,"wake").is_empty()
 		if not relative.is_empty():
 			var actor: Dictionary=c.world.facts.actors[relative.actor_id]
-			trace.actual_or_wait=trace.actual_or_wait or _or_outside(c,relative.actor_id)
+			var outside_or: bool=_or_outside(c,relative.actor_id)
+			trace.actual_or_wait=trace.actual_or_wait or outside_or
+			if not _session(c,"surgery").is_empty():
+				trace.waited_during_surgery=trace.waited_during_surgery or (outside_or and relative.phase=="waiting")
+				trace.no_new_need_during_surgery=trace.no_new_need_during_surgery and relative.life_task.is_empty()
 			if actor.location.kind=="floor":
 				var room: Dictionary=c.world.facts.rooms.clin_or
 				if int(actor.location.floor_id)==int(room.floor_id) and c.sim.space.room_contains(room,c.sim.space.body_rectangle(actor)): trace.never_entered_or=false
@@ -353,20 +358,31 @@ func _returned_from_surgery(t, c: Dictionary, purpose: String = "companion", vis
 		if not visitor_clock.is_empty(): _observe_visit_clock(c,visitor_clock)
 		if index%100==99: await t.process_frame
 	trace.bed_id=bed_id
+	if not trace.returned: trace.ward_final = _stay(c).duplicate(true)
 	return trace
 
 func _case_07(t) -> void:
 	var c: Dictionary=await _with_family(t,true,false)
 	var checks: Dictionary={"real_ward_companion":not c.is_empty()}
+	var trace: Dictionary={}
 	if not c.is_empty():
 		var actor_id: String=str(_role(c,"companion").actor_id)
 		_exact_input(c.world,"treatment",0)
 		checks.opened=_open_surgery(c)
-		var trace: Dictionary=await _returned_from_surgery(t,c)
+		checks.surgery_started=await _until(t,c,func()->bool:return not _session(c,"surgery").is_empty() and c.sim.services.waiting.need_check_step(c.world),1600)
+		var companion: Dictionary=_role(c,"companion")
+		var probe: Dictionary=_copy_facts(c.world.freeze(),c.visit_id)
+		AmenityInput.set_draws(probe.world.facts,_content,["water"])
+		var random_before: Dictionary=probe.world.facts.rng.amenity.duplicate()
+		probe.sim.clinic.visitors.dispatch(probe.world)
+		checks.no_draw_during_surgery=probe.world.facts.rng.amenity==random_before
+		trace=await _returned_from_surgery(t,c)
 		checks.actual_tour=trace.started and trace.actual_or_wait and trace.returned and trace.wake_seen
+		checks.waits_outside_during_surgery=trace.waited_during_surgery
+		checks.no_new_need=not companion.is_empty() and trace.no_new_need_during_surgery
 		checks.medical_space=trace.never_entered_or and trace.kept_original_bed
 		checks.same_person_back=await _until(t,c,func()->bool:return not _role(c,"companion").is_empty() and _role(c,"companion").actor_id==actor_id and _inside(c,actor_id),900)
-	_report(t,"FAMILY-07",checks)
+	_report(t,"FAMILY-07",checks,trace)
 
 func _case_08(t) -> void:
 	var c: Dictionary=await _with_family(t,true,false)
@@ -377,7 +393,8 @@ func _case_08(t) -> void:
 		if not boundary.is_empty():
 			for night: bool in [false,true]:
 				var start: Dictionary=_copy_facts(boundary.facts,boundary.visit_id)
-				start=_clock_boundary(start,12000 if night else 11999,true)
+				var day_start: int=start.world.sim_tick/WorldState.TICKS_PER_DAY*WorldState.TICKS_PER_DAY
+				start=_clock_boundary(start,day_start+(12000 if night else 11999),true)
 				for id: String in ["clin_surgeon","clin_anesthesia","clin_or_nurse"]:
 					var staff: Dictionary=start.world.facts.staff[id]
 					staff.schedule=[{"kind":"rest","pools":[],"locked":false},{"kind":"surgery" if staff.role=="doctor" else "work","pools":["clin_or"],"locked":false},{"kind":"surgery" if staff.role=="doctor" else "work","pools":["clin_or"],"locked":false}]
@@ -392,38 +409,54 @@ func _case_08(t) -> void:
 func _case_09(t) -> void:
 	var c: Dictionary=await _with_family(t,true,false)
 	var checks: Dictionary={"real_companion_input":not c.is_empty()}
+	var observations: Dictionary={}
 	if not c.is_empty():
 		c=_clock_boundary(c,11300,true)
 		var actor_id: String=str(_role(c,"companion").actor_id)
 		_exact_input(c.world,"treatment",0)
 		checks.opened=_open_surgery(c)
+		var night_tick: int=c.world.sim_tick/WorldState.TICKS_PER_DAY*WorldState.TICKS_PER_DAY+12000
 		var trace: Dictionary=await _returned_from_surgery(t,c)
-		checks.crossed_night=trace.returned and c.world.sim_tick>=12000 and trace.actual_or_wait and trace.wake_seen
+		checks.crossed_night=trace.returned and c.world.sim_tick>=night_tick and trace.actual_or_wait and trace.wake_seen
 		checks.waited_for_actual_return=trace.did_not_leave_early and c.world.facts.actors[actor_id].location.kind!="outside"
-		checks.departed_after_return=await _until(t,c,func()->bool:return _role(c,"companion").get("phase","")=="outside",1000)
-	_report(t,"FAMILY-09",checks)
+		var returned_tick: int=c.world.sim_tick
+		checks.departed_after_return=await _until(t,c,func()->bool:return _role(c,"companion").get("phase","")=="outside",1200)
+		observations.departure={"ticks_after_return":c.world.sim_tick-returned_tick,"phase":_role(c,"companion").get("phase",""),"location":c.world.facts.actors.get(actor_id,{}).get("location",{}).duplicate(true)}
+	_report(t,"FAMILY-09",checks,observations)
 
 func _case_10(t) -> void:
-	var c: Dictionary=await _admitted(t,false,true,false)
+	var c: Dictionary=await _admitted(t,false,false)
 	var checks: Dictionary={"daily_visitor_input":not c.is_empty()}
 	var observation: Dictionary={}
 	if not c.is_empty():
-		c=_clock_boundary(c,11400,true)
+		var consent: CommandResult=_command(c,"clinical_visit_consent",{"visit_id":c.visit_id,"allow":false})
+		c=_clock_boundary(c,11300,true)
+		checks.opened=consent.accepted and _open_surgery(c)
+		var night_tick: int=c.world.sim_tick/WorldState.TICKS_PER_DAY*WorldState.TICKS_PER_DAY+12000
+		_exact_input(c.world,"arrival",2999)
 		_exact_input(c.world,"treatment",0)
+		var started: bool=await _until(t,c,func()->bool:return not _session(c,"surgery").is_empty(),1600)
+		checks.qualifies_during_surgery=started and _role(c,"ward_visit").is_empty() and _stay(c).get("visitor_intent",false)
+		checks.consent_at_surgery=_command(c,"clinical_visit_consent",{"visit_id":c.visit_id,"allow":true}).accepted
+		checks.actual_entrance_during_surgery=await _until(t,c,func()->bool:return not _role(c,"ward_visit").is_empty() and not _session(c,"surgery").is_empty(),450)
 		var clock: Dictionary={"initial_remaining":int(_role(c,"ward_visit").get("remaining_ticks",300)),"last_remaining":300,"eligible_ticks":0,"consumed_ticks":0,"no_outside_credit":true,"each_eligible_tick_counted":true,"first_credit":{},"first_mismatch":{}}
 		var trace: Dictionary=await _returned_from_surgery(t,c,"ward_visit",clock)
 		var visitor: Dictionary=_role(c,"ward_visit")
 		checks.waited_outside=trace.actual_or_wait and trace.never_entered_or and trace.returned and not visitor.is_empty()
 		observation.patient_return={"tick":c.world.sim_tick,"remaining_ticks":visitor.get("remaining_ticks",-1),"eligible_ticks":clock.eligible_ticks,"consumed_ticks":clock.consumed_ticks}
 		var actor_id: String=str(visitor.get("actor_id",""))
+		var care_started_after_clearance: bool=false
 		for index: int in 1600:
 			if _role(c,"ward_visit").is_empty() and not c.world.facts.actors.has(actor_id): break
 			_tick(c)
+			if not _session(c,"care").is_empty() and c.world.facts.actors.has(actor_id) and _outside(c,actor_id): care_started_after_clearance=true
 			_observe_visit_clock(c,clock)
 			if index%100==99: await t.process_frame
+		checks.care_started_after_clearance=care_started_after_clearance
 		checks.no_travel_credit=clock.initial_remaining==300 and clock.no_outside_credit and clock.each_eligible_tick_counted and int(clock.eligible_ticks)==300 and int(clock.consumed_ticks)==300
-		checks.visits_after_night=not clock.first_credit.is_empty() and int(clock.first_credit.tick)>=12000 and clock.first_credit.ward_phase=="recovery" and int(clock.first_credit.tick)<=int(observation.patient_return.tick)+600
+		checks.visits_after_night=not clock.first_credit.is_empty() and int(clock.first_credit.tick)>=night_tick and clock.first_credit.ward_phase=="recovery" and int(clock.first_credit.tick)<=int(observation.patient_return.tick)+600
 		checks.real_exit=not clock.first_credit.is_empty() and _role(c,"ward_visit").is_empty() and not c.world.facts.actors.has(actor_id)
+		if not checks.real_exit: observation.visit_end=_compact_failure(c,"overnight_visit_exit","夜间探视尚未完成并离院")
 		observation.clock=clock
 	_report(t,"FAMILY-10",checks,observation)
 
@@ -538,6 +571,7 @@ func _unstarted_care_visit(t) -> Dictionary:
 	_exact_input(c.world,"arrival",8000)
 	_tick(c)
 	_command(c,"clinical_visit_consent",{"visit_id":c.visit_id,"allow":false})
+	_next_inpatient_day(c)
 	_exact_input(c.world,"arrival",2999)
 	_exact_input(c.world,"treatment",0)
 	var waking: bool=await _until(t,c,func()->bool:return not _session(c,"wake").is_empty() and int(_session(c,"wake").remaining_ticks)<=10,3000)
@@ -588,26 +622,30 @@ func _case_12(t) -> void:
 		checks.spatial_identity_released=_spatially_forgotten(c,actor_id)
 	_report(t,"FAMILY-12",checks)
 
-func _life_due(c: Dictionary, purpose: String, upstairs_water: bool = false) -> Dictionary:
-	var facts: Dictionary=c.world.freeze()
-	var id: String=str(_role(c,"companion").id)
-	facts.visitors.stays[id].next_need_tick=int(facts.sim_tick)
-	facts.visitors.stays[id].next_purpose=purpose
-	if upstairs_water: facts.facilities.water.floor_id=2
-	return _copy_facts(facts,c.visit_id)
+func _start_family_need(t, c: Dictionary, purpose: String) -> bool:
+	var available: bool=await _until(t,c,func()->bool:
+		var relative: Dictionary=_role(c,"companion")
+		return relative.get("phase","")=="visiting" and relative.life_task.is_empty() and not c.world.facts.moves.has(relative.actor_id) and c.sim.services.waiting.need_check_step(c.world),800)
+	if not available: return false
+	AmenityInput.set_draws(c.world.facts,_content,[purpose])
+	c.sim.clinic.visitors.dispatch(c.world)
+	return _role(c,"companion").life_task.get("purpose","")==purpose
 
 func _case_13(t) -> void:
 	var checks: Dictionary={}
 	for purpose: String in ["water","toilet"]:
 		var c: Dictionary=await _with_family(t,true,false)
 		if c.is_empty(): checks[purpose+"_input"]=false; continue
-		c=_life_due(c,purpose)
-		var using: bool=await _until(t,c,func()->bool:return _role(c,"companion").life_task.get("phase","")=="using",800)
+		_next_inpatient_day(c)
+		var drawn: bool=await _start_family_need(t,c,purpose)
+		var using: bool=drawn and await _until(t,c,func()->bool:
+			var task: Dictionary=_role(c,"companion").life_task
+			return task.get("phase","")=="using" and task.get("purpose","")==purpose,800)
 		checks[purpose+"_actual_use"]=using
 		if not using: continue
 		var actor_id: String=str(_role(c,"companion").actor_id)
 		_exact_input(c.world,"treatment",0)
-		_open_surgery(c)
+		_open_surgery(c,false)
 		var patient_moved_during_use: bool=false
 		var completed: bool=false
 		var visited_ward_first: bool=false
@@ -637,13 +675,14 @@ func _case_14(t) -> void:
 		var wake_boundary: bool=await _until(t,c,func()->bool:return not _session(c,"wake").is_empty() and int(_session(c,"wake").remaining_ticks)<=10,2800)
 		checks.actual_wake_boundary=wake_boundary
 		if wake_boundary:
-			c=_life_due(c,"water")
 			var actor_id: String=str(_role(c,"companion").actor_id)
+			checks.actual_ward_return=await _until(t,c,func()->bool:return _role(c,"companion").phase=="visiting" and _inside(c,actor_id) and _inside(c,_visit(c).actor_id),1400)
+			checks.new_water_need=await _start_family_need(t,c,"water")
 			var completed: bool=false
 			var back_to_current_patient: bool=false
 			for index: int in 1400:
 				var task: Dictionary=_role(c,"companion").life_task
-				completed=completed or task.has("completed_tick")
+				completed=completed or (task.get("purpose","")=="water" and task.has("completed_tick"))
 				if completed and task.is_empty() and _inside(c,actor_id) and _inside(c,_visit(c).actor_id): back_to_current_patient=true; break
 				_tick(c)
 				if index%100==99: await t.process_frame
@@ -655,14 +694,15 @@ func _case_14(t) -> void:
 
 func _case_15(t) -> void:
 	var checks: Dictionary={}
+	var details: Dictionary={}
 	for in_use: bool in [false,true]:
 		var c: Dictionary=await _with_family(t,true,true)
 		if c.is_empty(): checks["input_%s"%in_use]=false; continue
 		var companion_id: String=str(_role(c,"companion").actor_id)
 		var visitor_id: String=str(_role(c,"ward_visit").actor_id)
 		if in_use:
-			c=_life_due(c,"water")
-			if not await _until(t,c,func()->bool:return _role(c,"companion").life_task.get("phase","")=="using",800): checks.water_boundary=false; continue
+			var drawn: bool=await _start_family_need(t,c,"water")
+			if not drawn or not await _until(t,c,func()->bool:return _role(c,"companion").life_task.get("phase","")=="using",800): checks.water_boundary=false; continue
 		var required_ticks: int=int(_role(c,"companion").life_task.get("remaining_ticks",0))
 		var referred: CommandResult=_command(c,"clinical_ward_refer",{"visit_id":c.visit_id})
 		_tick(c)
@@ -691,49 +731,99 @@ func _case_15(t) -> void:
 		var referred: CommandResult=_command(pending,"clinical_ward_refer",{"visit_id":pending.visit_id})
 		_tick(pending)
 		checks.pending_cancelled=referred.accepted and pending.world.facts.visitors.requests.is_empty() and pending.world.facts.visitors.stays.is_empty()
-	# A separate initial hospital has a second-floor water facility. The
-	# companion must really board its lift before the patient is discharged.
-	var two_floor: Dictionary=await _surgery_queue(t,false,true,2)
-	if two_floor.get("before_admission",{}).is_empty(): checks.lift_input=false
-	else:
-		var c: Dictionary=_copy_facts(two_floor.before_admission.facts,two_floor.visit_id)
-		_exact_input(c.world,"arrival",7999)
-		_tick(c)
-		_command(c,"build_room_open",{"target_id":"clin_or","open_intent":false})
-		_exact_input(c.world,"arrival",3000)
-		var entered: bool=await _until(t,c,func()->bool:return not _role(c,"companion").is_empty() and _inside(c,_role(c,"companion").actor_id),1200)
-		checks.lift_family_entry=entered
-		if entered:
-			c=_life_due(c,"water",true)
-			var companion_id: String=str(_role(c,"companion").actor_id)
-			var boarded: bool=await _until(t,c,func()->bool:return c.world.facts.actors[companion_id].location.kind=="transit" and c.world.facts.actors[companion_id].location.connector_id=="clin_lift",800)
-			checks.actual_lift=boarded
-			if boarded:
-				var returning: Dictionary=_copy_facts(c.world.freeze(),c.visit_id)
-				var journey: Dictionary=c.world.facts.moves[companion_id].duplicate(true)
-				var transit: Dictionary=c.world.facts.actors[companion_id].location.duplicate(true)
-				checks.transit_cleanup_rejected=not c.sim.space.forget_actor(c.world,companion_id) and c.world.facts.moves.get(companion_id,{})==journey and c.world.facts.actors[companion_id].location==transit
-				c.sim.clinic.visitors.yield_for_care(c.world,c.visit_id)
-				checks.medical_request_keeps_transit=c.world.facts.moves.get(companion_id,{})==journey and c.world.facts.actors[companion_id].location==transit
-				var referred: CommandResult=_command(c,"clinical_ward_refer",{"visit_id":c.visit_id})
-				_tick(c)
-				checks.no_transit_disappearance=referred.accepted and c.world.facts.actors.has(companion_id)
-				checks.lift_safe_exit=await _until(t,c,func()->bool:return _visit(c).phase=="departed" and not c.world.facts.actors.has(companion_id) and c.world.facts.visitors.stays.is_empty(),1800)
-				checks.lift_departure_spatially_released=_spatially_forgotten(c,companion_id)
-				var inbound_lift: bool=await _until(t,returning,func()->bool:
-					var relative: Dictionary=_role(returning,"companion")
-					return relative.life_task.is_empty() and relative.return_ward_first and returning.world.facts.actors[companion_id].location.kind=="transit" and returning.world.facts.moves.get(companion_id,{}).get("visitor_stay_id","")==relative.id,1500)
-				checks.actual_inbound_family_lift=inbound_lift
-				if inbound_lift:
-					var incoming: Dictionary=returning.world.facts.moves[companion_id].duplicate(true)
-					var cabin: Dictionary=returning.world.facts.actors[companion_id].location.duplicate(true)
-					returning.sim.clinic.visitors.yield_for_care(returning.world,returning.visit_id)
-					checks.inbound_lift_not_retargeted=returning.world.facts.moves.get(companion_id,{})==incoming and returning.world.facts.actors[companion_id].location==cabin
-	_report(t,"FAMILY-15",checks)
+	var upstairs: Dictionary=await _upstairs_ward_input(t)
+	checks.lift_input=not upstairs.is_empty()
+	if not upstairs.is_empty():
+		var boarded: bool=await _until(t,upstairs,func()->bool:
+			var actor: Dictionary=upstairs.world.facts.actors.get(_role(upstairs,"companion").get("actor_id",""),{})
+			return actor.get("location",{}).get("connector_id","")=="clin_lift",1000)
+		checks.actual_inbound_family_lift=boarded
+		if boarded:
+			var companion_id: String=str(_role(upstairs,"companion").actor_id)
+			var from_lift: Dictionary=_copy_facts(upstairs.world.freeze(),upstairs.visit_id)
+			var journey: Dictionary=upstairs.world.facts.moves[companion_id].duplicate(true)
+			var cabin: Dictionary=upstairs.world.facts.actors[companion_id].location.duplicate(true)
+			checks.transit_cleanup_rejected=not upstairs.sim.space.forget_actor(upstairs.world,companion_id) and upstairs.world.facts.moves.get(companion_id,{})==journey and upstairs.world.facts.actors[companion_id].location==cabin
+			upstairs.sim.clinic.visitors.yield_for_care(upstairs.world,upstairs.visit_id)
+			checks.inbound_lift_not_retargeted=upstairs.world.facts.moves.get(companion_id,{})==journey and upstairs.world.facts.actors[companion_id].location==cabin
+			var referred: CommandResult=_command(upstairs,"clinical_ward_refer",{"visit_id":upstairs.visit_id})
+			_tick(upstairs)
+			checks.no_transit_disappearance=referred.accepted and upstairs.world.facts.actors.has(companion_id)
+			checks.lift_safe_exit=await _until(t,upstairs,func()->bool:return _visit(upstairs).phase=="departed" and not upstairs.world.facts.actors.has(companion_id) and upstairs.world.facts.visitors.stays.is_empty(),2200)
+			checks.lift_departure_spatially_released=_spatially_forgotten(upstairs,companion_id)
+			if not checks.lift_safe_exit:
+				details.lift_departure={"family_move":upstairs.world.facts.moves.get(companion_id,{}),"lift":upstairs.world.facts.connectors.clin_lift,"ward":_compact_failure(upstairs,"lift_departure","家属未完成实际离院")}
+			var entered: bool=await _until(t,from_lift,func()->bool:
+				return _inside(from_lift,companion_id) and not from_lift.world.facts.moves.has(companion_id),1200)
+			checks.real_upstairs_ward_entry=entered
+			if not entered:
+				details.lift_arrival={"family_move":from_lift.world.facts.moves.get(companion_id,{}),"lift":from_lift.world.facts.connectors.clin_lift,"ward":_compact_failure(from_lift,"lift_arrival","家属未完成实际进房")}
+			if entered:
+				for purpose: String in ["water","toilet"]:
+					var local_need: Dictionary=_copy_facts(from_lift.world.freeze(),from_lift.visit_id)
+					var started: bool=await _start_family_need(t,local_need,purpose)
+					var kept_floor: bool=true
+					var finished: bool=false
+					for step: int in 600:
+						_tick(local_need)
+						var location: Dictionary=local_need.world.facts.actors[companion_id].location
+						var move: Dictionary=local_need.world.facts.moves.get(companion_id,{})
+						kept_floor=kept_floor and location.kind=="floor" and int(location.floor_id)==2 and int(move.get("target_floor",2))==2
+						var stay: Dictionary=_role(local_need,"companion")
+						kept_floor=kept_floor and not stay.life_task.get("phase","") in ["area_travel","local_travel","using"]
+						finished=started and stay.life_task.is_empty()
+						if finished or not kept_floor: break
+					checks[purpose+"_ends_without_leaving_floor"]=kept_floor and finished
+	_report(t,"FAMILY-15",checks,details)
+
+func _upstairs_ward_input(t) -> Dictionary:
+	var source: Dictionary=await _source(t)
+	if source.is_empty(): return {}
+	var c: Dictionary=_copy_facts(source.facts,source.visit_id)
+	_exact_input(c.world,"arrival",0)
+	_tick(c)
+	if not _stay(c).has("admitted_tick"): return _failed_input(c,"admission","initial ward state missing")
+	var closed: CommandResult=_command(c,"build_room_open",{"target_id":"clin_or","open_intent":false})
+	if not closed.accepted: return _failed_input(c,"hold_surgery",closed.reason)
+	# Declare the independent hospital's ward upstairs before the companion's
+	# first arrival. That arrival, boarding, landing and departure all run live.
+	var world := WorldState.new(c.world.freeze())
+	var ward: Dictionary=world.facts.rooms.clin_ward
+	var ground: Dictionary=ward.duplicate(true)
+	ground.id="clin_ward_empty_ground"
+	world.facts.rooms[ground.id]=ground
+	ward.floor_id=2
+	var doors: Array=[]
+	for door: Dictionary in world.facts.floors.overrides["1"].doors:
+		if door.room_id!=ward.id: continue
+		var upper: Dictionary=door.duplicate(true)
+		upper.id=str(door.id)+"_upper"
+		doors.append(upper)
+		door.room_id=ground.id
+
+	world.facts.floors.completed_top_floor={HospitalSpace.plot_key([1,2]):2}
+	world.facts.floors.overrides["2"]={"plots":[[1,2]],"blocked":[],"wall_edges":BuildGeometry.room_walls(ward),"doors":doors,"paths":[]}
+	# Leave the actual lift approach clear of the dormitory wall and beds.
+	world.facts.connectors["clin_lift"]={"id":"clin_lift","definition_id":"core:VC03","first_floor":1,"last_floor":2,"cell":[56,64],"footprint":[7,7],"rotation":0,"anchor":[56,71],"repair_cell":[63,71],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
+	LiftController.initialize(world.facts.connectors.clin_lift)
+	for actor: Dictionary in world.facts.actors.values():
+		if actor.location.kind!="floor" or int(actor.location.floor_id)!=1 or not c.sim.space.room_contains(ground,c.sim.space.body_rectangle(actor)): continue
+		if world.facts.moves.has(actor.id): return _failed_input(c,"initial_upper_ward","initial occupant already travelling")
+		actor.location.floor_id=2
+	for facility: Dictionary in world.facts.facilities.values():
+		if facility.get("room_id","")==ward.id:
+			facility.floor_id=2
+			if world.facts.adaptations.has(facility.id): world.facts.adaptations[facility.id].floor_id=2
+	var error: String=world.validate(_content)
+	if not error.is_empty(): return _failed_input(c,"initial_upper_ward",error)
+	var upstairs: Dictionary=_copy_facts(world.freeze(),c.visit_id)
+	_exact_input(upstairs.world,"arrival",9999)
+	return upstairs
 
 func _case_16(t) -> void:
 	var c: Dictionary=await _interrupted_visit(t)
 	var checks: Dictionary={"actual_pause_input":not c.is_empty()}
+	var observations: Dictionary={}
 	if not c.is_empty():
 		var ward_id: String=str(_stay(c).id)
 		var actor_id: String=str(_role(c,"companion").actor_id)
@@ -745,7 +835,7 @@ func _case_16(t) -> void:
 		invalid.visitors.stays[_role(c,"ward_visit").id].yield_requested_tick=int(invalid.sim_tick)+1
 		checks.future_medical_request_rejected=not WorldState.new(invalid).validate(_content).is_empty()
 		var other_bed: String=""
-		for id: String in c.world.facility_ids("EQ05"):
+		for id: String in c.world.facility_ids("core:EQ05"):
 			if id!=_stay(c).bed_id: other_bed=id; break
 		var transferred: bool=false
 		for index: int in 500:
@@ -763,9 +853,11 @@ func _case_16(t) -> void:
 	if not retry.is_empty():
 		var original_stay: String=str(_stay(retry).id)
 		var original_actor: String=str(_role(retry,"companion").actor_id)
+		_next_inpatient_day(retry)
+		checks.daily_intent_evaluated=await _until(t,retry,func()->bool:return int(_stay(retry).visitor_day)==retry.world.sim_tick/WorldState.TICKS_PER_DAY,60)
 		var random_after: Dictionary=retry.world.facts.rng.arrival.duplicate(true)
 		_exact_input(retry.world,"treatment",9999)
-		_open_surgery(retry)
+		_open_surgery(retry,false)
 		var first: bool=await _until(t,retry,func()->bool:return _visit(retry).attempt_ids.size()==1,1800)
 		checks.first_failure_frozen=first and not retry.world.facts.attempts[_visit(retry).attempt_ids[0]].result
 		if first:
@@ -776,16 +868,20 @@ func _case_16(t) -> void:
 	var night: Dictionary=await _with_family(t,true,false)
 	checks.night_input=not night.is_empty()
 	if not night.is_empty():
-		night=_clock_boundary(night,11999,true)
+		var day_start: int=night.world.sim_tick/WorldState.TICKS_PER_DAY*WorldState.TICKS_PER_DAY
+		night=_clock_boundary(night,day_start+11999,true)
+		checks.night_boundary_valid=night.world.validate(_content).is_empty()
 		var actor_id: String=str(_role(night,"companion").actor_id)
 		var outside: bool=await _until(t,night,func()->bool:return _role(night,"companion").get("phase","")=="outside",1000)
 		var saved: Dictionary=_roundtrip(night)
 		checks.overnight_binding_saved=outside and saved.get("ok",false) and _stay(night).companion_actor_id==actor_id and night.world.facts.actors[actor_id].location.kind=="outside"
-	_report(t,"FAMILY-16",checks)
+		observations.night={"outside":outside,"saved":saved,"stay":_stay(night).duplicate(true),"companion":_role(night,"companion").duplicate(true),"actor":night.world.facts.actors[actor_id].duplicate(true),"move":night.world.facts.moves.get(actor_id,{}).duplicate(true),"errors":night.get("errors",[]).duplicate(true)}
+	_report(t,"FAMILY-16",checks,observations)
 
 func _case_17(t) -> void:
 	var source: Dictionary=await _source(t)
 	var checks: Dictionary={"legal_admitted_input":not source.is_empty()}
+	var observations: Dictionary={}
 	if not source.is_empty():
 		# Entry is obstructed in the initial copied world, before any relative
 		# participates. Its employee leaves only by the normal office journey.
@@ -802,22 +898,52 @@ func _case_17(t) -> void:
 		_tick(c)
 		checks.light_requests_no_fake_actors=c.world.facts.visitors.requests.size()==2 and c.world.facts.visitors.stays.is_empty()
 		checks.patient_has_real_bed=_stay(c).has("admitted_tick") and _stay(c).phase=="waiting_surgery"
-		_open_surgery(c)
-		var progress: bool=await _until(t,c,func()->bool:return _stay(c).phase=="to_surgery" or not _visit(c).attempt_ids.is_empty(),300)
-		checks.family_not_clinical_gate=progress
+		checks.or_opened=_open_surgery(c,false)
+		_tick(c)
+		var stay_id: String=str(_stay(c).id)
+		var bed_id: String=str(_stay(c).bed_id)
+		var ticket_id: String=str(_visit(c).ticket_id)
+		checks.waits_on_admission_day=_visit(c).waiting_reason=="在原病房等到住院次日再安排手术" and not c.world.facts.preparations.has(c.visit_id)
+		var admitted_tick: int=int(_stay(c).admitted_tick)
+		var day_start: int=(admitted_tick/WorldState.TICKS_PER_DAY+1)*WorldState.TICKS_PER_DAY
+		c=_clock_boundary(c,day_start)
+		_stay(c).admitted_tick=admitted_tick
+		_tick(c)
+		checks.next_day_waits_for_ward_entry=_visit(c).waiting_reason=="等待陪同家属实际进入病房" and not c.world.facts.preparations.has(c.visit_id)
+		observations.next_day={"tick":c.world.sim_tick,"reason":_visit(c).waiting_reason,"phase":_stay(c).get("phase"),"errors":c.errors.duplicate()}
 		var entered: bool=await _until(t,c,func()->bool:return not _role(c,"companion").is_empty(),800)
 		checks.actual_entry_after_clearance=entered
+		if not entered: observations.family_arrival=_compact_failure(c,"after_entrance_clears","未观察到陪同家属实际入院")
 		if entered:
-			var actor: Dictionary=c.world.facts.actors[_role(c,"companion").actor_id]
+			var actor_id: String=str(_role(c,"companion").actor_id)
+			var actor: Dictionary=c.world.facts.actors[actor_id]
 			checks.original_real_body=actor.species_id==c.world.facts.actors[_visit(c).actor_id].species_id and c.sim.space.body(actor)==_content.definition("species",actor.species_id).body
-	_report(t,"FAMILY-17",checks)
+			checks.entrance_alone_does_not_release=not _inside(c,actor_id) and not _stay(c).has("companion_ward_entry_tick") and not c.world.facts.preparations.has(c.visit_id)
+			var in_ward: bool=await _until(t,c,func()->bool:return _stay(c).has("companion_ward_entry_tick"),1200)
+			checks.real_companion_in_ward=in_ward and _inside(c,actor_id) and _stay(c).companion_actor_id==actor_id
+			checks.keeps_waiting_commitment=_stay(c).id==stay_id and _stay(c).bed_id==bed_id and _visit(c).ticket_id==ticket_id and _visit(c).attempt_ids.is_empty()
+			if in_ward:
+				var entry_tick: int=_stay(c).companion_ward_entry_tick
+				var invalid: Dictionary=c.world.freeze()
+				invalid.ward_stays[stay_id].companion_ward_entry_tick=c.world.sim_tick+1
+				checks.future_entry_rejected=WorldState.new(invalid).validate(_content)=="陪同家属首次实际进入病房的记录无效"
+				checks.entry_survives_restore=_roundtrip(c).get("ok",false) and _stay(c).companion_ward_entry_tick==entry_tick
+				checks.surgery_after_both_conditions=await _until(t,c,func()->bool:return not _session(c,"surgery").is_empty(),1400)
+		var alone: Dictionary=_copy_facts(source.facts,source.visit_id)
+		_exact_input(alone.world,"arrival",8000)
+		_tick(alone)
+		_tick(alone)
+		checks.no_companion_still_waits_until_next_day=not _stay(alone).companion_qualified and _visit(alone).waiting_reason=="在原病房等到住院次日再安排手术" and not alone.world.facts.preparations.has(alone.visit_id)
+		_next_inpatient_day(alone)
+		checks.no_companion_surgery_next_day=await _until(t,alone,func()->bool:return not _session(alone,"surgery").is_empty(),1400)
+	_report(t,"FAMILY-17",checks,observations)
 
 func _case_18(t) -> void:
 	var c: Dictionary=await _with_family(t,true,true)
 	var checks: Dictionary={"families_entered_with_intake_closed":not c.is_empty()}
 	if not c.is_empty():
 		var actor_id: String=str(_role(c,"companion").actor_id)
-		var closed: CommandResult=_command(c,"set_intake_open",{"open":false})
+		var closed: CommandResult=_command(c,"arrivals_intake",{"open":false})
 		var anger: float=float(_visit(c).anger)
 		var ledger: Dictionary=c.world.facts.ledger.duplicate(true)
 		var refused: CommandResult=_command(c,"clinical_visit_consent",{"visit_id":c.visit_id,"allow":false})
@@ -860,3 +986,56 @@ func _case_19(t) -> void:
 		checks.terminal_cleanup=referred.accepted and await _until(t,c,func()->bool:return _visit(c).phase=="departed" and c.world.facts.visitors.stays.is_empty() and c.world.facts.visitors.requests.is_empty(),1600)
 		checks.fixed_companion_cache_released=_spatially_forgotten(c,actor_id)
 	_report(t,"FAMILY-19",checks)
+
+func _case_20(t) -> void:
+	var source: Dictionary=await _source(t)
+	if source.is_empty():
+		_report(t,"FAMILY-20",{"legal_admission_source":false})
+		return
+	var c: Dictionary=_copy_facts(source.facts,source.visit_id)
+	_exact_input(c.world,"arrival",7999)
+	_tick(c)
+	var ward: Dictionary=_stay(c)
+	var visitors: HospitalVisitors=c.sim.clinic.visitors
+	# Stop at admission, before dispatch selects the first bedside destination.
+	var entered: bool=ward.has("admitted_tick") and await _until(t,c,func()->bool:
+		return visitors._admit(c.world,_visit(c),{"purpose":"companion","window":""}),1200)
+	if not entered:
+		_report(t,"FAMILY-20",{"companion_entered":false},_compact_failure(c,"first_family_entry","家属未进入入口"))
+		return
+	var relative: Dictionary=_role(c,"companion")
+	var actor_id: String=relative.actor_id
+	var ward_room: Dictionary=c.world.facts.rooms[c.world.facts.facilities[ward.bed_id].room_id]
+	var occupants: Array[String]=[]
+	# Each fixture resident starts on a legal, clear ward cell. The relative
+	# starts at the actual entrance and executes the route under test.
+	for index: int in int(ward_room.size[0])*int(ward_room.size[1]):
+		var point: Dictionary=visitors._bedside(c.world,actor_id,ward)
+		if point.is_empty(): break
+		var body: Dictionary=c.world.facts.actors[actor_id].duplicate(true)
+		body.id="ward_occupant_"+str(index)
+		body.erase("relative_of")
+		body.location={"kind":"floor","floor_id":point.floor_id,"cell":point.cell,"height_m":0.0}
+		c.world.put("actors",body.id,body)
+		c.sim.space.sync_actor(c.world,body.id)
+		occupants.append(body.id)
+	var blocked: bool=not occupants.is_empty() and visitors._bedside(c.world,actor_id,ward).is_empty()
+	var input_error: String=c.world.validate(_content)
+	var arrived: bool=await _until(t,c,func()->bool:
+		var actor: Dictionary=c.world.facts.actors[actor_id]
+		return relative.get("destination",{}).get("kind","")=="ward_outside" and relative.phase=="waiting" and actor.location.kind=="floor" and not c.world.facts.moves.has(actor_id) and visitors.waiting_scope.allows(c.world,actor_id,str(ward.bed_id),int(actor.location.floor_id),actor.location.cell),1000)
+	var position: Dictionary=c.world.facts.actors[actor_id].location.duplicate(true)
+	await _steps(t,c,120)
+	var waited: bool=arrived and position==c.world.facts.actors[actor_id].location and not c.world.facts.moves.has(actor_id) and not ward.has("companion_ward_entry_tick")
+	await _until(t,c,func()->bool:return c.sim.services.waiting.need_check_step(c.world),50)
+	AmenityInput.set_draws(c.world.facts,_content,["toilet"])
+	var random_before: Dictionary=c.world.facts.rng.amenity.duplicate()
+	visitors.dispatch(c.world)
+	var no_need: bool=relative.life_task.is_empty() and c.world.facts.rng.amenity==random_before
+	for id: String in occupants:
+		c.world.facts.actors[id].location={"kind":"outside"}
+		c.sim.space.forget_actor(c.world,id)
+		c.world.erase("actors",id)
+	var admitted: bool=await _until(t,c,func()->bool:return _inside(c,actor_id),1000)
+	var validation: String=c.world.validate(_content)
+	_report(t,"FAMILY-20",{"companion_entered":entered,"ward_full":blocked,"legal_input":input_error.is_empty(),"waited_outside_own_ward":waited,"no_draw_outside_ward":no_need,"entered_ward_after_clearance":admitted and ward.get("companion_actor_id","")==actor_id,"valid_result":validation.is_empty()},{"occupants":occupants.size(),"input_validation":input_error,"settled_position":position,"family":relative.duplicate(true),"validation":validation})

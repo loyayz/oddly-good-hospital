@@ -31,8 +31,8 @@ func _restore(c: Dictionary, content: HospitalContent) -> Dictionary:
 	c.sim.dispose()
 	c.world = restored
 	c.sim = HospitalSimulation.new(c.world,content)
-	c.sim.clinic.experience = null
-	return {"ok":true,"stream_exact":true,"validation":validation}
+	var bound_exact: bool = c.world.freeze()==facts
+	return {"ok":bound_exact,"stream_exact":true,"binding_exact":bound_exact,"validation":validation,"location":c.world.facts.actors.clin_cover.location.duplicate(true),"release":c.world.facts.staff.clin_cover.get("clinical_release",{}).duplicate(true),"move":c.world.facts.moves.get("clin_cover",{}).duplicate(true)}
 
 func _run(t, fixture, mode: String) -> Dictionary:
 	var c: Dictionary = fixture._copy("ward_after_care")
@@ -45,21 +45,18 @@ func _run(t, fixture, mode: String) -> Dictionary:
 	var before: Dictionary = w.facts.actors.clin_cover.location.duplicate(true)
 	var r: Dictionary = {"mode":mode,"initial_tick":w.sim_tick,"initial_validation":w.validate(content),"errors":[],"moved":false,"restored":false,"held_when_blocked":true}
 	var blockers: Array = []
-	if mode in ["old_parking","restored_parking","leave_wait_safe","queued_training","interrupted_base","repeated_exit"]:
-		# Legal owner input from the old release selector, not a fabricated
-		# finished movement. The actor must actually walk and clear the bed.
-		r.cancelled_ground = c.sim.space.cancel_ground_move(w,"clin_cover")
-		w.facts.staff.clin_cover.clinical_release = {"facility_id":bed_id,"visit_id":c.visit_id,"phase":"walking","reason":"","target_floor":1,"target_cell":[45,72]}
-		r.request_reason = c.sim.space.request_move(w,"clin_cover",1,[45,72])
+	# Completed care produced both this typed obligation and its real Move.
+	# Every flow preserves those owners until the production dispatcher releases them.
+	r.initial_release = w.facts.staff.clin_cover.get("clinical_release",{}).duplicate(true)
+	r.initial_move = w.facts.moves.get("clin_cover",{}).duplicate(true)
+	r.current_release_kind = r.initial_release.get("ward",false)==true and r.initial_release.get("facility_id","")==bed_id and r.initial_release.get("visit_id","")==c.visit_id
+	r.current_move_matches = not r.initial_move.is_empty() and not r.initial_move.has("convoy") and r.initial_move.get("members",[]).size()<=1 and int(r.initial_move.get("target_floor",-1))==int(r.initial_release.get("target_floor",-2)) and r.initial_move.get("target_cell",[])==r.initial_release.get("target_cell",[])
+	var original_parking: Array = r.initial_release.get("target_cell",[]).duplicate()
+	if mode=="normal": r.schema_guards = _schema_guards(w,content)
 	if mode=="queued_training":
 		r.training = c.sim.apply(GameCommand.new("ward-release-course",w.hospital_id,w.revision,"train_staff",BusinessPayload.new({"staff_id":"clin_cover","track":"care","queue_without_desk":true}))).to_record()
 		r.training_job = w.facts.staff.clin_cover.training_job_id
 		if not str(r.training_job).is_empty(): r.training_remaining=w.facts.training_jobs[r.training_job].remaining_work_milli
-	if mode=="interrupted_base":
-		# Legal critical boundary: urgent care retained this unfinished base
-		# preparation. Its remainder is not an active competing movement.
-		w.facts.staff.clin_cover.base_prepared=false
-		w.facts.staff.clin_cover.base_task={"phase":"working","facility_id":"clin_ward_2","remaining_ticks":23,"queue_tick":w.sim_tick-60}
 	if mode=="leave_wait_safe":
 		r.leave = c.sim.apply(GameCommand.new("ward-release-leave",w.hospital_id,w.revision,"plan_leave",BusinessPayload.new({"staff_id":"clin_cover","days":1,"start":"now"}))).to_record()
 	if mode=="no_safe_parking":
@@ -73,7 +70,6 @@ func _run(t, fixture, mode: String) -> Dictionary:
 				for region: Array in reservation.regions: clear=clear and not body.intersects(Rect2(region[0],region[1],region[2],region[3]).grow(1.0),false)
 				if clear: blockers.append([x,y])
 		w.facts.floors.overrides["1"].blocked.append_array(blockers)
-		w.facts.staff.clin_cover.clinical_release = {"facility_id":bed_id,"visit_id":c.visit_id,"phase":"seek","reason":"","ward":true}
 		w.touch(); c.sim.space.finish_boundary(w)
 		r.blockers = blockers.size()
 		r.blocked_validation = w.validate(content)
@@ -87,14 +83,17 @@ func _run(t, fixture, mode: String) -> Dictionary:
 	r.other_unchanged = w.facts.actors.clin_or_nurse==original_other
 	var release_seen: bool = w.facts.staff.clin_cover.has("clinical_release")
 	var changed_target: bool = false
-	r.target_occupied_seen=false
+	var blocked_retry: int = -1
 	r.last_parking_target=[]
 	r.release_owner_kept=true
 	for i: int in 400:
 		if mode=="no_safe_parking" and i==20:
 			for cell: Array in blockers: w.facts.floors.overrides["1"].blocked.erase(cell)
 			w.touch();c.sim.space.finish_boundary(w)
-		c.sim.step()
+		var tick: int = w.sim_tick
+		var result: TickResult = c.sim.step()
+		if result==null or w.sim_tick!=tick+1:
+			r.errors.append({"incomplete_step":tick,"actual_tick":w.sim_tick});break
 		r.moved = r.moved or w.facts.actors.clin_cover.location!=before
 		var overlap: Array = _overlap(c)
 		if not overlap.is_empty(): r.errors.append({"overlap":overlap,"tick":w.sim_tick});break
@@ -103,9 +102,13 @@ func _run(t, fixture, mode: String) -> Dictionary:
 		var release: Dictionary = w.facts.staff.clin_cover.get("clinical_release",{})
 		if not release.is_empty(): r.release_owner_kept=r.release_owner_kept and release.facility_id==bed_id and release.visit_id==c.visit_id
 		if not release.is_empty() and release.has("target_cell"): r.last_parking_target=release.target_cell.duplicate()
-		changed_target = changed_target or not release.is_empty() and release.get("target_cell",[45,72])!=[45,72]
-		if mode=="no_safe_parking" and i<20: r.held_when_blocked=r.held_when_blocked and not release.is_empty() and not _clear_buffer(c,reservation)
-		if not r.restored and (mode=="restored_parking" and i==8):
+		changed_target = changed_target or not original_parking.is_empty() and not release.is_empty() and release.get("target_cell",original_parking)!=original_parking
+		if mode=="no_safe_parking" and i<20:
+			var retry: int = int(release.get("retry_tick",-1))
+			if i==0: blocked_retry = retry
+			r.held_when_blocked = r.held_when_blocked and not release.is_empty() and not _clear_buffer(c,reservation) and retry==blocked_retry and retry>w.sim_tick
+		if not r.restored and mode=="current_restore" and r.moved and not release.is_empty() and w.facts.moves.has("clin_cover"):
+			r.restore_boundary = {"tick":w.sim_tick,"location":w.facts.actors.clin_cover.location.duplicate(true),"release":release.duplicate(true),"move":w.facts.moves.clin_cover.duplicate(true)}
 			r.restore=_restore(c,content);w=c.world;r.restored=r.restore.ok
 			if not r.restored: r.errors.append({"restore":r.restore});break
 		if release_seen and release.is_empty() and (mode=="leave_wait_safe" or not w.facts.moves.has("clin_cover")):
@@ -118,25 +121,74 @@ func _run(t, fixture, mode: String) -> Dictionary:
 	r.schedule_unchanged = w.facts.staff.clin_cover.schedule==original_schedule
 	r.changed_target = changed_target
 	r.final_validation = w.validate(content)
-	r.passed = r.initial_validation.is_empty() and r.errors.is_empty() and r.moved and r.get("completed",false) and r.get("clear_buffer",false) and r.schedule_unchanged and r.release_owner_kept and r.held_when_blocked and r.final_validation.is_empty()
-	if not mode in ["leave_wait_safe","interrupted_base"]: r.passed=r.passed and r.other_unchanged
+	r.passed = r.current_release_kind and r.current_move_matches and r.initial_validation.is_empty() and r.errors.is_empty() and r.moved and r.get("completed",false) and r.get("clear_buffer",false) and r.schedule_unchanged and r.release_owner_kept and r.held_when_blocked and r.final_validation.is_empty()
+	if mode!="leave_wait_safe": r.passed=r.passed and r.other_unchanged
 	if mode=="repeated_exit": r.passed=r.passed and r.same_target and r.same_move
-	if mode=="restored_parking": r.passed=r.passed and r.restored
+	if mode=="current_restore": r.passed=r.passed and r.restored
 	if mode=="leave_wait_safe": r.passed=r.passed and r.leave.accepted
 	if mode=="queued_training":
 		r.training_preserved = not str(r.training_job).is_empty() and w.facts.staff.clin_cover.training_job_id==r.training_job and w.facts.training_jobs[r.training_job].remaining_work_milli==r.training_remaining
 		r.passed=r.passed and r.training.accepted and r.training_preserved
-	if mode=="interrupted_base":
-		r.base_preserved=int(w.facts.staff.clin_cover.get("base_task",{}).get("remaining_ticks",-1))==23
-		r.passed=r.passed and r.base_preserved
-	if mode=="no_safe_parking": r.passed=r.passed and r.blockers>0 and r.blocked_validation.is_empty()
+	if mode=="no_safe_parking": r.passed=r.passed and r.cancelled_ground and r.blockers>0 and r.blocked_validation.is_empty()
+	if mode=="normal": r.passed=r.passed and r.schema_guards.ok
 	c.sim.dispose()
 	return r
+
+# Independent legal-world copies exercise shape validation only, not movement.
+func _schema_guards(world: WorldState, content: HospitalContent) -> Dictionary:
+	var source: Dictionary = world.freeze()
+	var release: Dictionary = world.facts.staff.clin_cover.get("clinical_release",{})
+	var checks: Dictionary = {"current_valid":world.validate(content).is_empty(),"actual_typed_parking":release.get("ward",false)==true and release.has("target_floor") and release.has("target_cell")}
+	if not checks.actual_typed_parking: return {"ok":false,"checks":checks,"release":release.duplicate(true)}
+	var rows: Dictionary = {}
+	for field: String in ["ward","target_floor","target_cell"]:
+		var row: Dictionary = release.duplicate(true)
+		row.erase(field)
+		rows["missing_"+field] = {"release":row,"valid":false}
+	var wrong_kinds: Dictionary = {"null":null,"text":"ward","integer":1,"array":[],"dictionary":{},"false_with_target":false}
+	for name: String in wrong_kinds:
+		var row: Dictionary = release.duplicate(true)
+		row.ward = wrong_kinds[name]
+		rows["ward_"+name] = {"release":row,"valid":false}
+	for value: Variant in [0,-1,0.5,"1"]:
+		var row: Dictionary = release.duplicate(true)
+		row.target_floor = value
+		rows["floor_"+str(value)+"_"+str(typeof(value))] = {"release":row,"valid":false}
+	for value: Variant in [null,[],[0],[0,0,0],["invalid",0]]:
+		var row: Dictionary = release.duplicate(true)
+		row.target_cell = value
+		rows["cell_"+str(value)] = {"release":row,"valid":false}
+	var generic: Dictionary = {"facility_id":release.facility_id,"visit_id":release.visit_id,"phase":"seek","reason":""}
+	rows.current_generic_eq05 = {"release":generic,"valid":true}
+	var pending: Dictionary = generic.duplicate(true)
+	pending.ward = true
+	rows.pending_ward = {"release":pending,"valid":true}
+	var numeric: Dictionary = release.duplicate(true)
+	numeric.target_floor = float(numeric.target_floor)
+	numeric.target_cell = [float(numeric.target_cell[0]),float(numeric.target_cell[1])]
+	rows.current_numeric_coordinates = {"release":numeric,"valid":true}
+	var other_facility: String = ""
+	for id: String in source.facilities:
+		if source.facilities[id].definition_id!="core:EQ05": other_facility=id;break
+	checks.non_bed_fixture = not other_facility.is_empty()
+	var non_bed: Dictionary = release.duplicate(true)
+	non_bed.facility_id = other_facility
+	rows.ward_requires_bed = {"release":non_bed,"valid":false}
+	var results: Dictionary = {}
+	for name: String in rows:
+		var copy: WorldState = WorldState.new(source.duplicate(true))
+		copy.facts.staff.clin_cover.clinical_release = rows[name].release.duplicate(true)
+		var before: Dictionary = copy.freeze()
+		var error: String = copy.validate(content)
+		checks[name] = error.is_empty()==bool(rows[name].valid) and copy.freeze()==before
+		results[name] = {"expected_valid":rows[name].valid,"error":error,"readonly":copy.freeze()==before}
+	checks.source_readonly = world.freeze()==source
+	return {"ok":not checks.values().has(false),"checks":checks,"results":results}
 
 func run_case(t, fixture) -> void:
 	var results: Dictionary = {}
 	var passed: bool = true
-	for mode: String in ["normal","old_parking","restored_parking","leave_wait_safe","no_safe_parking","queued_training","interrupted_base","repeated_exit"]:
+	for mode: String in ["normal","current_restore","leave_wait_safe","no_safe_parking","queued_training","repeated_exit"]:
 		results[mode] = await _run(t,fixture,mode)
 		passed = passed and results[mode].passed
 	t.check("CLIN-37",passed,results)

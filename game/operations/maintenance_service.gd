@@ -4,13 +4,28 @@ extends RefCounted
 # Clinical owners do not change during one maintenance observation. Adaptation,
 # placement and contractor state are still read live by EquipmentUse.query.
 var _clinical_uses: Variant = null
+var _clinical_scope: bool = false
+var _checks_world: WeakRef
+var _checks_equipment: Dictionary = {}
+var _wear_day: int = -1
+var _policy_id: String = ""
+var _auto_checks: Dictionary = {}
+var _pending_failures: Dictionary = {}
+var _equipment_order: Dictionary = {}
+var _contractor_world: WeakRef
+var _leaving_contractors: Dictionary = {}
 
 var content: HospitalContent
 var space: HospitalSpace
 var finance: RefCounted
+var remodel: HospitalRemodel
 var _maintained_ids: Dictionary = {}
 var _class_registry: WeakRef
 var _classes: Dictionary = {}
+var _equipment_facts: Dictionary = {}
+var _equipment_basis: Array = []
+var _equipment_view: Dictionary = {}
+var _initialized_equipment: Dictionary = {}
 
 func _init(database: HospitalContent, geometry: HospitalSpace) -> void:
 	content = database
@@ -23,11 +38,13 @@ func ensure(world: WorldState, equipment: Variant = null) -> void:
 			"pinned_job_id":"","next_scan_tick":(world.sim_tick/(int(content.balance.equipment.scan_seconds)*10)+1)*int(content.balance.equipment.scan_seconds)*10}
 	if not world.facts.maintenance.has("contractors"):
 		world.facts.maintenance.contractors = {}
-	for item: Dictionary in (_equipment(world) if equipment==null else equipment).values():
+	var items: Dictionary = _equipment(world) if equipment==null else equipment
+	for item: Dictionary in items.values():
 		if not item.has("condition"):
 			item.condition = float(content.balance.equipment.restored_condition)
 		if not item.has("failed"):
 			item.failed = false
+			world.fact_record_changed("facility_availability",str(item.id))
 		if not item.has("pending_failure"):
 			item.pending_failure = false
 		if not item.has("last_wear_day"):
@@ -36,11 +53,15 @@ func ensure(world: WorldState, equipment: Variant = null) -> void:
 			item.repair_grace_until = 0
 		if not item.has("maintenance_order_id"):
 			item.maintenance_order_id = ""
+	_initialized_equipment = items
 
 func worked_staff() -> Dictionary:
 	return {}
 
 func _equipment(world: WorldState) -> Dictionary:
+	var stock: Dictionary = world.facts.inventory.get("build_items",{})
+	var basis: Array = [world.get_instance_id(),world.fact_revision("facilities"),world.fact_revision("connectors"),world.fact_revision("inventory"),world.facts.facilities.size(),world.facts.connectors.size(),stock.size()]
+	if is_same(_equipment_facts,world.facts) and basis==_equipment_basis: return _equipment_view
 	var result: Dictionary = {}
 	var facility_ids: Array = []
 	for definition_id: String in _maintained_ids:
@@ -53,11 +74,15 @@ func _equipment(world: WorldState) -> Dictionary:
 		var item: Dictionary = world.facts.connectors[id]
 		if _maintained_ids.has(item.definition_id):
 			result[id] = item
-	for id: String in world.facts.inventory.get("build_items",{}):
-		var item: Dictionary = world.facts.inventory.build_items[id]
+	for id: String in stock:
+		var item: Dictionary = stock[id]
 		if _maintained_ids.has(item.definition_id):
 			result[id] = item
-	return result
+	result.make_read_only()
+	_equipment_facts = world.facts
+	_equipment_basis = basis
+	_equipment_view = result
+	return _equipment_view
 
 func _class(item: Dictionary) -> Dictionary:
 	if _class_registry==null or _class_registry.get_ref()!=content.registry:
@@ -76,10 +101,23 @@ func _class(item: Dictionary) -> Dictionary:
 
 func boundaries(world: WorldState) -> void:
 	var equipment: Dictionary = _equipment(world)
-	ensure(world,equipment)
-	_clinical_uses = HospitalClinic.equipment_uses(world)
+	if not is_same(_initialized_equipment,equipment): ensure(world,equipment)
+	_clinical_scope = true
+	_clinical_uses = null
 	var day: int = world.sim_tick/WorldState.TICKS_PER_DAY
-	for id: String in equipment:
+	var state: Dictionary = world.facts.maintenance
+	var rebound: bool = _checks_world==null or _checks_world.get_ref()!=world or not is_same(_checks_equipment,equipment)
+	if rebound:
+		_checks_world = weakref(world)
+		_checks_equipment = equipment
+		_auto_checks.clear()
+		_pending_failures.clear()
+		_equipment_order.clear()
+		for id: String in equipment: _equipment_order[id] = _equipment_order.size()
+	var all_due: bool = rebound or _wear_day!=day or _policy_id!=str(state.policy_id)
+	var changed: Array = world.pending_fact_ids("maintenance_condition","equipment_condition",equipment,self)
+	var wear_ids: Array = equipment.keys() if all_due else _pending_failures.keys()
+	for id: String in wear_ids:
 		var item: Dictionary = equipment[id]
 		if _in_inventory(world,id):
 			continue
@@ -90,10 +128,15 @@ func boundaries(world: WorldState) -> void:
 		if day>int(item.last_wear_day):
 			item.condition = maxf(0.0,float(item.condition)-float(category.wear_per_day)*(day-int(item.last_wear_day)))
 			item.last_wear_day = day
+			changed.append(id)
 		if item.pending_failure and _safe_free(world,id):
 			item.failed = true
+			world.fact_record_changed("facility_availability",str(item.id))
 			item.pending_failure = false
-	var state: Dictionary = world.facts.maintenance
+			_pending_failures.erase(id)
+			changed.append(id)
+	_wear_day = day
+	_policy_id = str(state.policy_id)
 	if world.sim_tick>=int(state.next_scan_tick):
 		state.next_scan_tick = world.sim_tick+int(content.balance.equipment.scan_seconds)*10
 		for id: String in equipment:
@@ -111,11 +154,26 @@ func boundaries(world: WorldState) -> void:
 			item.last_fault_roll_tick = world.sim_tick
 			if world.draw("equipment",10000)<int(category.base_failure_bp)*multiplier:
 				item.pending_failure = true
+				world.fact_record_changed("facility_availability",id)
+				_pending_failures[id] = true
+				changed.append(id)
 				if _safe_free(world,id):
 					item.failed = true
+					world.fact_record_changed("facility_availability",str(item.id))
 					item.pending_failure = false
+					_pending_failures.erase(id)
 	var threshold: float = float(content.balance.maintenance_dispatch.auto_thresholds[state.policy_id])
-	for id: String in equipment:
+	if all_due: changed = equipment.keys()
+	for id: String in changed:
+		if not equipment.has(id): continue
+		var item: Dictionary = equipment[id]
+		if item.pending_failure: _pending_failures[id] = true
+		else: _pending_failures.erase(id)
+		if item.failed or item.pending_failure or float(item.condition)<=threshold or not str(item.maintenance_order_id).is_empty(): _auto_checks[id] = true
+		else: _auto_checks.erase(id)
+	var check_ids: Array = _auto_checks.keys()
+	check_ids.sort_custom(func(a: String,b: String)->bool: return int(_equipment_order[a])<int(_equipment_order[b]))
+	for id: String in check_ids:
 		var item: Dictionary = equipment[id]
 		if _in_inventory(world,id):
 			continue
@@ -130,14 +188,18 @@ func boundaries(world: WorldState) -> void:
 			if job.kind=="maintenance" and not job.started and job.automatic:
 				_release(world,job)
 				job.phase = "cancelled"
+				world.operation_records_changed("maintenance","jobs")
 				item.maintenance_order_id = ""
+				_auto_checks.erase(id)
 	for job_id: String in world.active_operation_ids("maintenance","jobs",["completed","cancelled"]):
 		var job: Dictionary = state.jobs[job_id]
 		if not equipment.has(job.facility_id) and job.phase not in ["completed","cancelled"]:
 			_release(world,job)
 			job.phase = "cancelled"
+			world.operation_records_changed("maintenance","jobs")
 
 	_clinical_uses = null
+	_clinical_scope = false
 
 func _ensure_job(world: WorldState, item: Dictionary, kind: String, automatic: bool) -> Dictionary:
 	var jobs: Dictionary = world.facts.maintenance.jobs
@@ -176,12 +238,20 @@ func service_quote(world: WorldState, facility_id: String) -> Dictionary:
 	return {"ok":true,"reason":"实际到场开工时支付服务费；不收招聘费、日薪或额外上门费","kind":kind,"cost":cost,
 		"remaining_milli":int(job.remaining_milli) if not job.is_empty() else int(category.repair_seconds if kind=="repair" else category.maintenance_seconds)*1000}
 
+func upgrade_preparation(world: WorldState, facility_id: String) -> Dictionary:
+	for id: String in world.active_operation_ids("remodels","",["applied","cancelled"],false,"state"):
+		var order: Dictionary = world.facts.remodels[id]
+		if order.has("upgrade_level") and order.member_ids==[facility_id]: return order
+	return {}
+
 func upgrade_quote(world: WorldState, payload: Dictionary) -> Dictionary:
 	var id: String = str(payload.get("facility_id",""))
 	var item: Dictionary = world.facts.facilities.get(id,{})
 	var reason: String = ""
 	var stages: Array = []
 	var total: int = 0
+	var preparation_id: String = str(payload.get("preparation_id",""))
+	var preparation: Dictionary = world.facts.get("remodels",{}).get(preparation_id,{})
 	if item.is_empty() or not _upgradable(item):
 		reason = "该设施没有医疗主体升级"
 	elif item.get("borrowed",false) or item.get("ownership","")=="borrowed":
@@ -190,11 +260,16 @@ func upgrade_quote(world: WorldState, payload: Dictionary) -> Dictionary:
 		reason = "设备已有未完成升级"
 	elif item.get("remodel_id","")!="" or item.get("location","floor")=="inventory":
 		reason = "设备须先完成改建并实际放置"
+	elif not preparation_id.is_empty() and (preparation.get("state","")!="preparing" or preparation.get("member_ids",[])!=[id] or not preparation.has("upgrade_level")):
+		reason = "原升级准备已经改变，请刷新"
+	elif HospitalRemodel.blocked(world,id) and preparation.is_empty():
+		reason = "设备正在等待安全准备，须确认原准备"
 	else:
 		var current: int = int(item.get("upgrade_level",item.get("grade",0)))
 		var target: int = int(payload.get("target_level",current+1))
 		if target<=current or target>2:
 			reason = "升级必须包含下一未完成等级"
+		if not preparation.is_empty() and target!=int(preparation.upgrade_level): reason = "升级目标与原准备不同，请刷新"
 		for level: int in range(current+1,target+1):
 			var tier: Dictionary = {}
 			for candidate: Dictionary in content.catalog.upgrade_tiers:
@@ -212,6 +287,7 @@ func upgrade_quote(world: WorldState, payload: Dictionary) -> Dictionary:
 		reason = "升级材料报价已经改变"
 	if reason.is_empty() and world.facts.mode!="creative" and HospitalLedger.balance(world)<total:
 		reason = "升级材料资金不足"
+	if reason.is_empty() and not preparation.is_empty(): reason = remodel._waiting(world,preparation)
 	if reason.is_empty() and not _any_repair_position(world,item):
 		reason = "缺少真实合法维修操作位"
 	return {"ok":reason.is_empty(),"reason":reason,"facility_id":id,"stages":stages,"cost":total,
@@ -227,7 +303,7 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 			if not content.balance.maintenance_dispatch.auto_thresholds.has(policy):
 				return _reject(world,"保养策略不存在")
 			state.policy_id = policy
-			world.touch()
+			world.touch(false)
 			return CommandResult.new(true,"applied","",[],world.revision)
 		"maintenance_order":
 			var quote: Dictionary = service_quote(world,str(payload.get("facility_id","")))
@@ -239,14 +315,14 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 			if not item.failed and not item.pending_failure and float(item.condition)>float(content.balance.maintenance_dispatch.manual_threshold):
 				return _reject(world,"完好设备不能反复保养")
 			var job: Dictionary = _ensure_job(world,item,"repair" if item.failed or item.pending_failure else "maintenance",false)
-			world.touch()
+			world.touch(false)
 			return CommandResult.new(true,"applied","",[job.id],world.revision)
 		"maintenance_pin":
 			var id: String = str(payload.get("job_id",""))
 			if not id.is_empty() and not state.jobs.has(id):
 				return _reject(world,"维护工单不存在")
 			state.pinned_job_id = id
-			world.touch()
+			world.touch(false)
 			return CommandResult.new(true,"applied","",[id],world.revision)
 		"maintenance_pause", "maintenance_resume", "maintenance_cancel":
 			var id: String = str(payload.get("job_id",""))
@@ -267,32 +343,14 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 				job.paused = kind=="maintenance_pause"
 				if job.paused:
 					_release(world,job)
-			world.touch()
+			world.touch(false)
 			return CommandResult.new(true,"applied","",[id],world.revision)
-		"machine_upgrade", "upgrade_order":
+		"machine_upgrade":
 			var quote: Dictionary = upgrade_quote(world,payload)
 			if not quote.ok:
 				return _reject(world,quote.reason)
-			var id: String = "upgrade_%08d" % (int(world.facts.entity_next)+1)
-			var hospital_paid: int = mini(HospitalLedger.balance(world),int(quote.cost)) if world.facts.mode=="creative" else int(quote.cost)
-			var payment: CommandResult = HospitalLedger.post(world,LedgerEntry.new(id,"upgrade_material",-hospital_paid))
-			if not payment.accepted:
-				return payment
-			world.new_id("upgrade")
-			var remaining_paid: int = hospital_paid
-			var total_work: int = 0
-			for stage: Dictionary in quote.stages:
-				stage.hospital_paid = mini(remaining_paid,int(stage.price))
-				stage.direct_paid = int(stage.price)-int(stage.hospital_paid)
-				remaining_paid -= int(stage.hospital_paid)
-				total_work += int(stage.total_milli)
-			state.upgrades[id] = {"id":id,"facility_id":quote.facility_id,"stages":quote.stages,"created_tick":world.sim_tick,
-				"cost":quote.cost,"hospital_paid":hospital_paid,"direct_paid":int(quote.cost)-hospital_paid,"refunded":0,"phase":"queued","paused":false,
-				"worker_id":"","work_cell":[],"reason":"已购买升级施工，等待安全释放设备并安排上门",
-				"remaining_milli":total_work,"worker_rate":1.0,"contributions":{}}
-			world.facts.facilities[quote.facility_id].upgrading_block = true
-			world.touch()
-			return CommandResult.new(true,"applied","",[id,quote.facility_id],world.revision)
+			quote.preparation_id = str(payload.get("preparation_id",""))
+			return _order_upgrade(world,quote)
 		"upgrade_pause", "upgrade_resume", "upgrade_cancel", "upgrade_abandon":
 			var id: String = str(payload.get("order_id",""))
 			if not state.upgrades.has(id):
@@ -318,11 +376,12 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 				var item: Dictionary = _equipment(world).get(order.facility_id,{})
 				if not item.is_empty():
 					item.upgrading_block = false
+					world.fact_record_changed("facility_availability",str(item.id))
 			else:
 				order.paused = kind=="upgrade_pause"
 				if order.paused:
 					_release(world,order)
-			world.touch()
+			world.touch(false)
 			return CommandResult.new(true,"applied","",[id],world.revision)
 	return _reject(world,"未知设备维护操作")
 
@@ -331,7 +390,8 @@ func dispatch(world: WorldState) -> void:
 	var jobs: Array = world.active_operation_ids("maintenance","jobs",["completed","cancelled"])
 	var upgrades: Array = world.active_operation_ids("maintenance","upgrades",["completed","cancelled"])
 	if jobs.is_empty() and upgrades.is_empty(): return
-	_clinical_uses = HospitalClinic.equipment_uses(world)
+	_clinical_scope = true
+	_clinical_uses = null
 	var equipment: Dictionary = _equipment(world)
 	var candidates: Array = []
 	for id: String in jobs:
@@ -382,12 +442,14 @@ func dispatch(world: WorldState) -> void:
 		_admit_worker(world,job,item)
 
 	_clinical_uses = null
+	_clinical_scope = false
 
 func advance(world: WorldState) -> void:
 	var jobs: Array = world.active_operation_ids("maintenance","jobs",["completed","cancelled"],true)
 	var upgrades: Array = world.active_operation_ids("maintenance","upgrades",["completed","cancelled"],true)
 	if jobs.is_empty() and upgrades.is_empty(): return
-	_clinical_uses = HospitalClinic.equipment_uses(world)
+	_clinical_scope = true
+	_clinical_uses = null
 	var equipment: Dictionary = _equipment(world)
 	for id: String in jobs:
 		var job: Dictionary = world.facts.maintenance.jobs[id]
@@ -425,7 +487,9 @@ func advance(world: WorldState) -> void:
 		_contribute(job,str(job.worker_id),amount)
 		if int(job.remaining_milli)==0:
 			item.condition = float(content.balance.equipment.restored_condition)
+			world.fact_record_changed("equipment_condition",str(item.id))
 			item.failed = false
+			world.fact_record_changed("facility_availability",str(item.id))
 			item.pending_failure = false
 			item.maintenance_block = false
 			item.repair_grace_until = world.sim_tick+int(content.balance.equipment.post_repair_grace_seconds)*10
@@ -433,6 +497,7 @@ func advance(world: WorldState) -> void:
 			_receipt(world,"repair_completed" if job.kind=="repair" else "maintenance_completed",str(job.id),job.contributions,int(job.total_milli),str(item.id))
 			_release(world,job)
 			job.phase = "completed"
+			world.operation_records_changed("maintenance","jobs")
 	for id: String in upgrades:
 		var order: Dictionary = world.facts.maintenance.upgrades[id]
 		if str(order.worker_id).is_empty() or order.paused or order.phase in ["completed","cancelled","inventory"] or not equipment.has(order.facility_id) or _in_inventory(world,str(order.facility_id)) or world.sim_tick<int(order.get("resume_not_before_tick",0)):
@@ -453,6 +518,7 @@ func advance(world: WorldState) -> void:
 		if order.phase!="working" or stage.get("rate_worker_id","")!=order.worker_id:
 			order.worker_rate = _work_rate(world,str(order.worker_id),"machine_upgrade")
 			stage.rate_worker_id = order.worker_id
+		if order.phase!="working": world.fact_record_changed("environment_sources",str(order.id))
 		order.phase = "working"
 		order.reason = ""
 		var amount: int = mini(roundi(100.0*float(order.worker_rate)),int(stage.remaining_milli))
@@ -469,26 +535,30 @@ func advance(world: WorldState) -> void:
 			if _current_stage(order).is_empty():
 				_release(world,order)
 				order.phase = "completed"
+				world.operation_records_changed("maintenance","upgrades")
 				item.upgrading_block = false
+				world.fact_record_changed("facility_availability",str(item.id))
 
 	_clinical_uses = null
+	_clinical_scope = false
 
 func _arrived(world: WorldState, job: Dictionary, item: Dictionary) -> bool:
 	if not _worker_ready(world,str(job.worker_id),str(job.id)) or not _safe_free(world,str(item.id)):
 		_release(world,job)
 		return false
 	var id: String = str(job.worker_id)
-	if space.at(world,id,int(job.work_floor),job.work_cell) and not world.facts.moves.has(id):
-		return space.static_reason(world,world.facts.actors[id],int(job.work_floor),Vector2i(int(job.work_cell[0]),int(job.work_cell[1]))).is_empty()
-	# An issued journey owns obstacle checks and replanning. Do not quote or
-	# replace it every work tick, including a real transit or evacuation segment.
-	if world.facts.moves.has(id): return false
-	var route: Dictionary = space.route_cost(world,id,int(job.work_floor),job.work_cell)
-	if not route.ok:
-		job.reason = str(route.get("reason","维修路线被挡住"))
-		return false
-	space.request_move(world,id,int(job.work_floor),job.work_cell)
 	var movement: Dictionary = world.facts.moves.get(id,{})
+	if not movement.is_empty():
+		var waiting: String = str(movement.get("waiting_reason",""))
+		job.reason = "上门维修员正沿实际路线到场" if waiting.is_empty() else waiting
+		return false
+	if space.at(world,id,int(job.work_floor),job.work_cell):
+		return space.static_reason(world,world.facts.actors[id],int(job.work_floor),Vector2i(int(job.work_cell[0]),int(job.work_cell[1]))).is_empty()
+	var reason: String = space.request_move(world,id,int(job.work_floor),job.work_cell)
+	if not reason.is_empty():
+		job.reason = reason
+		return false
+	movement = world.facts.moves.get(id,{})
 	if movement.get("target_floor",-1)==int(job.work_floor) and movement.get("target_cell",[])==job.work_cell and str(movement.get("owner_job_id",str(job.id)))==str(job.id):
 		movement.owner_job_id = str(job.id)
 	return false
@@ -509,13 +579,14 @@ func _needed_for_remodel(world: WorldState, id: String) -> bool:
 	return false
 
 func _safe_free(world: WorldState, id: String) -> bool:
-	var use: Dictionary = HospitalEquipmentUse.query(world,id,_clinical_uses)
+	if _clinical_scope and _clinical_uses==null: _clinical_uses = HospitalClinic.equipment_uses(world)
+	var use: Dictionary = HospitalEquipmentUse.query(world,id,_clinical_uses if _clinical_scope else null)
 	return bool(use.placed) and not bool(use.occupied)
 
 func _in_inventory(world: WorldState, id: String) -> bool:
 	return world.facts.inventory.get("build_items",{}).has(id)
 
-func _position(world: WorldState, item: Dictionary, staff_id: String) -> Dictionary:
+func _position(world: WorldState, item: Dictionary, actor: Dictionary) -> Dictionary:
 	var floor_id: int = int(item.floor_id)
 	var target: Array = []
 	if world.facts.connectors.has(item.id):
@@ -526,21 +597,16 @@ func _position(world: WorldState, item: Dictionary, staff_id: String) -> Diction
 		target = space.facility_layout(world,str(item.id)).get("repair_cell",[])
 	if target.is_empty():
 		return {}
-	var route: Dictionary = space.route_cost(world,staff_id,floor_id,target)
-	return {"floor_id":floor_id,"cell":target,"distance":route.walking_distance} if route.ok else {}
+	var point := Vector2(float(target[0]),float(target[1]))
+	if not space.navigation.destination_reason(world,actor,floor_id,point).is_empty():
+		return {}
+	return {"floor_id":floor_id,"cell":target}
 
 func _any_repair_position(world: WorldState, item: Dictionary) -> bool:
 	# Quotes check the service provider's body without creating an actual person.
-	var actor: Dictionary = {"id":"upgrade_preview","species_id":"S49","location":{"kind":"floor","floor_id":int(item.floor_id),"cell":item.cell},"facing":0.0}
+	var actor: Dictionary = {"id":"upgrade_preview","species_id":"core:S49","location":{"kind":"floor","floor_id":int(item.floor_id),"cell":item.cell},"facing":0.0}
 	var target: Array = item.get("repair_cell",[])
 	return not target.is_empty() and space.static_reason(world,actor,int(item.floor_id),Vector2i(int(target[0]),int(target[1]))).is_empty()
-
-func _has_tools(world: WorldState, id: String) -> bool:
-	var species: Dictionary = content.definition("species",world.facts.actors[id].species_id)
-	for adapter: Dictionary in content.catalog.staff_rig_adapters:
-		if adapter.rig==species.rig and "mechanic" in adapter.roles and "repair" in adapter.actions and "tool" in adapter.anchors:
-			return true
-	return false
 
 func _worker_ready(world: WorldState, id: String, own_job: String = "") -> bool:
 	if not world.facts.maintenance.contractors.has(id) or not world.facts.actors.has(id):
@@ -550,59 +616,65 @@ func _worker_ready(world: WorldState, id: String, own_job: String = "") -> bool:
 
 func _release(world: WorldState, job: Dictionary) -> void:
 	var id: String = str(job.get("worker_id",""))
+	if job.has("stages") and job.phase=="working": world.fact_record_changed("environment_sources",str(job.id))
 	release_contractor(world,space,id)
 	job.worker_id = ""
 	if job.phase in ["working","travelling"]:
 		job.phase = "queued"
 
 # External construction and equipment work share one actor lifecycle, never payroll.
-static func contractor_preview(world: WorldState) -> WorldState:
+static func contractor_actor(world: WorldState) -> Dictionary:
+	var entry: Dictionary = world.facts.entry
+	return {"id":"contractor_preview","name":"外部维修人员","species_id":"core:S49","service_role":"mechanic","location":{"kind":"floor","floor_id":int(entry.floor_id),"cell":entry.cell.duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
+
+static func contractor_preview(world: WorldState, actor: Dictionary = {}) -> WorldState:
 	var facts: Dictionary = world.facts.duplicate()
 	facts.actors = world.facts.actors.duplicate()
 	var candidate: WorldState = WorldState.new(facts)
-	var entry: Dictionary = world.facts.entry
-	candidate.facts.actors["contractor_preview"] = {"id":"contractor_preview","name":"外部维修人员","species_id":"S49","service_role":"mechanic","location":{"kind":"floor","floor_id":int(entry.floor_id),"cell":entry.cell.duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
+	candidate.put("actors","contractor_preview",contractor_actor(world) if actor.is_empty() else actor)
 	return candidate
 
-static func admit_contractor(world: WorldState, space: HospitalSpace, job_id: String) -> String:
-	var preview: WorldState = contractor_preview(world)
-	var actor: Dictionary = preview.facts.actors.contractor_preview
+static func contractor_can_enter(world: WorldState, space: HospitalSpace, actor: Dictionary) -> bool:
 	var entry: Dictionary = world.facts.entry
-	if not space.static_reason(world,actor,int(entry.floor_id),Vector2i(int(entry.cell[0]),int(entry.cell[1]))).is_empty() or not space._dynamic_clear(world,actor.id,int(entry.floor_id),space.body_rectangle(actor)):
-		return ""
+	return space.static_reason(world,actor,int(entry.floor_id),Vector2i(int(entry.cell[0]),int(entry.cell[1]))).is_empty() and space._dynamic_clear(world,actor.id,int(entry.floor_id),space.body_rectangle(actor))
+
+static func admit_contractor(world: WorldState, space: HospitalSpace, job_id: String) -> String:
+	# The admitted actor owns its facts. A read-only projection keeps its own
+	# preview actor and never aliases the live actor or changes its dictionary key.
+	var actor: Dictionary = contractor_actor(world)
+	if not contractor_can_enter(world,space,actor): return ""
 	var id: String = world.new_id("maintenance_contractor")
 	actor.id = id
-	world.facts.actors[id] = actor
+	world.put("actors",id,actor)
 	world.facts.maintenance.get_or_add("contractors",{})[id] = {"id":id,"job_id":job_id,"phase":"assigned"}
+	world.fact_record_changed("maintenance_contractors",id)
 	space.sync_actor(world,id)
 	return id
 
 static func release_contractor(world: WorldState, space: HospitalSpace, id: String) -> void:
 	if not world.facts.maintenance.get("contractors",{}).has(id): return
 	world.facts.maintenance.contractors[id].phase = "leaving"
+	world.fact_record_changed("maintenance_contractors",id)
 	# The departure intent may be recorded before a committed crossing is safe
 	# to interrupt. Movement keeps that crossing until the body is on the floor.
 	if world.facts.moves.has(id): space.cancel_ground_move(world,id)
 
 func _admit_worker(world: WorldState, job: Dictionary, item: Dictionary) -> void:
-	var entry: Dictionary = world.facts.entry
-	var actor: Dictionary = {"id":"maintenance_probe","name":"上门维修员","species_id":"S49","service_role":"mechanic",
-		"location":{"kind":"floor","floor_id":int(entry.floor_id),"cell":entry.cell.duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
-	if not space.static_reason(world,actor,int(entry.floor_id),Vector2i(int(entry.cell[0]),int(entry.cell[1]))).is_empty() or not space._dynamic_clear(world,actor.id,int(entry.floor_id),space.body_rectangle(actor)):
+	var actor: Dictionary = contractor_actor(world)
+	actor.name = "上门维修员"
+	if not contractor_can_enter(world,space,actor):
 		job.reason = "等待入口实际空位，维修员尚未入院"
 		return
-	var facts: Dictionary = world.facts.duplicate()
-	facts.actors = world.facts.actors.duplicate()
-	var candidate: WorldState = WorldState.new(facts)
-	candidate.facts.actors[actor.id] = actor
-	var position: Dictionary = _position(candidate,item,actor.id)
-	if position.is_empty() or not _has_tools(candidate,actor.id):
-		job.reason = "等待可达维修操作位与上门工具适配"
+	var species: Dictionary = content.definition("species",actor.species_id)
+	var position: Dictionary = _position(world,item,actor) if content.mechanic_has_tools(str(species.rig)) else {}
+	if position.is_empty():
+		job.reason = "等待合法维修操作位与上门工具适配"
 		return
 	var id: String = world.new_id("maintenance_contractor")
 	actor.id = id
-	world.facts.actors[id] = actor
+	world.put("actors",id,actor)
 	world.facts.maintenance.contractors[id] = {"id":id,"job_id":job.id,"phase":"assigned"}
+	world.fact_record_changed("maintenance_contractors",id)
 	job.worker_id = id
 	job.work_cell = position.cell
 	job.work_floor = position.floor_id
@@ -611,7 +683,15 @@ func _admit_worker(world: WorldState, job: Dictionary, item: Dictionary) -> void
 	space.sync_actor(world,id)
 
 func _dispatch_departures(world: WorldState) -> void:
-	for id: String in _ordered(world.facts.maintenance.contractors):
+	if _contractor_world==null or _contractor_world.get_ref()!=world:
+		_contractor_world = weakref(world)
+		_leaving_contractors.clear()
+	for id: String in world.pending_fact_ids("contractor_departures","maintenance_contractors",world.facts.maintenance.contractors,self):
+		if world.facts.maintenance.contractors.get(id,{}).get("phase","")=="leaving": _leaving_contractors[id] = true
+		else: _leaving_contractors.erase(id)
+	var leaving: Array = _leaving_contractors.keys()
+	leaving.sort()
+	for id: String in leaving:
 		var worker: Dictionary = world.facts.maintenance.contractors[id]
 		if worker.phase!="leaving": continue
 		var actor: Dictionary = world.facts.actors[id]
@@ -624,6 +704,7 @@ func _dispatch_departures(world: WorldState) -> void:
 			if not space.cancel_ground_move(world,id): continue
 			actor.location = {"kind":"outside"}
 			worker.phase = "departed"
+			_leaving_contractors.erase(id)
 			space.sync_actor(world,id)
 		else:
 			var movement: Dictionary = world.facts.moves.get(id,{})
@@ -687,10 +768,16 @@ func _receipt(world: WorldState, kind: String, source_id: String, contributions:
 			largest = int(contributions[staff_id])
 	world.facts.maintenance.receipts[id] = {"id":id,"kind":kind,"source_id":source_id,"facility_id":facility_id,"staff_id":"","worker_id":winner,"tick":world.sim_tick,"standard_work_milli":total}
 	world.completion_receipt_added("maintenance",id)
-	world.touch()
+	world.touch(false)
 
 func query(world: WorldState, facility_id: String = "") -> Dictionary:
-	var result: Dictionary = {"policy_id":world.facts.maintenance.policy_id,"jobs":[],"upgrades":[]}
+	var result: Dictionary = {"policy_id":world.facts.maintenance.policy_id,"jobs":[],"upgrades":[],"equipment":[]}
+	if facility_id.is_empty():
+		for item: Dictionary in _equipment(world).values():
+			if _in_inventory(world,item.id): continue
+			var definition: Dictionary = content.facility_definition(item.definition_id)
+			if definition.is_empty(): definition = content.definition("vertical_connectors",item.definition_id)
+			result.equipment.append({"id":item.id,"name":"%s · %s" % [definition.name,item.id]})
 	for job: Dictionary in world.facts.maintenance.jobs.values():
 		if facility_id.is_empty() or job.facility_id==facility_id:
 			result.jobs.append(job.duplicate(true))
@@ -760,3 +847,34 @@ func _ordered(collection: Dictionary) -> Array:
 
 func _reject(world: WorldState, reason: String) -> CommandResult:
 	return CommandResult.new(false,"maintenance_unavailable",reason,[],world.revision)
+
+# Commit a quote computed immediately against this same transaction world.
+func _order_upgrade(world: WorldState, quote: Dictionary) -> CommandResult:
+	world.operation_records_changed("maintenance","upgrades")
+	var state: Dictionary = world.facts.maintenance
+	var id: String = "upgrade_%08d" % (int(world.facts.entity_next)+1)
+	var hospital_paid: int = mini(HospitalLedger.balance(world),int(quote.cost)) if world.facts.mode=="creative" else int(quote.cost)
+	var payment: CommandResult = HospitalLedger.post(world,LedgerEntry.new(id,"upgrade_material",-hospital_paid))
+	if not payment.accepted:
+		return payment
+	world.new_id("upgrade")
+	var remaining_paid: int = hospital_paid
+	var total_work: int = 0
+	for stage: Dictionary in quote.stages:
+		stage.hospital_paid = mini(remaining_paid,int(stage.price))
+		stage.direct_paid = int(stage.price)-int(stage.hospital_paid)
+		remaining_paid -= int(stage.hospital_paid)
+		total_work += int(stage.total_milli)
+	state.upgrades[id] = {"id":id,"facility_id":quote.facility_id,"stages":quote.stages,"created_tick":world.sim_tick,
+		"cost":quote.cost,"hospital_paid":hospital_paid,"direct_paid":int(quote.cost)-hospital_paid,"refunded":0,"phase":"queued","paused":false,
+		"worker_id":"","work_cell":[],"reason":"已购买升级施工，等待安全释放设备并安排上门",
+		"remaining_milli":total_work,"worker_rate":1.0,"contributions":{}}
+	var preparation_id: String = str(quote.get("preparation_id",""))
+	if not preparation_id.is_empty():
+		world.facts.remodels[preparation_id].state = "applied"
+		world.facts.remodels[preparation_id].applied_tick = world.sim_tick
+		world.operation_records_changed("remodels")
+	world.facts.facilities[quote.facility_id].upgrading_block = true
+	world.fact_record_changed("facility_availability",str(quote.facility_id))
+	world.touch(false)
+	return CommandResult.new(true,"applied","",[id,quote.facility_id],world.revision)

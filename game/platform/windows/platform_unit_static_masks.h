@@ -12,7 +12,6 @@ struct Rect { int x, y, width, height; };
 struct Wall { std::string room; char axis; int line, low, high; };
 struct Door { std::string room; char axis; Rect original, opening; bool ok; };
 struct Scene {
-    bool height_ok;
     std::vector<Point> plots, blocked;
     std::vector<Rect> facilities, connectors;
     std::vector<Wall> walls;
@@ -100,10 +99,14 @@ void rooms(Scene& scene, const D& records) {
 }
 void obstacles(std::vector<Rect>& target, const D& records) {
     A ids(records.keys());
-    for (int64_t i = 0; i < ids.size(); ++i) {
-        text(ids.at(i));
-        D record = dictionary(records.get(ids.at(i)));
-        Point origin = point(record.get("cell")), size = point(record.get("footprint"), true);
+    const int64_t count = ids.size();
+    target.reserve(count);
+    const V cell = V::text("cell"), footprint = V::text("footprint");
+    for (int64_t i = 0; i < count; ++i) {
+        V key = ids.at(i);
+        if (type(&key.raw) != GDEXTENSION_VARIANT_TYPE_STRING) throw Unsupported("静态单格输入需要文字身份");
+        D record = dictionary(records.get(key));
+        Point origin = point(record.get(cell)), size = point(record.get(footprint), true);
         target.push_back({origin.x, origin.y, size.x, size.y});
     }
 }
@@ -111,14 +114,6 @@ Scene parse(const V& raw_options) {
     D options = dictionary(raw_options), source = dictionary(options.get("source"));
     D layout = dictionary(source.get("layout"));
     Scene scene;
-    scene.height_ok = boolean(options.get("height_ok"));
-    V height = source.get("height");
-    double actual_height = 0;
-    if (type(&height.raw) == GDEXTENSION_VARIANT_TYPE_FLOAT)
-        to_type[GDEXTENSION_VARIANT_TYPE_FLOAT](&actual_height, &height.raw);
-    else if (type(&height.raw) == GDEXTENSION_VARIANT_TYPE_INT) actual_height = static_cast<double>(height.number());
-    else throw Unsupported("特殊净高沿原完整通行谓词");
-    if (!std::isfinite(actual_height)) throw Unsupported("特殊净高沿原完整通行谓词");
     A plots = array(layout.get("plots")), blocked = array(layout.get("blocked"));
     for (int64_t i = 0; i < plots.size(); ++i) {
         Point plot = point(plots.at(i));
@@ -174,7 +169,7 @@ struct Bytes {
 
 V build_unit_static_masks(const V& raw_options) {
     using namespace unit_static_masks;
-    if (!to_type[GDEXTENSION_VARIANT_TYPE_RECT2] || !unit_mask_bytes_resize || !unit_mask_byte_index || !grid_distance_ints_resize || !grid_distance_int_index)
+    if (!to_type[GDEXTENSION_VARIANT_TYPE_RECT2] || !unit_mask_bytes_resize || !unit_mask_byte_index)
         throw std::runtime_error("静态单格掩码原生数组接口不可用");
     Scene scene;
     try { scene = parse(raw_options); }
@@ -185,10 +180,9 @@ V build_unit_static_masks(const V& raw_options) {
     }
     // Parse and validate the complete input before allocating output or touching
     // any engine graph. The caller continues the original builder on fallback.
-    Bytes present(LIMIT), enabled(LIMIT), edges(LIMIT);
-    auto* points = present.data(); auto* available = enabled.data(); auto* links = edges.data();
-    for (const Point& plot : scene.plots) fill(points, {plot.x * 32, plot.y * 32, 32, 32}, 1);
-    if (scene.height_ok) std::copy(points, points + LIMIT, available);
+    Bytes enabled(LIMIT), edges(LIMIT);
+    auto* available = enabled.data(); auto* links = edges.data();
+    for (const Point& plot : scene.plots) fill(available, {plot.x * 32, plot.y * 32, 32, 32}, 1);
     std::vector<uint8_t> openings(LIMIT, 0);
     for (const Door& door : scene.doors) if (door.ok) fill(openings.data(), door.opening, 1);
     for (const Point& point : scene.blocked)
@@ -230,13 +224,9 @@ V build_unit_static_masks(const V& raw_options) {
             links[to] &= uint8_t(wall.axis == 'x' ? ~1 : ~2);
         }
     }
-    int count = static_cast<int>(std::count(points, points + LIMIT, uint8_t(1)));
-    GridDistanceInts ids(count);
-    int index = 0;
-    for (int id = 0; id < LIMIT; ++id) if (points[id]) ids.data()[index++] = id;
     D result; GDExtensionBool ready = true;
     result.set("ready", V::typed(GDEXTENSION_VARIANT_TYPE_BOOL, &ready));
-    result.set("present", present.value()); result.set("enabled", enabled.value()); result.set("edges", edges.value()); result.set("ids", ids.value());
+    result.set("enabled", enabled.value()); result.set("edges", edges.value());
     return result.value();
 }
 

@@ -67,21 +67,3 @@ static func is_identity_input(source: Mesh) -> bool:
 
 static func input_active(instance: MeshInstance3D) -> bool:
 	return current_backend_supported() and is_identity_input(instance.mesh) and instance.get_blend_shape_value(0) == 1.0
-
-static func resource_usage(source: Mesh) -> Dictionary:
-	if not is_identity_input(source):
-		return {"active_identity_resource": false}
-	var original: Mesh = rest_mesh(source)
-	var bytes: int = 0
-	var base_bytes: int = 0
-	var vertices: int = 0
-	var surfaces: Array = (original as ArrayMesh).get("_surfaces")
-	for surface: Dictionary in surfaces:
-		bytes += (surface.vertex_data as PackedByteArray).size()
-		vertices += int(surface.vertex_count)
-		for key: String in ["vertex_data","attribute_data","skin_data","index_data"]:
-			base_bytes += (surface.get(key,PackedByteArray()) as PackedByteArray).size()
-		var lods: Array = surface.get("lods",[])
-		for index: int in range(1,lods.size(),2):
-			base_bytes += (lods[index] as PackedByteArray).size()
-	return {"active_identity_resource": true,"surface_count": surfaces.size(),"vertices": vertices,"shared_additional_input_payload_bytes": bytes,"shared_duplicate_base_gpu_payload_bytes": base_bytes,"raw_base_payload_retained_bytes": base_bytes,"per_original_instance_additional_blend_intermediate_bytes": vertices*28*2,"raw_source_retained": true,"body_payload_unchanged": true,"gpu_buffers": "original and adapted base resources are distinct GPU meshes; same-source payload is retained and must not be counted as freed", "driver_temporaries": "not exposed by Godot; observe process/video allocation separately"}

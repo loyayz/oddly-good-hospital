@@ -6,17 +6,24 @@ var content: HospitalContent
 var space: HospitalSpace
 var supplies: RefCounted
 var maintenance: RefCounted
-var _indoor_geometry: Dictionary = {}
+var _indoor_rooms: Dictionary = {}
+var _indoor_world: int = 0
+var _indoor_revision: int = -1
+var _indoor_room_count: int = -1
 var _indoor_count: int = 0
 var _station_world: int = 0
 var _station_revision: int = -1
 var _station_facilities: Dictionary = {}
 var _station_count: int = -1
 var _stations: int = 0
+var _wages: Dictionary = {}
 
 func _init(database: HospitalContent, geometry: HospitalSpace) -> void:
 	content = database
 	space = geometry
+	for row: Dictionary in content.balance.doctor_pay: _wages[str(row.title_id)] = int(row.wage_day)
+	for row: Dictionary in content.balance.staff:
+		if row.role!="doctor": _wages[str(row.role)] = int(row.wage_day)
 
 func validate(world: WorldState) -> String:
 	var facts: Dictionary = world.facts
@@ -34,9 +41,9 @@ func validate(world: WorldState) -> String:
 			return "财务累计或日结时点无效"
 		if not _saved_integer(economy.get("subsidy_next_day"),1) or not _saved_integer(economy.get("last_subsidy_period"),0,(world.sim_tick+1)/WorldState.TICKS_PER_DAY):
 			return "补助周期无效"
-		if not economy.get("saving_note") is String or economy.saving_note.length()>int(content.balance.finance_review.note_characters) or not economy.get("rescue_claimed") is bool:
+		if not economy.get("saving_note") is String or not _note_fits(economy.saving_note) or not economy.get("rescue_claimed") is bool:
 			return "财务便签或救援领取事实无效"
-		if economy.has("saving_target_amount") and (not _saved_integer(economy.saving_target_amount) or economy.saving_note.is_empty() and int(economy.saving_target_amount)!=0 or not economy.saving_note.is_empty() and int(economy.saving_target_amount)<1):
+		if not _saved_integer(economy.get("saving_target_amount")) or economy.saving_note.is_empty() and int(economy.saving_target_amount)!=0 or not economy.saving_note.is_empty() and int(economy.saving_target_amount)<1:
 			return "存钱便签的目标金额无效"
 		if economy.rescue_claimed:
 			if not _saved_integer(economy.get("rescue_tick"),0,world.sim_tick) or not economy.get("rescue_blueprint_id") is String or content.definition("blueprint_presets",economy.rescue_blueprint_id).is_empty():
@@ -47,14 +54,14 @@ func validate(world: WorldState) -> String:
 		var staff: Variant = facts.staff[id]
 		if not id is String or not staff is Dictionary:
 			return "工资员工身份结构无效"
-		var has_wages: bool = staff.has("hired_tick") or staff.has("wage_numerator") or staff.has("wage_accrued_tick")
+		var has_wages: bool = staff.has("hired_tick") or staff.has("wage_remainder") or staff.has("wage_settled_tick")
 		if not has_wages and not has_economy:
 			continue
-		if not _saved_integer(staff.get("hired_tick"),0,world.sim_tick) or not _saved_integer(staff.get("wage_numerator")) or not _saved_integer(staff.get("wage_accrued_tick"),int(staff.get("hired_tick",0))-1,world.sim_tick):
+		if not _saved_integer(staff.get("hired_tick"),0,world.sim_tick) or not _saved_integer(staff.get("wage_remainder"),0,WorldState.TICKS_PER_DAY-1) or not _saved_integer(staff.get("wage_settled_tick"),int(staff.get("hired_tick",0))-1,world.sim_tick):
 			return "员工工资累计、聘用或已计薪时点无效"
 		if staff.has("departed") and not staff.departed is bool:
 			return "员工离职状态无效"
-		if staff.get("departed",false) and (int(staff.wage_numerator)!=0 or not facts.ledger.entries.has(id+":wages_departure")):
+		if staff.get("departed",false) and (int(staff.wage_remainder)!=0 or not facts.ledger.entries.has(id+":wages_departure")):
 			return "离职工资缺少结清凭据或仍有未结工资"
 	for key: Variant in facts.ledger.entries:
 		var entry: Variant = facts.ledger.entries[key]
@@ -94,26 +101,27 @@ func _saved_integer(value: Variant, minimum: int = 0, maximum: int = 10000000000
 func _settlement_day(suffix: String, tick: int) -> bool:
 	return suffix.is_valid_int() and suffix==str(suffix.to_int()) and suffix.to_int()>0 and suffix.to_int()==(tick+1)/WorldState.TICKS_PER_DAY
 
-func ensure(world: WorldState) -> void:
+func ensure(world: WorldState, staff_ids: Array = []) -> void:
 	if not world.facts.has("economy"):
 		world.facts.economy = {"daily_accumulators":{"operating_numerator":0},"operating_accrued_tick":world.sim_tick-1,
 			"last_settled_day":world.sim_tick/WorldState.TICKS_PER_DAY,"subsidy_next_day":int(content.balance.subsidy.first_payment_day),
 			"last_subsidy_period":0,"saving_note":"","saving_target_amount":0,"rescue_claimed":false}
-	for id: String in world.ids("staff"):
+	for id: String in (world.ids("staff") if staff_ids.is_empty() else staff_ids):
 		var staff: Dictionary = world.facts.staff[id]
-		if not staff.has("hired_tick"):
-			staff.hired_tick = 0
-		if not staff.has("wage_numerator"):
-			staff.wage_numerator = 0
-		if not staff.has("wage_accrued_tick"):
-			staff.wage_accrued_tick = world.sim_tick-1
+		if not staff.has("wage_remainder"):
+			staff.wage_remainder = 0
+		if not staff.has("wage_settled_tick"):
+			staff.wage_settled_tick = int(staff.hired_tick)-1
 
 func wage(staff: Dictionary) -> int:
-	var source: Array = content.balance.doctor_pay if staff.role=="doctor" else content.balance.staff
-	for row: Dictionary in source:
-		if (staff.role=="doctor" and row.title_id==staff.get("title_id","")) or (staff.role!="doctor" and row.role==staff.role):
-			return int(row.wage_day)
-	return 0
+	return int(_wages.get(str(staff.get("title_id","")) if staff.role=="doctor" else str(staff.role),0))
+
+# The final title at settlement prices all still-unsettled employment ticks.
+# Completed days retain their already-priced fractional-coin remainder.
+func pending_wage_numerator(staff: Dictionary, through_tick: int) -> int:
+	if staff.get("departed",false): return 0
+	var ticks: int = maxi(0,through_tick-maxi(int(staff.wage_settled_tick),int(staff.hired_tick)-1))
+	return int(staff.wage_remainder)+ticks*wage(staff)
 
 func pay_necessary(world: WorldState, owner: String, component: String, cost: int) -> CommandResult:
 	if cost<0:
@@ -136,16 +144,10 @@ func pay_necessary(world: WorldState, owner: String, component: String, cost: in
 	return result
 
 func settle(world: WorldState) -> void:
-	ensure(world)
 	var economy: Dictionary = world.facts.economy
 	if int(economy.operating_accrued_tick)<world.sim_tick:
 		economy.daily_accumulators.operating_numerator += operating_rate(world)
 		economy.operating_accrued_tick = world.sim_tick
-	for id: String in world.ids("staff"):
-		var staff: Dictionary = world.facts.staff[id]
-		if int(staff.wage_accrued_tick)<world.sim_tick and int(staff.hired_tick)<=world.sim_tick and not staff.get("departed",false):
-			staff.wage_numerator += wage(staff)
-			staff.wage_accrued_tick = world.sim_tick
 	var day: int = (world.sim_tick+1)/WorldState.TICKS_PER_DAY
 	if (world.sim_tick+1)%WorldState.TICKS_PER_DAY!=0 or day<=int(economy.last_settled_day):
 		return
@@ -160,10 +162,12 @@ func settle(world: WorldState) -> void:
 		economy.subsidy_next_day = (period+1)*interval
 	for id: String in world.ids("staff"):
 		var staff: Dictionary = world.facts.staff[id]
-		var numerator: int = int(staff.wage_numerator)
+		if staff.get("departed",false): continue
+		var numerator: int = pending_wage_numerator(staff,world.sim_tick)
 		var result: CommandResult = pay_necessary(world,id,"wages_day_%d"%day,numerator/WorldState.TICKS_PER_DAY)
 		if result.accepted:
-			staff.wage_numerator = numerator%WorldState.TICKS_PER_DAY
+			staff.wage_remainder = numerator%WorldState.TICKS_PER_DAY
+			staff.wage_settled_tick = world.sim_tick
 	var numerator: int = int(economy.daily_accumulators.operating_numerator)
 	var operating: CommandResult = pay_necessary(world,world.hospital_id,"operations_day_%d"%day,numerator/OPERATING_DENOMINATOR)
 	if operating.accepted:
@@ -171,19 +175,21 @@ func settle(world: WorldState) -> void:
 	economy.last_settled_day = day
 
 func settle_departure(world: WorldState, staff_id: String) -> CommandResult:
-	ensure(world)
 	if not world.facts.staff.has(staff_id):
 		return _result(world,false,"staff_missing","员工不存在")
 	var staff: Dictionary = world.facts.staff[staff_id]
 	if staff.get("departed",false):
 		return _result(world,true,"duplicate","该员工已完成离职结清")
-	var numerator: int = int(staff.wage_numerator)
+	# Departure is a command/dispatch boundary before this tick's employment.
+	var numerator: int = pending_wage_numerator(staff,world.sim_tick-1)
 	var result: CommandResult = pay_necessary(world,staff_id,"wages_departure",(numerator+WorldState.TICKS_PER_DAY-1)/WorldState.TICKS_PER_DAY)
 	if result.accepted:
-		staff.wage_numerator = 0
+		staff.wage_remainder = 0
+		staff.wage_settled_tick = maxi(int(staff.hired_tick)-1,world.sim_tick-1)
 		staff.departed = true
 		staff.on_shift = false
 		staff.block_new_work = true
+		world.fact_record_changed("staff_availability",staff_id)
 	return result
 
 func operating_rate(world: WorldState) -> int:
@@ -192,8 +198,8 @@ func operating_rate(world: WorldState) -> int:
 		for facility: Dictionary in world.facts.facilities.values():
 			if facility.get("stored",false) or facility.get("under_construction",false): continue
 			var id: String = str(facility.definition_id)
-			if id.begins_with("M") or id in ["FUR02","EQ01","EQ05","FUR05"]:
-				_stations += int(facility.get("capacity",1)) if id=="EQ05" else 1
+			if not content.definition("machines",id).is_empty() or id in ["core:FUR02","core:EQ01","core:EQ05","core:FUR05"]:
+				_stations += int(facility.get("capacity",1)) if id=="core:EQ05" else 1
 		_station_world = world.get_instance_id()
 		_station_revision = world.geometry_revision
 		_station_facilities = world.facts.facilities
@@ -202,28 +208,17 @@ func operating_rate(world: WorldState) -> int:
 	return roundi(float(content.balance.daily_base_cost)*20.0)+roundi(float(content.balance.daily_cost_per_station)*20.0)*_stations+roundi(float(content.balance.daily_cost_per_indoor_cell)*20.0)*_indoor_cells(world)
 
 func _indoor_cells(world: WorldState) -> int:
-	var unchanged: bool = true
-	var count: int = 0
+	if _indoor_world==world.get_instance_id() and _indoor_revision==world.geometry_revision and is_same(_indoor_rooms,world.facts.rooms) and _indoor_room_count==world.facts.rooms.size(): return _indoor_count
+	var cells: Dictionary = {}
 	for id: String in world.facts.rooms:
 		var room: Dictionary = world.facts.rooms[id]
 		if room.get("under_construction",false): continue
-		count += 1
-		var previous: Array = _indoor_geometry.get(id,[])
-		if previous.size()!=4 or previous[0]!=room.floor_id or previous[1]!=room.origin or previous[2]!=room.size or previous[3]!=room.get("cells"):
-			unchanged = false
-	if unchanged and count==_indoor_geometry.size(): return _indoor_count
-	var geometry: Dictionary = {}
-	for id: String in world.facts.rooms:
-		var room: Dictionary = world.facts.rooms[id]
-		if not room.get("under_construction",false):
-			geometry[id] = [room.floor_id,room.origin,room.size,room.get("cells")]
-	if geometry==_indoor_geometry: return _indoor_count
-	var cells: Dictionary = {}
-	for id: String in geometry:
-		var room: Dictionary = world.facts.rooms[id]
 		for cell: Array in BuildGeometry.cells(room):
 			cells[Vector3i(int(room.floor_id),int(cell[0]),int(cell[1]))] = true
-	_indoor_geometry = geometry.duplicate(true)
+	_indoor_world = world.get_instance_id()
+	_indoor_revision = world.geometry_revision
+	_indoor_rooms = world.facts.rooms
+	_indoor_room_count = world.facts.rooms.size()
 	_indoor_count = cells.size()
 	return _indoor_count
 
@@ -236,7 +231,7 @@ func forecast(world: WorldState) -> Array:
 	var operating_numerator: int = int(economy.get("daily_accumulators",{}).get("operating_numerator",0))
 	var wages: Dictionary = {}
 	for id: String in world.ids("staff"):
-		wages[id] = int(world.facts.staff[id].get("wage_numerator",0))
+		wages[id] = int(world.facts.staff[id].get("wage_remainder",0))
 	var today: int = world.sim_tick/WorldState.TICKS_PER_DAY+1
 	var first_day: int = maxi(today,int(economy.get("last_settled_day",today-1))+1)
 	var cash: int = HospitalLedger.balance(world)
@@ -251,7 +246,7 @@ func forecast(world: WorldState) -> Array:
 			var staff: Dictionary = world.facts.staff[id]
 			if staff.get("departed",false):
 				continue
-			var ticks: int = maxi(0,end-maxi(int(staff.get("wage_accrued_tick",world.sim_tick-1)),int(staff.get("hired_tick",0))-1)) if offset==0 else WorldState.TICKS_PER_DAY
+			var ticks: int = maxi(0,end-maxi(int(staff.get("wage_settled_tick",world.sim_tick-1)),int(staff.get("hired_tick",0))-1)) if offset==0 else WorldState.TICKS_PER_DAY
 			wages[id] += ticks*wage(staff)
 			var payable: int = int(wages[id])/WorldState.TICKS_PER_DAY
 			wages[id] = int(wages[id])%WorldState.TICKS_PER_DAY
@@ -272,18 +267,23 @@ func required_reserve(world: WorldState) -> int:
 	var next: Dictionary = forecast(world)[0]
 	return int(next.wages)+int(next.operations)
 
+func _note_fits(note: String) -> bool:
+	var limit: int = int(content.balance.finance_review.note_characters)
+	return note.length()<=limit or RegEx.create_from_string("\\X").search_all(note).size()<=limit
+
 func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandResult:
-	ensure(world)
 	if kind=="finance_note":
-		var note: String = str(payload.get("text",""))
-		if note.length()>int(content.balance.finance_review.note_characters):
+		if not payload.get("text") is String:
+			return _result(world,false,"invalid_note","便签内容必须为文字")
+		var note: String = payload.text
+		if not _note_fits(note):
 			return _result(world,false,"note_too_long","存钱便签最多40字")
 		var target: Variant = payload.get("target_amount",0)
 		if not _saved_integer(target) or note.is_empty() and int(target)!=0 or not note.is_empty() and int(target)<1:
 			return _result(world,false,"invalid_note_target","填写1至40字和正整数目标金额，或清除便签")
 		world.facts.economy.saving_note = note
 		world.facts.economy.saving_target_amount = int(target)
-		world.touch()
+		world.touch(false)
 		return _result(world,true,"applied","")
 	if kind=="finance_rescue":
 		return _rescue(world)
@@ -297,11 +297,11 @@ func _has_service(world: WorldState, owned_only: bool = false) -> bool:
 		if facility.get("stored",false) or facility.get("failed",false) or (owned_only and facility.get("ownership","")=="borrowed"):
 			continue
 		var id: String = str(facility.definition_id)
-		if id=="SE01":
+		if id=="core:SE01":
 			desks.guidance = true
-		if id=="FUR02":
+		if id=="core:FUR02":
 			desks.gp = true
-		if id.begins_with("M"):
+		if not content.definition("machines",id).is_empty():
 			desks.treatment = true
 	var guide: bool = false
 	var diagnostic: bool = false
@@ -320,44 +320,54 @@ func _rescue(world: WorldState) -> CommandResult:
 		return _result(world,false,"rescue_claimed","本院基础救援箱已领取")
 	if HospitalLedger.balance(world)>=3000 or _has_service(world):
 		return _result(world,false,"rescue_not_needed","基础救援限现金不足3000且没有可接诊项目时使用")
-	var clone: WorldState = WorldState.new(world.freeze())
+	var data: Dictionary = world.facts.duplicate()
+	for field: String in ["actors","staff","economy","inventory"]: data[field] = data[field].duplicate()
+	data.inventory.build_items = data.inventory.get("build_items",{}).duplicate()
+	var clone: WorldState = WorldState.new(data)
 	if not clone.facts.inventory.has("build_items"):
 		clone.facts.inventory.build_items = {}
-	for definition_id: String in ["SE01","FUR02","M37"]:
+	for definition_id: String in ["core:SE01","core:FUR02","core:M37"]:
 		var id: String = clone.new_id("rescue_item")
 		clone.facts.inventory.build_items[id] = {"id":id,"definition_id":definition_id,"paid_cost":0,"ownership":"borrowed","rotation":0,"completed_upgrade_paid_cost":0}
-	var counts: Dictionary = {"nurse":0,"doctor":0}
+	var guide_present: bool = false
+	var doctors: int = 0
+	var can_diagnose: bool = false
+	var can_treat: bool = false
 	for staff: Dictionary in clone.facts.staff.values():
-		if counts.has(staff.role) and not staff.get("departed",false):
-			counts[staff.role] += 1
+		if staff.get("departed",false): continue
+		if staff.role=="nurse" and int(staff.abilities.care)>0: guide_present = true
+		if staff.role!="doctor": continue
+		var diagnoses: bool = int(staff.abilities.diagnosis)>0
+		var treats: bool = int(staff.abilities.treatment)>0
+		if diagnoses or treats: doctors += 1
+		can_diagnose = can_diagnose or diagnoses
+		can_treat = can_treat or treats
 	var needed: Array = []
-	if int(counts.nurse)<1:
-		needed.append("nurse")
-	for index: int in range(maxi(0,2-int(counts.doctor))):
-		needed.append("doctor")
+	if not guide_present: needed.append("nurse")
+	if doctors==0: needed.append("doctor")
+	if doctors<2 or not can_diagnose or not can_treat: needed.append("doctor")
 	var changed: Array = []
 	for role: String in needed:
 		var cell: Array = _rescue_entry(clone)
 		if cell.is_empty():
 			return _result(world,false,"entry_blocked","入口没有足够的真实落脚位；腾出入口后可领取救援箱")
 		var id: String = clone.new_id("rescue_staff")
-		clone.facts.actors[id] = {"id":id,"name":"社区"+role,"species_id":"S49","location":{"kind":"floor","floor_id":1,"cell":cell,"height_m":0.0},"facing":0.0,"posture":"standing"}
-		clone.facts.staff[id] = {"id":id,"role":role,"title_id":"DT01" if role=="doctor" else "","abilities":{"diagnosis":1 if role=="doctor" else 0,"treatment":1 if role=="doctor" else 0,"care":1 if role=="nurse" else 0,"surgery":0},
+		clone.put("actors",id,{"id":id,"name":"社区"+role,"species_id":"core:S49","location":{"kind":"floor","floor_id":1,"cell":cell,"height_m":0.0},"facing":0.0,"posture":"standing"})
+		clone.put("staff",id,{"id":id,"role":role,"title_id":"core:DT01" if role=="doctor" else "","abilities":{"diagnosis":1 if role=="doctor" else 0,"treatment":1 if role=="doctor" else 0,"care":1 if role=="nurse" else 0,"surgery":0},
 			"energy":100.0,"fatigue":10.0 if role=="doctor" else 0.0,"stress_milli":10000,"on_shift":true,"certificates":[],
-			"practice":{"diagnosis":0,"treatment":0,"care":0,"surgery":0},"completed_jobs":{},"hired_tick":world.sim_tick,"wage_numerator":0,"wage_accrued_tick":world.sim_tick-1,
-			"personality_id":"DP01" if role=="doctor" else "","primary_track":"treatment","rescue_employee":true}
+			"practice":{"diagnosis":0,"treatment":0,"care":0,"surgery":0},"completed_jobs":{},"hired_tick":world.sim_tick,"wage_remainder":0,"wage_settled_tick":world.sim_tick-1,
+			"personality_id":"core:DP01" if role=="doctor" else "","primary_track":"treatment","rescue_employee":true})
 		changed.append(id)
 	clone.facts.economy.rescue_claimed = true
-	clone.facts.economy.rescue_blueprint_id = "BP03"
+	clone.facts.economy.rescue_blueprint_id = "core:BP03"
 	clone.facts.economy.rescue_tick = world.sim_tick
-	world.facts = clone.facts
-	world.touch()
+	world.commit_local(clone,false)
+	world.touch(false)
 	return CommandResult.new(true,"applied","借用物已进入建造库存，可自行放置；救援员工正常计薪",changed,world.revision)
 
 func _rescue_entry(world: WorldState) -> Array:
-	var entry: Dictionary = world.facts.get("entry",{"cell":[47,93]})
-	var anchor: Array = entry.get("cell",entry.get("anchor",[47,93]))
-	var actor: Dictionary = {"id":"rescue_preview","species_id":"S49","facing":0.0,"location":{"kind":"floor","floor_id":1,"cell":anchor}}
+	var anchor: Array = world.facts.entry.cell
+	var actor: Dictionary = {"id":"rescue_preview","species_id":"core:S49","facing":0.0,"location":{"kind":"floor","floor_id":1,"cell":anchor}}
 	for y: int in range(int(anchor[1]),int(anchor[1])+3):
 		for x: int in range(int(anchor[0]),int(anchor[0])+3):
 			if not space.static_reason(world,actor,1,Vector2i(x,y)).is_empty():
@@ -383,7 +393,7 @@ func _return_rescue(world: WorldState) -> CommandResult:
 			removed = true
 	if not removed:
 		return _result(world,false,"pack_borrowed_first","先将借用设备按原建造操作打包入库存")
-	world.touch()
+	world.touch(false)
 	return _result(world,true,"applied","借用设备已归还，员工继续留任")
 
 func query(world: WorldState, day: int = -1, page: int = 0, page_size: int = 30) -> Dictionary:
@@ -443,14 +453,15 @@ func query(world: WorldState, day: int = -1, page: int = 0, page_size: int = 30)
 	var possible_costs: Array = []
 	if maintenance!=null and maintenance.has_method("pending_costs"):
 		possible_costs.append_array(maintenance.call("pending_costs",world))
-	if supplies!=null and supplies.has_method("top_up"):
-		var top_up: Dictionary = supplies.call("top_up",world)
-		if not top_up.is_empty():
-			possible_costs.append({"owner_id":"SUP01","kind":"supply_purchase","cost":int(top_up.cost),"forecast":true,"quote":top_up})
+	if supplies!=null:
+		var units: int = supplies.call("automatic_units",world)
+		if units>0:
+			var quote: Dictionary = supplies.call("purchase_quote",world,units,"automatic")
+			possible_costs.append({"owner_id":"core:SUP01","kind":"supply_purchase","cost":int(quote.cost),"forecast":true,"quote":quote})
 	var cash: int = HospitalLedger.balance(world)
 	var target: int = int(world.facts.get("economy",{}).get("saving_target_amount",0))
 	return {"cash":cash,"day":selected_day,"views":views,"today":totals,"forecast":forecast(world),"target_amount":target,"remaining_to_target":maxi(0,target-cash),"target_reached":target>0 and cash>=target,
-		"actual_days":actual_days,"possible_costs":possible_costs,"saving_note":world.facts.get("economy",{}).get("saving_note",""),"rescue_available":HospitalLedger.balance(world)<3000 and not world.facts.get("economy",{}).get("rescue_claimed",false) and not _has_service(world),"performance":"暂时跳过"}
+		"actual_days":actual_days,"possible_costs":possible_costs,"saving_note":world.facts.get("economy",{}).get("saving_note",""),"rescue_available":HospitalLedger.balance(world)<3000 and not world.facts.get("economy",{}).get("rescue_claimed",false) and not _has_service(world)}
 
 func _group(component: String, amount: int) -> String:
 	if "refund" in component:

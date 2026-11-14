@@ -78,8 +78,8 @@ func _geometry(content: HospitalContent, id: String) -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
 	var room: CommandResult = suite._command(sim,"build_room",suite._room("mask_room",[42,68],[14,10]))
 	if not room.accepted: sim.dispose();return {"case":id,"ok":false,"prerequisite":room.to_record()}
-	suite._add_actor(sim,"mask_actor","S49",[35.25,82.5])
-	suite._add_actor(sim,"mask_peer","S49",[36.25,84.5])
+	suite._add_actor(sim,"mask_actor","core:S49",[35.25,82.5])
+	suite._add_actor(sim,"mask_peer","core:S49",[36.25,84.5])
 	var actor: Dictionary = sim.world.facts.actors.mask_actor
 	var space: HospitalSpace = HospitalSpace.new(content)
 	var checks: Dictionary = {"legal_input":sim.world.validate(content).is_empty()}
@@ -97,20 +97,15 @@ func _geometry(content: HospitalContent, id: String) -> Dictionary:
 		checks.small_rectangle_complete_fallback=geometry._resident_first_disabled(Vector2i(35,82),Vector2i(36,82))==-2
 		var current_source: Dictionary = space._navigation.floor_source(space,sim.world,1)
 		var large_actor: Dictionary = actor.duplicate(true)
-		large_actor.species_id="S59"
+		large_actor.species_id="core:S59"
 		var large_clone: RouteClearance = RouteClearance.new(space,sim.world,large_actor,1,[],{},false,current_source,geometry)
 		checks.clone_size_gate=large_clone._mask_owner==null and not large_clone.position_reason(Vector2(62,82)).is_empty()
 		var tall_actor: Dictionary = actor.duplicate(true)
-		tall_actor._convoy_body=space.body(actor).duplicate(true)
-		tall_actor._convoy_body.height_m=float(current_source.height)+1.0
+		tall_actor.species_id="core:S55"
 		var tall_clone: RouteClearance = RouteClearance.new(space,sim.world,tall_actor,1,[],{},false,current_source,geometry)
-		checks.clone_body_height_gate=tall_clone._mask_owner==null and tall_clone.position_reason(Vector2(35,82))=="真实身体超过本层实际净高"
-		var low_source: Dictionary = current_source.duplicate(true)
-		low_source.height=0.1
-		var low_clone: RouteClearance = RouteClearance.new(space,sim.world,actor,1,[],{},false,low_source,geometry)
-		checks.clone_ceiling_gate=low_clone._mask_owner==null and low_clone.position_reason(Vector2(35,82))=="真实身体超过本层实际净高"
+		checks.same_planar_body_keeps_mask=tall_clone._mask_owner!=null and tall_clone.position_reason(Vector2(35,82)).is_empty()
 		var original_species: String = actor.species_id
-		actor.species_id = "S59"
+		actor.species_id = "core:S59"
 		checks.body_change_cannot_borrow=space._navigation.cached_static_geometry(space,sim.world,1,actor)==null
 		rows.append(_pair(space,sim.world,actor,Vector2(35.25,82.5),Vector2(39.75,82.5)))
 		actor.species_id = original_species
@@ -135,7 +130,7 @@ func _geometry(content: HospitalContent, id: String) -> Dictionary:
 		repair.refresh(replacement)
 		checks.half_repair_never_available=repair.half_repair_rejected and repair._mask_ready
 	elif id=="MASK-BOUNDARIES":
-		for species: String in ["S49","S59"]:
+		for species: String in ["core:S49","core:S59"]:
 			actor.species_id = species
 			space._navigation.graph(space,sim.world,1,actor,[],{})
 			for endpoints: Array in [
@@ -148,12 +143,7 @@ func _geometry(content: HospitalContent, id: String) -> Dictionary:
 				[Vector2(-0.00001,82),Vector2(35,82)],
 				[Vector2(32,64),Vector2(63,95)]]:
 				rows.append(_pair(space,sim.world,actor,endpoints[0],endpoints[1]))
-		actor.species_id = "S49"
-		var source: Dictionary = RouteClearance.capture_source(space,sim.world,1)
-		source.height = 0.1
-		var low: RouteClearance = RouteClearance.new(space,sim.world,actor,1,[],{},false,source)
-		var low_graph: FloorNavigation = FloorNavigation.new(low)
-		checks.height_first=low_graph.geometry.sweep_reason(Vector2(35,82),Vector2(40,82))=="真实身体超过本层实际净高"
+		actor.species_id = "core:S49"
 	elif id=="MASK-FIRST-REASON":
 		var query: Probe = Probe.new(space,sim.world,actor,1,[],{},false,space._navigation.floor_source(space,sim.world,1),geometry)
 		var full: Complete = Complete.new(space,sim.world,actor,1,[],{},false,space._navigation.floor_source(space,sim.world,1),geometry)

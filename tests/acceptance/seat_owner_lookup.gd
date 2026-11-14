@@ -24,7 +24,6 @@ func run_cases(database: HospitalContent, selected: Array) -> Dictionary:
 func _observe(x: Dictionary) -> void:
 	var probe: WaitingProbe = WaitingProbe.new(_content,x.space)
 	probe.environment = x.e
-	probe.visitors = x.c.visitors
 	x.l = probe
 	x.p.waiting_life = probe
 
@@ -33,7 +32,6 @@ func _dispose(x: Dictionary) -> void:
 	x.p.waiting_life = null
 	x.p.environment = null
 	x.l.environment = null
-	x.l.visitors = null
 	x.c.recruitment = null
 
 func _step_owner(x: Dictionary, visit: Dictionary, dispatch: bool) -> void:

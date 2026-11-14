@@ -242,7 +242,7 @@ func _refresh_preview() -> void:
 	# keep it; public BuildPreview.update callers still receive independent data.
 	if _preview.job!=null and _preview.job.complete and _preview.pending.is_empty() and not _result.is_empty() and _preview_boundary==boundary:
 		return
-	_result = _preview.update(simulation.world,0,completed_boundary)
+	_result = _preview.update(simulation.world)
 	_preview_boundary = boundary
 
 func _publish_preview() -> void:

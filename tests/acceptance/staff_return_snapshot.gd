@@ -18,7 +18,7 @@ func _run() -> void:
 		var staff: Dictionary = world.facts.staff.clin_cover
 		if first_idle.is_empty() and staff.life_task.phase=="idle":
 			first_idle = {"tick":world.sim_tick,"location":world.facts.actors.clin_cover.location.duplicate(true),"replacement_unchanged":world.facts.actors.clin_or_nurse.location==replacement,"leave_cleared":staff.leave_plan.is_empty()}
-		if ready_tick<0 and staff.life_task.phase=="idle" and staff.on_shift and not staff.block_new_work and staff.base_prepared: ready_tick = world.sim_tick
+		if ready_tick<0 and staff.life_task.phase=="idle" and staff.on_shift and not staff.block_new_work: ready_tick = world.sim_tick
 		var bodies: Array = []
 		for actor: Dictionary in world.facts.actors.values():
 			if actor.location.kind=="floor": bodies.append({"id":actor.id,"floor":actor.location.floor_id,"rect":sim.space.body_rectangle(actor)})

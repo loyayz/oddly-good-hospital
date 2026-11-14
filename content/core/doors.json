@@ -20,7 +20,7 @@
     "span_cells": 2
   },
   {
-    "clear_height_m": 4.8,
+    "clear_height_m": 2.8,
     "clear_width_m": 1.2,
     "equipment_class": "door",
     "fit_policy": "automatic",
@@ -30,7 +30,7 @@
     "span_cells": 1
   },
   {
-    "clear_height_m": 5.8,
+    "clear_height_m": 3.0,
     "clear_width_m": 2.7,
     "equipment_class": "door",
     "fit_policy": "automatic",
@@ -40,7 +40,7 @@
     "span_cells": 2
   },
   {
-    "clear_height_m": 4.2,
+    "clear_height_m": 2.6,
     "clear_width_m": 4.2,
     "equipment_class": "door",
     "fit_policy": "automatic",
@@ -50,7 +50,7 @@
     "span_cells": 3
   },
   {
-    "clear_height_m": 7.0,
+    "clear_height_m": 3.2,
     "clear_width_m": 4.2,
     "equipment_class": "door",
     "fit_policy": "automatic",

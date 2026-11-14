@@ -88,11 +88,7 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 	return _result(world,true,"",[id])
 
 func below_room(world: WorldState, floor_id: int, plot: Array) -> bool:
-	for room: Dictionary in world.facts.rooms.values():
-		if int(room.floor_id)!=floor_id-1: continue
-		for cell: Array in BuildGeometry.cells(room):
-			if int(cell[0])/32==int(plot[0]) and int(cell[1])/32==int(plot[1]): return true
-	return false
+	return space.room_use.has_room_in_plot(world,floor_id-1,plot)
 
 func _crew(world: WorldState, floor_id: int, plot: Array) -> Dictionary:
 	var candidate: WorldState = HospitalMaintenance.contractor_preview(world)
@@ -181,6 +177,7 @@ func _complete(world: WorldState, order: Dictionary) -> void:
 	world.invalidate_geometry()
 	order.remaining_milli = 0
 	order.phase = "completed"
+	world.operation_records_changed("floors","orders")
 	order.completed_tick = world.sim_tick
 	_release(world,order)
 	if not order.contributions.is_empty(): environment._receipt(world,"floor_module_completed",order.id,order.contributions,int(order.total_milli))

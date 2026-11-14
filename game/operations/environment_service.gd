@@ -1,6 +1,21 @@
 class_name HospitalEnvironment
 extends RefCounted
 
+# Only a stay on the floor exposes a patient to this location. A journey
+# includes its convoy passengers; a group waiting in a lift queue is a stay.
+static func patient_observation_place(world: WorldState, visit: Dictionary, geometry: HospitalSpace) -> Variant:
+	if visit.phase in ["departed","leaving"]: return null
+	var actor_id: String = visit.actor_id
+	var location: Dictionary = world.facts.actors[actor_id].location
+	if location.kind!="floor": return null
+	var owner: String = actor_id if world.facts.moves.has(actor_id) else ""
+	if owner.is_empty() and geometry!=null: owner = geometry.movement._member_owner(world,actor_id)
+	if not owner.is_empty():
+		if geometry==null: return null
+		geometry.lift_landings.bind(world)
+		if not geometry.lift_landings.queued(owner) or world.facts.moves[owner].has("lift_boarding_call"): return null
+	return Vector3i(int(location.floor_id),int(location.cell[0]),int(location.cell[1]))
+
 var content: HospitalContent
 var space: HospitalSpace
 var recruitment: RefCounted
@@ -17,6 +32,15 @@ var _positive_definitions: Dictionary = {}
 var _surface_sources: RefCounted = preload("res://game/operations/environment_surface_sources.gd").new()
 var _session_sources: RefCounted = preload("res://game/operations/environment_session_sources.gd").new()
 var _spawn_index: RefCounted = preload("res://game/operations/dirt_spawn_index.gd").new()
+static var _ground_offsets: Array[Vector3i] = _ordered_ground_offsets()
+
+static func _ordered_ground_offsets() -> Array[Vector3i]:
+	var offsets: Array[Vector3i] = []
+	for x: int in range(-4,5):
+		for y: int in range(-4,5):
+			offsets.append(Vector3i(absi(x)+absi(y),x,y))
+	offsets.sort()
+	return offsets
 
 func _init(database: HospitalContent, geometry: HospitalSpace) -> void:
 	content = database
@@ -129,7 +153,7 @@ func _prepare_observation_bounds(world: WorldState, floor_ids: Array = []) -> Va
 	if not _query.facilities_ready: _prepare_facility_sources(world)
 	if not _query.samples_ready: _prepare_sample_sources(world)
 	var rules: Dictionary = content.balance.environment
-	var positive_radius: int = int(rules.upgraded_range_cells if "R15" in world.facts.research else rules.range_cells)
+	var positive_radius: int = int(rules.upgraded_range_cells if "core:R15" in world.facts.research else rules.range_cells)
 	var groups: Array = [[_query.facilities,positive_radius,0,_query.facility_bounds],[_query.samples.walls,positive_radius,0,_query.sample_bounds.walls],[_query.samples.dirt,int(rules.range_cells),1,_query.sample_bounds.dirt],[_query.samples.machines,int(rules.range_cells),1,_query.sample_bounds.machines],[_query.samples.construction,int(rules.range_cells),1,_query.sample_bounds.construction]]
 	var requested: Dictionary = {}
 	# Direct reads and worker batches name their actual floors. The explicit
@@ -144,7 +168,7 @@ func _prepare_observation_bounds(world: WorldState, floor_ids: Array = []) -> Va
 	for floor_id: int in requested:
 		if bounds.has(floor_id): continue
 		space.query_counts["environment_observation_bound_floor_checks"] = int(space.query_counts.get("environment_observation_bound_floor_checks",0))+1
-		var regions: Array = [Rect2i(),Rect2i()]
+		var regions: Array = [null,null]
 		bounds[floor_id] = regions
 		for group: Array in groups:
 			if not group[0].has(floor_id): continue
@@ -152,9 +176,23 @@ func _prepare_observation_bounds(world: WorldState, floor_ids: Array = []) -> Va
 			if source_bounds.get(floor_id)==null:
 				bounds[floor_id] = null
 				break
-			var region: Rect2i = (source_bounds[floor_id] as Rect2i).grow(int(group[1]))
-			var previous: Rect2i = regions[int(group[2])]
-			regions[int(group[2])] = previous.merge(region) if previous.has_area() else region
+			var cells: Dictionary = group[0][floor_id]
+			if cells.is_empty(): continue
+			var kind: int = group[2]
+			var reach: BitMap = regions[kind]
+			if reach==null:
+				reach = BitMap.new()
+				reach.create(Vector2i(96,96))
+				regions[kind] = reach
+			var box: Rect2i = source_bounds[floor_id]
+			var radius: int = group[1]
+			# A filled source rectangle can be expanded once. Disconnected
+			# sources keep their own reach, including its outermost cells.
+			if box.get_area()==cells.size():
+				reach.set_bit_rect(box.grow(radius),true)
+			else:
+				for point: Vector2i in cells:
+					reach.set_bit_rect(Rect2i(point,Vector2i.ONE).grow(radius),true)
 		regions.make_read_only()
 	bounds.make_read_only()
 	_query.observation_bounds = bounds
@@ -225,20 +263,14 @@ func _sample_active(kind: String, records: Array) -> bool:
 func end_query() -> void:
 	_query_depth -= 1
 	if _query_depth>0: return
-	# Preserve static coverage across consumers; each floor retains a bounded
-	# set of origins. Viewing another floor cannot evict the operating batch.
+	# Preserve exact static coverage across consumers without an origin cap. Viewing another floor cannot evict the operating batch.
 	for floor_id: int in _query.get("edges",{}):
 		if not _coverage_cache.has(floor_id): continue
 		var entry: Dictionary = _coverage_cache[floor_id]
 		# An unscoped read of another world may have replaced this floor's owner.
 		if not entry.has("world") or entry.world.get_ref()!=_query.world or not is_same(entry.edges,_query.edges[floor_id]): continue
 		entry.coverage.merge(_query.coverage.get(floor_id,{}))
-		var excess: int = entry.coverage.size()-128
-		if excess>0:
-			# Preserve the original insertion-order eviction prefix without
-			# reallocating every remaining key on each individual removal.
-			var keys: Array = entry.coverage.keys()
-			for index: int in range(excess): entry.coverage.erase(keys[index])
+
 	_query.clear()
 
 func ensure(world: WorldState) -> void:
@@ -295,37 +327,35 @@ func spawn_dirt(world: WorldState, source_kind: String, source_id: String, sourc
 	var target: Array = []
 	if bool(source.bin_collects):
 		var radius: int = int(content.balance.cleanup.bin_range_cells)
-		begin_query(world)
-		var reachable: Dictionary = _coverage(world,floor_id,cell,radius,false,_coverage_edges(world,floor_id))
-		end_query()
+		var reachable: Variant = null
 		var layout: Dictionary = _spawn_index.layout(world,space,floor_id)
-		var bounds: Rect2 = Rect2(Vector2(int(cell[0])-radius,int(cell[1])-radius),Vector2.ONE*(2*radius+1))
-		# The shared sparse index returns sorted local IDs, retaining the original
-		# first reachable bin choice without enumerating every bin in the hospital.
-		for id: String in layout.index.candidates(floor_id,bounds):
-			var bin: Dictionary = world.facts.facilities[id]
-			if bin.definition_id==content.balance.cleanup.bin_definition_id and reachable.has(_cell_key(bin.cell)):
-				bin_id = id
-				break
+		var origin := Vector2i(int(cell[0]),int(cell[1]))
+		for y: int in layout.bins:
+			if absi(y-origin.y)>radius: continue
+			var row: Dictionary = layout.bins[y]
+			for x: int in row:
+				if absi(x-origin.x)+absi(y-origin.y)>radius: continue
+				var id: String = row[x]
+				if not bin_id.is_empty() and id>=bin_id: continue
+				if reachable==null:
+					begin_query(world)
+					reachable = _coverage(world,floor_id,cell,radius,false,_coverage_edges(world,floor_id))
+					end_query()
+				if reachable.has(_cell_key([x,y])): bin_id = id
 		if not bin_id.is_empty():
 			target = world.facts.facilities[bin_id].cell.duplicate()
 			var same_bin: Array = dirt.bins.get(bin_id,[])
 			if not same_bin.is_empty(): return str(same_bin[0])
 	if target.is_empty():
-		var candidates: Array = []
 		var ground: Dictionary = _ground_spawn_view(world,floor_id)
-		for x: int in range(int(cell[0])-4,int(cell[0])+5):
-			for y: int in range(int(cell[1])-4,int(cell[1])+5):
-				var point: Array = [x,y]
-				if _ground_spawn_legal(world,floor_id,point,ground):
-					candidates.append({"cell":point,"distance":absi(x-int(cell[0]))+absi(y-int(cell[1]))})
-		candidates.sort_custom(func(a: Dictionary,b: Dictionary) -> bool:
-			if a.distance!=b.distance: return a.distance<b.distance
-			if a.cell[0]!=b.cell[0]: return a.cell[0]<b.cell[0]
-			return a.cell[1]<b.cell[1])
-		if candidates.is_empty():
+		# Distance, then x and y, define the winning legal cell.
+		for offset: Vector3i in _ground_offsets:
+			var point: Array = [int(cell[0])+offset.y,int(cell[1])+offset.z]
+			if _ground_spawn_legal(world,floor_id,point,ground):
+				target = point
+				break
+		if target.is_empty():
 			return ""
-		target = candidates[0].cell
 	var count: int = int(dirt.plots.get(floor_id,{}).get(_spawn_index.plot_key(target),0))
 	if count>=int(content.balance.cleanup.active_patches_per_plot):
 		return ""
@@ -336,8 +366,9 @@ func spawn_dirt(world: WorldState, source_kind: String, source_id: String, sourc
 		"total_milli":work,"remaining_milli":work,"contributions":{},"worker_id":"","work_cell":[],"phase":"queued","reason":""}
 	_spawn_index.inserted(world,world.facts.environment.dirt[id])
 	_surface_sources.written(world,space,"dirt",id)
+	world.fact_record_changed("environment_sources",id)
 	# Thin dirt changes observations, not structural movement geometry.
-	world.touch(false)
+	world.touch_without_body_change()
 	space.public_areas.changed(world)
 	return id
 
@@ -345,7 +376,7 @@ func _ground_spawn_view(world: WorldState, floor_id: int) -> Dictionary:
 	var layout: Dictionary = _spawn_index.layout(world,space,floor_id)
 	var dirt: Dictionary = _spawn_index.dirt(world,space)
 	var guidance_posts: Array[Rect2]=[]
-	for id: String in world.facility_ids("SE01"):
+	for id: String in world.facility_ids("core:SE01"):
 		var facility: Dictionary=world.facts.facilities[id]
 		if int(facility.floor_id)!=floor_id or facility.get("location","floor")=="inventory": continue
 		var current: Dictionary=space.facility_layout(world,id)
@@ -355,18 +386,17 @@ func _ground_spawn_view(world: WorldState, floor_id: int) -> Dictionary:
 			guidance_posts.append(Rect2(float(cell[0]),float(cell[1]),size,size))
 	# Reuse sparse layout and current dirt lookups. Reservations are borrowed
 	# afresh from their owner for this synchronous spawn, including same-tick edits.
-	return {"points":layout.points,"index":layout.index,"dirt":dirt.points.get(floor_id,{}),"reservations":space.reservation_view(world).index,"guidance_posts":guidance_posts}
+	return {"points":layout.points,"occupied":layout.occupied,"dirt":dirt.points.get(floor_id,{}),"reservations":space.reservation_view(world).index,"guidance_posts":guidance_posts}
 
 func _ground_spawn_legal(world: WorldState, floor_id: int, cell: Array, view: Dictionary = {}) -> bool:
 	if not space.owned(world,floor_id,Vector2i(int(cell[0]),int(cell[1]))):
 		return false
-	if view.is_empty(): view = _ground_spawn_view(world,floor_id)
 	var point: Vector2 = Vector2(float(cell[0]),float(cell[1]))
+	if view.is_empty(): view = _ground_spawn_view(world,floor_id)
 	if view.points.has(point) or view.dirt.has(point): return false
+	if point.x>=0 and point.y>=0 and (view.occupied as BitMap).get_bitv(Vector2i(point)): return false
 	for post: Rect2 in view.get("guidance_posts",[]):
 		if post.intersects(Rect2(point,Vector2.ONE),false): return false
-	for id: String in view.index.candidates(floor_id,Rect2(point,Vector2(0.001,0.001))):
-		if (view.index as BodyIndex).rectangle(id).has_point(point): return false
 	return not (view.reservations as BodyIndex).intersects(floor_id,Rect2(point,Vector2.ONE),"")
 
 func renovation_quote(world: WorldState, payload: Dictionary) -> Dictionary:
@@ -420,26 +450,11 @@ func renovation_quote(world: WorldState, payload: Dictionary) -> Dictionary:
 func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandResult:
 	world.operation_records_changed("environment","orders")
 	match kind:
-		"renovate", "renovation_order":
+		"renovation_order":
 			var quote: Dictionary = renovation_quote(world,payload)
 			if not quote.ok:
 				return _reject(world,quote.reason)
-			var id: String = "renovation_%08d" % (int(world.facts.entity_next)+1)
-			var payment: CommandResult = HospitalLedger.post(world,LedgerEntry.new(id,"renovation_material",-int(quote.cost)))
-			if not payment.accepted:
-				return payment
-			world.new_id("renovation")
-			var units: Array = []
-			for raw: Dictionary in quote.units:
-				units.append({"id":id+":"+str(units.size()),"key":raw.key,"cell":raw.cell,"edge":raw.edge,
-					"original":raw.original,"paid_cost":quote.unit_price,"remaining_milli":int(content.balance.renovation.work_seconds_per_unit)*1000,
-					"total_milli":int(content.balance.renovation.work_seconds_per_unit)*1000,"started":false,"phase":"queued",
-					"worker_id":"","work_cell":[],"contributions":{},"tool_id":"","tool_collected":false})
-			world.facts.environment.orders[id] = {"id":id,"floor_id":quote.floor_id,"material_id":quote.material_id,
-				"surface":quote.surface,"unit_price":quote.unit_price,"cost":quote.cost,"units":units,"created_tick":world.sim_tick,
-				"paused":false,"cancel_requested":false,"refunded":0,"phase":"queued","reason":""}
-			world.touch()
-			return CommandResult.new(true,"applied","",[id],world.revision)
+			return _order_renovation(world,quote)
 		"renovation_pause", "renovation_resume", "renovation_cancel":
 			var id: String = str(payload.get("order_id",""))
 			if not world.facts.environment.orders.has(id):
@@ -458,83 +473,109 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 					HospitalLedger.post(world,LedgerEntry.new(id,"renovation_cancel_refund",refund))
 					order.refunded += refund
 				order.cancel_requested = true
-				_finish_order(order)
+				_finish_order(world,order)
 			else:
 				order.paused = kind=="renovation_pause"
 				if order.paused:
 					for unit: Dictionary in order.units:
 						_release(world,unit)
-			world.touch()
+			world.touch(false)
 			return CommandResult.new(true,"applied","",[id],world.revision)
 		"cleanup_pin":
 			var id: String = str(payload.get("dirt_id",""))
 			if not id.is_empty() and not world.facts.environment.dirt.has(id):
 				return _reject(world,"待清扫目标不存在")
 			world.facts.environment.pinned_dirt_id = id
-			world.touch()
+			world.touch(false)
 			return CommandResult.new(true,"applied","",[id],world.revision)
+		"assign_cleaning_floor":
+			var staff_id: String = str(payload.get("staff_id",""))
+			var staff: Dictionary = world.facts.staff.get(staff_id,{})
+			var floor_value: Variant = payload.get("floor_id")
+			if staff.get("role","")!="cleaner" or staff.get("departed",false): return _reject(world,"请选择在职保洁员")
+			if not WorldState._natural(floor_value) or int(floor_value)<1 or HospitalSpace.floor_plots(world,int(floor_value)).is_empty():
+				return _reject(world,"请选择已建成的楼层")
+			var floor_id: int = int(floor_value)
+			if cleaning_floor(staff)==floor_id: return CommandResult.new(true,"duplicate","",[],world.revision)
+			var patch: Dictionary = world.facts.environment.dirt.get(staff.get("active_job_id",""),{})
+			if patch.get("worker_id","")==staff_id and int(patch.floor_id)!=floor_id:
+				var movement: Dictionary = world.facts.moves.get(staff_id,{})
+				if movement.get("target_floor")==patch.floor_id and movement.get("target_cell")==patch.work_cell:
+					space.cancel_ground_move(world,staff_id)
+				_release(world,patch)
+			if floor_id==1: staff.erase("cleaning_floor")
+			else: staff.cleaning_floor = floor_id
+			world.touch(false)
+			return CommandResult.new(true,"applied","",[staff_id],world.revision)
 	return _reject(world,"未知环境操作")
 
 func dispatch(world: WorldState) -> void:
 	_worked.clear()
-	for staff: Dictionary in world.facts.staff.values():
-		if staff.role=="cleaner":
-			staff.dispatch_idle = false
-			staff.dispatch_idle_tick = world.sim_tick
-	for patch: Dictionary in world.facts.environment.dirt.values():
+	var cleaner_ids: Array = world.staff_ids("cleaner")
+	for id: String in cleaner_ids:
+		var staff: Dictionary = world.facts.staff[id]
+		staff.dispatch_idle = false
+		staff.dispatch_idle_tick = world.sim_tick
+	for patch_id: String in _active_cleanup_ids(world):
+		var patch: Dictionary = world.facts.environment.dirt[patch_id]
 		if not str(patch.worker_id).is_empty() and not _worker_ready(world,str(patch.worker_id),str(patch.id)):
 			_release(world,patch)
-	var pending: Dictionary = {}
 	var pending_floors: Dictionary = {}
 	var cleanup_indexed: bool = false
-	for staff_id: String in world.ids("staff"):
+	var aged_tick: int = world.sim_tick-int(content.balance.cleanup.aging_seconds)*10
+	for staff_id: String in cleaner_ids:
 		var staff: Dictionary = world.facts.staff[staff_id]
 		if staff.role!="cleaner" or not _worker_ready(world,staff_id):
 			continue
 		if not cleanup_indexed:
 			for patch: Dictionary in world.facts.environment.dirt.values():
 				if not str(patch.worker_id).is_empty(): continue
-				pending[patch.id] = patch
 				var floor_id: int = int(patch.floor_id)
 				if not pending_floors.has(floor_id): pending_floors[floor_id] = {}
 				pending_floors[floor_id][patch.id] = patch
 			cleanup_indexed = true
-		var candidates: Array = []
-		var zone: Dictionary = staff.get("work_region",{})
-		var available: Dictionary = pending_floors.get(int(zone.floor_id),{}) if zone.get("strict",false) and zone.has("floor_id") else pending
+		var available: Dictionary = pending_floors.get(cleaning_floor(staff),{})
 		if available.is_empty(): continue
-		# Selection only reads routes. Commit the winning task after closing the
+		var pinned_id: String = world.facts.environment.pinned_dirt_id
+		var location: Dictionary = world.facts.actors[staff_id].location
+		var origin: Vector2 = ConvoyTrail.point(location.cell) if location.kind=="floor" else Vector2.ZERO
+		var eligible: Array = []
+		for patch: Dictionary in available.values():
+			var grid_distance: float = absf(float(patch.cell[0])-origin.x)+absf(float(patch.cell[1])-origin.y)
+			eligible.append({"patch":patch,"aged":int(patch.generated_tick)<=aged_tick,"pinned":pinned_id==patch.id,"grid_distance":grid_distance})
+		eligible.sort_custom(func(a: Dictionary,b: Dictionary) -> bool:
+			if a.aged!=b.aged: return a.aged
+			if a.pinned!=b.pinned: return a.pinned
+			if a.patch.generated_tick!=b.patch.generated_tick: return a.patch.generated_tick<b.patch.generated_tick
+			if a.grid_distance!=b.grid_distance: return a.grid_distance<b.grid_distance
+			return a.patch.id<b.patch.id)
+		# Prove a reachable work position in priority order. Commit after closing the
 		# scope, so the next worker sees every earlier assignment immediately.
 		space.begin_dynamic_route_query(world)
-		for patch: Dictionary in available.values():
-			if not _allowed_region(staff,int(patch.floor_id),patch.cell):
-				continue
+		var selected: Dictionary = {}
+		var work_cell: Array = []
+		for row: Dictionary in eligible:
+			var patch: Dictionary = row.patch
 			var place: Dictionary = _cleanup_position(world,staff_id,int(patch.floor_id),patch.cell) if str(patch.bin_id).is_empty() else _work_position(world,staff_id,int(patch.floor_id),patch.cell,true)
 			if place.is_empty():
 				patch.reason = "没有本员工可达的完整清扫操作位"
 				continue
-			candidates.append({"patch":patch,"place":place,"aged":world.sim_tick-int(patch.generated_tick)>=int(content.balance.cleanup.aging_seconds)*10,
-				"pinned":str(world.facts.environment.pinned_dirt_id)==str(patch.id)})
+			selected = patch
+			work_cell = place.cell
+			break
 		space.end_route_query()
-		candidates.sort_custom(func(a: Dictionary,b: Dictionary) -> bool:
-			if a.aged!=b.aged: return a.aged
-			if a.pinned!=b.pinned: return a.pinned
-			if a.patch.generated_tick!=b.patch.generated_tick: return a.patch.generated_tick<b.patch.generated_tick
-			if a.place.distance!=b.place.distance: return a.place.distance<b.place.distance
-			return a.patch.id<b.patch.id)
-		if not candidates.is_empty():
-			var selected: Dictionary = candidates[0]
+		if not selected.is_empty():
 			if HospitalStaffWellbeing.yield_for_work(world,content,space,[staff_id]): continue
-			selected.patch.worker_id = staff_id
-			selected.patch.work_cell = selected.place.cell
-			selected.patch.phase = "travelling"
-			selected.patch.reason = ""
-			staff.active_job_id = selected.patch.id
-			pending.erase(selected.patch.id)
-			pending_floors[int(selected.patch.floor_id)].erase(selected.patch.id)
+			selected.worker_id = staff_id
+			selected.work_cell = work_cell
+			selected.phase = "travelling"
+			selected.reason = ""
+			staff.active_job_id = selected.id
+			available.erase(selected.id)
 	var safety: Dictionary = {}
 	var tool_checked: bool = false
 	var available_tools: Array = []
+	var admitted_at_entry: bool = false
 	for order_id: String in world.active_operation_ids("environment","orders",["completed","cancelled"],true):
 		var order: Dictionary = world.facts.environment.orders[order_id]
 		if order.phase in ["completed","cancelled"] or order.paused:
@@ -558,7 +599,16 @@ func dispatch(world: WorldState) -> void:
 			if not _unit_safe(world,order,unit,safety):
 				order.reason = "等待施工单元无人占用及临床安全边界"
 				continue
-			var candidate: WorldState = HospitalMaintenance.contractor_preview(world)
+			if admitted_at_entry:
+				order.reason = "等待入口实际空位，外部维修人员尚未入院"
+				continue
+			var contractor: Dictionary = HospitalMaintenance.contractor_actor(world)
+			if not HospitalMaintenance.contractor_can_enter(world,space,contractor):
+				order.reason = "等待入口实际空位，外部维修人员尚未入院"
+				continue
+			var candidate: WorldState = HospitalMaintenance.contractor_preview(world,contractor)
+			# Only the preview actor is added; static owners and permissions are unchanged.
+			space.prepare_projection(world,candidate,[],[int(world.facts.entry.floor_id),int(order.floor_id)])
 			var probe_id: String = "contractor_preview"
 			var place: Dictionary = _work_position(candidate,probe_id,int(order.floor_id),unit.cell,true)
 			if place.is_empty():
@@ -577,19 +627,30 @@ func dispatch(world: WorldState) -> void:
 			if worker_id.is_empty():
 				order.reason = "等待入口实际空位，外部维修人员尚未入院"
 				continue
+			# This dispatch cannot move the body now occupying the entry.
+			admitted_at_entry = true
 			unit.worker_id = worker_id
 			unit.work_cell = place.cell
 			unit.tool_id = tool_id
 			unit.tool_cell = tool_position.cell
 			unit.tool_collected = false
 			assigned += 1
-	for staff_id: String in world.ids("staff"):
+	for staff_id: String in cleaner_ids:
 		var staff: Dictionary = world.facts.staff[staff_id]
 		if staff.role=="cleaner" and _worker_ready(world,staff_id):
 			staff.dispatch_idle = true
 
+func _active_cleanup_ids(world: WorldState) -> Array:
+	var ids: Array = []
+	for staff_id: String in world.staff_ids("cleaner"):
+		var id: String = str(world.facts.staff[staff_id].get("active_job_id",""))
+		var patch: Dictionary = world.facts.environment.dirt.get(id,{})
+		if patch.get("worker_id","")==staff_id: ids.append(id)
+	ids.sort()
+	return ids
+
 func advance(world: WorldState) -> void:
-	for id: String in _ordered(world.facts.environment.dirt):
+	for id: String in _active_cleanup_ids(world):
 		var patch: Dictionary = world.facts.environment.dirt[id]
 		if str(patch.worker_id).is_empty():
 			continue
@@ -611,6 +672,7 @@ func advance(world: WorldState) -> void:
 			_spawn_index.removing(world,patch)
 			_surface_sources.removing(world,space,"dirt",id)
 			world.facts.environment.dirt.erase(id)
+			world.fact_record_changed("environment_sources",id)
 			if world.facts.environment.pinned_dirt_id==id:
 				world.facts.environment.pinned_dirt_id = ""
 			space.public_areas.changed(world)
@@ -646,6 +708,7 @@ func advance(world: WorldState) -> void:
 			if not _arrive(world,unit,int(order.floor_id),unit.work_cell):
 				continue
 			unit.started = true
+			if unit.phase!="working": world.fact_record_changed("environment_sources",str(unit.id))
 			unit.phase = "working"
 			order.phase = "working"
 			order.reason = ""
@@ -659,11 +722,12 @@ func advance(world: WorldState) -> void:
 				world.facts.environment.surfaces[unit.key] = {"floor_id":order.floor_id,"cell":unit.cell.duplicate(),
 					"surface":order.surface,"edge":unit.edge,"material_id":order.material_id,"paid_cost":unit.paid_cost,"order_id":order.id}
 				_surface_sources.written(world,space,"surfaces",str(unit.key))
+				world.fact_record_changed("environment_sources",str(unit.key))
 				_receipt(world,"renovation_completed",str(unit.id),unit.contributions,int(unit.total_milli))
 				unit.phase = "completed"
 				if not _continue_renovation(world,order,unit,safety): _release(world,unit)
 				space.public_areas.changed(world)
-		_finish_order(order)
+		_finish_order(world,order)
 
 # The same visiting worker can collect material for the next unit of this order.
 # Only its task ownership changes; no actor moves or work progress are fabricated.
@@ -736,6 +800,7 @@ func _worker_ready(world: WorldState, id: String, own_job: String = "") -> bool:
 
 func _release(world: WorldState, job: Dictionary) -> void:
 	var worker_id: String = str(job.get("worker_id",""))
+	if job.has("key") and job.get("phase","")=="working": world.fact_record_changed("environment_sources",str(job.id))
 	if world.facts.staff.has(worker_id) and world.facts.staff[worker_id].get("active_job_id","")==job.id:
 		world.facts.staff[worker_id].active_job_id = ""
 	HospitalMaintenance.release_contractor(world,space,worker_id)
@@ -758,13 +823,28 @@ func _cleanup_position(world: WorldState, staff_id: String, floor_id: int, targe
 	var origin: Vector2 = Vector2(float(actor.location.cell[0]),float(actor.location.cell[1])) if actor.location.kind=="floor" else Vector2.ZERO
 	var start: Vector2i = Vector2i(roundi(origin.x),roundi(origin.y))
 	var stub: float = origin.distance_to(Vector2(start))
+	var order: Array[Vector2i] = []
+	for index: int in candidates.size():
+		var cell: Array = candidates[index]
+		order.append(Vector2i(absi(start.x-int(cell[0]))+absi(start.y-int(cell[1])),index))
+	# The route quote starts at the same rounded cell for an unsupported body.
+	# Graph legs are orthogonal and connectors carry their anchor XY across floors.
+	if actor.location.kind=="floor" and actor.get("posture","standing")!="lying" and start==Vector2i(roundi(actor.location.cell[0]),roundi(actor.location.cell[1])):
+		order.sort()
 	var best: Dictionary = {}
-	for cell: Array in candidates:
-		if not best.is_empty() and stub+absi(start.x-int(cell[0]))+absi(start.y-int(cell[1]))>=float(best.distance): continue
+	var best_index: int = candidates.size()
+	for candidate: Vector2i in order:
+		var lower_bound: float = stub+candidate.x
+		if not best.is_empty() and (lower_bound>float(best.distance) or (lower_bound==float(best.distance) and candidate.y>best_index)): continue
+		var cell: Array = candidates[candidate.y]
 		if not _cleanup_contact(world,actor,floor_id,target,space._actor_rect(actor,Vector2(float(cell[0]),float(cell[1])))): continue
 		var route: Dictionary = space.route_cost(world,staff_id,floor_id,cell)
-		if route.ok and (best.is_empty() or float(route.walking_distance)<float(best.distance)):
+		if not route.ok: continue
+		var distance: float = float(route.walking_distance)
+		# Equal walking distances use the original contact order.
+		if best.is_empty() or distance<float(best.distance) or (distance==float(best.distance) and candidate.y<best_index):
 			best = {"cell":cell,"distance":route.walking_distance}
+			best_index = candidate.y
 	return best
 
 func _cleanup_contact(world: WorldState, actor: Dictionary, floor_id: int, target: Array, body: Rect2) -> bool:
@@ -793,7 +873,7 @@ func _cleanup_contact(world: WorldState, actor: Dictionary, floor_id: int, targe
 				if hit==null: continue
 				var open: bool = false
 				for door: Dictionary in query._doors:
-					if not door.ok or door.room_id!=wall.room_id or door.axis!=axis: continue
+					if not door.ok or door.axis!=axis: continue
 					var opening: Rect2 = door.opening
 					var door_line: float = opening.position.y if axis=="x" else opening.position.x
 					var along: float = hit.x if axis=="x" else hit.y
@@ -846,9 +926,6 @@ func _safety_query(world: WorldState) -> Dictionary:
 	# no safety result or geometry survives the local synchronous phase.
 	var occupied: BodyIndex = BodyIndex.new()
 	var rooms: Dictionary = {}
-	for actor_id: String in world.facts.actors:
-		var actor: Dictionary = world.facts.actors[actor_id]
-		if actor.location.kind=="floor": occupied.update("actor:"+actor_id,int(actor.location.floor_id),space.body_rectangle(actor))
 	for stay_id: String in world.facts.ward_stays:
 		var stay: Dictionary = world.facts.ward_stays[stay_id]
 		var bed: Dictionary = world.facts.facilities[stay.bed_id]
@@ -876,15 +953,14 @@ func _unit_safe(world: WorldState, order: Dictionary, unit: Dictionary, safety: 
 	var rectangle: Rect2 = Rect2(float(unit.cell[0]),float(unit.cell[1]),1,1)
 	# BodyIndex retains the original full Rect2 intersection, not just an
 	# anchor-cell test. Excluding this worker never excludes beds or sessions.
-	if safety.occupied.intersects(floor_id,rectangle,"actor:"+str(unit.worker_id)): return false
+	if space.intersects_actor_body(world,floor_id,rectangle,str(unit.worker_id)): return false
+	if safety.occupied.intersects(floor_id,rectangle,""): return false
 	if safety.rooms.has(floor_id) and safety.rooms[floor_id].has(_room_at(world,floor_id,unit.cell)): return false
 	return true
 
 func _unit_safe_direct(world: WorldState, order: Dictionary, unit: Dictionary) -> bool:
 	var rectangle: Rect2 = Rect2(float(unit.cell[0]),float(unit.cell[1]),1,1)
-	for actor_id: String in world.facts.actors:
-		var actor: Dictionary = world.facts.actors[actor_id]
-		if actor_id!=str(unit.worker_id) and actor.location.kind=="floor" and int(actor.location.floor_id)==int(order.floor_id) and space.body_rectangle(actor).intersects(rectangle): return false
+	if space.intersects_actor_body(world,int(order.floor_id),rectangle,str(unit.worker_id)): return false
 	for stay: Dictionary in world.facts.ward_stays.values():
 		var bed: Dictionary = world.facts.facilities[stay.bed_id]
 		if int(bed.floor_id)==int(order.floor_id) and _rectangle(bed).grow(1).intersects(rectangle): return false
@@ -915,11 +991,14 @@ func _surface_ordered(world: WorldState, key: String) -> bool:
 				return true
 	return false
 
-func _finish_order(order: Dictionary) -> void:
+func _finish_order(world: WorldState, order: Dictionary) -> void:
 	for unit: Dictionary in order.units:
 		if unit.phase not in ["completed","cancelled"]:
 			return
-	order.phase = "cancelled" if order.cancel_requested else "completed"
+	var phase: String = "cancelled" if order.cancel_requested else "completed"
+	if order.phase!=phase:
+		order.phase = phase
+		world.operation_records_changed("environment","orders")
 
 func _contribute(job: Dictionary, staff_id: String, amount: int) -> void:
 	job.contributions[staff_id] = int(job.contributions.get(staff_id,0))+amount
@@ -944,18 +1023,15 @@ func _receipt(world: WorldState, kind: String, source_id: String, contributions:
 	# publishes its actual material, dirt or completed-floor change separately.
 	world.touch(false)
 
-func _allowed_region(staff: Dictionary, floor_id: int, cell: Array) -> bool:
-	var zone: Dictionary = staff.get("work_region",{})
-	if zone.is_empty() or not zone.get("strict",false):
-		return true
-	return int(zone.get("floor_id",floor_id))==floor_id and Rect2(float(zone.origin[0]),float(zone.origin[1]),float(zone.size[0]),float(zone.size[1])).has_point(Vector2(float(cell[0]),float(cell[1])))
+static func cleaning_floor(staff: Dictionary) -> int:
+	return int(staff.get("cleaning_floor",1))
 
 func _work_amount(world: WorldState, staff_id: String, action: String = "") -> int:
 	if world.facts.maintenance.get("contractors",{}).has(staff_id): return 100
 	if recruitment!=null and recruitment.has_method("work_rate"):
 		if action.is_empty(): action = "cleanup" if world.facts.staff[staff_id].role=="cleaner" else "surface_unit"
 		return roundi(100.0*float(recruitment.call("work_rate",world,staff_id,action)))
-	var skill: int = int(world.facts.staff[staff_id].get("skill",world.facts.staff[staff_id].get("level",1)))
+	var skill: int = int(world.facts.staff[staff_id].get("skill",1))
 	return roundi(100.0*(1.0+float(content.balance.staff_practice.speed_per_extra_level)*maxi(0,skill-1)))
 
 func _ordered(collection: Dictionary) -> Array:
@@ -967,18 +1043,20 @@ func _rectangle(facility: Dictionary) -> Rect2:
 	return Rect2(float(facility.cell[0]),float(facility.cell[1]),float(facility.get("footprint",[1,1])[0]),float(facility.get("footprint",[1,1])[1]))
 
 func _room_at(world: WorldState, floor_id: int, cell: Array) -> String:
-	for room: Dictionary in world.facts.rooms.values():
-		if int(room.floor_id)==floor_id and room.get("structure_valid",true) and BuildGeometry.contains(room,cell):
-			return str(room.id)
-	return ""
+	return space.room_use.room_at(world,floor_id,Vector2i(int(cell[0]),int(cell[1])))
 
 func _wall_edge(world: WorldState, floor_id: int, cell: Array, edge: String) -> bool:
 	var offset: Array = {"north":[0,-1],"south":[0,1],"west":[-1,0],"east":[1,0]}.get(edge,[])
 	if offset.is_empty():
 		return false
 	var other: Array = [int(cell[0])+int(offset[0]),int(cell[1])+int(offset[1])]
+	var neighbor := Vector2i(int(other[0]),int(other[1]))
+	if is_same(_query.get("world"),world) and _query.edges.has(floor_id):
+		var edges: Dictionary = _query.edges[floor_id]
+		var key: Vector3i = _coverage_edge_key(cell,other)
+		return edges.blocked.has(neighbor) or edges.walls.has(key)
 	var geometry: FloorStaticGeometry = space._navigation.floor_geometry(space,world,floor_id)
-	return geometry._blocked.has(Vector2i(int(other[0]),int(other[1]))) or _wall_between(world,floor_id,cell,other,geometry)
+	return geometry._blocked.has(neighbor) or _wall_between(world,floor_id,cell,other,geometry)
 
 func _wall_between(world: WorldState, floor_id: int, first: Array, second: Array, geometry: FloorStaticGeometry = null) -> bool:
 	if first==second:
@@ -992,13 +1070,7 @@ func _wall_between(world: WorldState, floor_id: int, first: Array, second: Array
 	var walls: Array[String] = geometry.wall_index.candidates(floor_id,bounds)
 	space.query_counts["environment_wall_candidates"] = int(space.query_counts.get("environment_wall_candidates",0))+walls.size()
 	if walls.is_empty(): return false
-	var doors: Dictionary = {}
-	for id: String in geometry.door_index.candidates(floor_id,bounds): doors[id] = true
-	# Real temporary openings can extend beyond their static door rectangles.
-	# Their current span applies to everyone observing sound/materials, not
-	# only the original actor allowed to move through the reservation.
-	for region: Dictionary in space._reservation_regions(world,floor_id,bounds):
-		if region.reservation.kind=="door" and geometry.door_order.has(region.reservation_id): doors[region.reservation_id] = true
+	var doors: Array[String] = geometry.door_index.candidates(floor_id,bounds)
 	space.query_counts["environment_wall_door_candidates"] = int(space.query_counts.get("environment_wall_door_candidates",0))+doors.size()
 	for id: String in walls:
 		var wall: Dictionary = geometry._walls[int(id)]
@@ -1008,8 +1080,8 @@ func _wall_between(world: WorldState, floor_id: int, first: Array, second: Array
 			var door: Dictionary = geometry.doors[int(geometry.door_order[door_id])].door
 			var door_line: int = int(door.cell[1] if horizontal else door.cell[0])
 			var door_start: int = int(door.cell[0] if horizontal else door.cell[1])
-			var span: int = int(world.facts.adaptations.get(door.id,{}).get("span",door.span))
-			if (str(wall.room_id).is_empty() or door.room_id==wall.room_id) and door.axis==axis and door_line==line and along>=door_start and along<door_start+span:
+			var span: int = int(door.span)
+			if door.axis==axis and door_line==line and along>=door_start and along<door_start+span:
 				opening = true
 				break
 		if not opening: return true
@@ -1031,23 +1103,15 @@ func _coverage_edges(world: WorldState, floor_id: int) -> Dictionary:
 		return _query.edges[floor_id]
 	if _query.get("world")==world and not _query.facilities_ready: _prepare_facility_sources(world)
 	var cached: Dictionary = _coverage_cache.get(floor_id,{})
-	# Scoped observers consume committed owner notifications. Door changes
-	# repair only their changed edges, without acquiring the floor source again.
-	# Direct raw-fact queries retain their complete source check.
+	# Scoped observations share the current static floor source.
 	if _query.get("world")==world and cached.has("world") and cached.world.get_ref()==world and cached.revision==world.geometry_revision:
-		_apply_door_changes(world,floor_id,cached)
 		space.query_counts["environment_coverage_source_hits"] = int(space.query_counts.get("environment_coverage_source_hits",0))+1
 		return _use_coverage_edges(world,floor_id,cached)
 	space.query_counts["environment_coverage_source_checks"] = int(space.query_counts.get("environment_coverage_source_checks",0))+1
 	var layout: Dictionary = world.facts.floors.overrides.get(str(floor_id),{})
-	var source: Dictionary = {"floor_id":floor_id,"plots":space.floor_plots(world,floor_id),"blocked":layout.get("blocked",[]),"walls":[],"doors":[],"screens":[]}
-	for wall: Dictionary in layout.get("wall_edges",[]): source.walls.append(wall.merged({"room_id":""}))
-	if not layout.has("wall_edges"):
-		for room: Dictionary in world.facts.rooms.values():
-			if int(room.floor_id)!=floor_id or not room.get("structure_valid",true): continue
-			for wall: Dictionary in BuildGeometry.room_walls(room): source.walls.append(wall.merged({"room_id":room.id}))
+	var source: Dictionary = {"floor_id":floor_id,"plots":space.floor_plots(world,floor_id),"blocked":layout.get("blocked",[]),"walls":layout.get("wall_edges",[]),"doors":[],"screens":[]}
 	for door: Dictionary in layout.get("doors",[]):
-		source.doors.append({"id":door.id,"room_id":door.room_id,"axis":door.axis,"cell":door.cell,"span":int(door.span)})
+		source.doors.append({"id":door.id,"axis":door.axis,"cell":door.cell,"span":int(door.span)})
 	var screens: Array = []
 	if _query.get("world")==world:
 		for id: String in _query.screens.get(floor_id,[]): screens.append(world.facts.facilities[id])
@@ -1061,139 +1125,39 @@ func _coverage_edges(world: WorldState, floor_id: int) -> Dictionary:
 	if cached.has("world") and cached.world.get_ref()==world and cached.get("source",{})==source:
 		cached.world = weakref(world)
 		cached.revision = world.geometry_revision
-		_sync_door_spans(world,cached)
-		_apply_door_changes(world,floor_id,cached,source if _query.get("world")!=world else {})
 		return _use_coverage_edges(world,floor_id,cached)
-	var edges: Dictionary = {"walls":{},"noise":{},"blocked":{},"owned":{},"wall_overrides":{}}
+	var edges: Dictionary = {"walls":{},"noise":{},"blocked":{},"owned":{}}
 	for plot: Array in source.plots: edges.owned[Vector2i(int(plot[0]),int(plot[1]))] = true
 	for cell: Array in source.blocked: edges.blocked[Vector2i(int(cell[0]),int(cell[1]))] = true
+	var doors_by_line: Dictionary = {}
+	for door: Dictionary in source.doors:
+		var horizontal: bool = door.axis=="x"
+		var line: int = int(door.cell[1] if horizontal else door.cell[0])
+		var begin: int = int(door.cell[0] if horizontal else door.cell[1])
+		doors_by_line.get_or_add([door.axis,line],[]).append([begin,begin+int(door.span)])
 	for wall: Dictionary in source.walls:
-		for along: int in range(int(wall.low),int(wall.high)):
-			var opening: bool = false
-			for door: Dictionary in source.doors:
-				var line: int = int(door.cell[1] if wall.axis=="x" else door.cell[0])
-				var begin: int = int(door.cell[0] if wall.axis=="x" else door.cell[1])
-				var span: int = int(door.span)
-				if (str(wall.room_id).is_empty() or door.room_id==wall.room_id) and door.axis==wall.axis and line==int(wall.line) and along>=begin and along<begin+span:
-					opening = true
-					break
-			if not opening: edges.walls[Vector3i(0 if wall.axis=="x" else 1,int(wall.line),along)] = true
+		var low: int = int(wall.low)
+		var high: int = int(wall.high)
+		var line: int = int(wall.line)
+		var axis: int = 0 if wall.axis=="x" else 1
+		var openings: Dictionary = {}
+		for span: Array in doors_by_line.get([wall.axis,line],[]):
+			for along: int in range(maxi(low,int(span[0])),mini(high,int(span[1]))):
+				openings[along] = true
+		for along: int in range(low,high):
+			if not openings.has(along): edges.walls[Vector3i(axis,line,along)] = true
 	for edge: Vector3i in source.screens: edges.noise[edge] = true
 	edges.native_coverage = _prepare_coverage_masks(edges)
-	_coverage_used += 1
-	var entry: Dictionary = {"world":weakref(world),"revision":world.geometry_revision,"source":source.duplicate(true),"edges":edges,"coverage":{},"used":_coverage_used,"doors":{},"spans":{},"dirty_doors":{}}
-	for door: Dictionary in entry.source.doors: entry.doors[door.id] = door
-	_sync_door_spans(world,entry)
-	_apply_door_changes(world,floor_id,entry,source if _query.get("world")!=world else {})
+	var entry: Dictionary = {"world":weakref(world),"revision":world.geometry_revision,"source":source.duplicate(true),"edges":edges,"coverage":{},"used":_coverage_used}
 	_coverage_cache[floor_id] = entry
-	if _coverage_cache.size()>8:
-		var floors: Array = _coverage_cache.keys()
-		floors.sort_custom(func(a: int,b: int)->bool: return int(_coverage_cache[a].used)<int(_coverage_cache[b].used))
-		while _coverage_cache.size()>8: _coverage_cache.erase(floors.pop_front())
+
 	if _query.get("world")==world: _query.edges[floor_id] = entry.edges
 	return entry.edges
 
-# Only resident environment floors observe this existing owner notification.
-# A bounded set of dirty door IDs survives release; there is no shared history
-# to consume and no enumeration of every current reservation or floor door.
 func _reservation_updated(world: WorldState, id: String) -> void:
 	_session_sources.layout_changed(world,space,id)
-	for entry: Dictionary in _coverage_cache.values():
-		if not entry.has("world") or entry.world.get_ref()!=world or not entry.doors.has(id): continue
-		var door: Dictionary = entry.doors[id]
-		var span: int = int(world.facts.adaptations.get(id,{}).get("span",door.span))
-		if span!=int(entry.spans.get(id,door.span)): entry.dirty_doors[id] = true
-
-# Complete source acquisition is restricted to a cold/layout-changed floor or
-# the explicit raw-fact path. Formal reservation changes use the callback above.
-func _sync_door_spans(world: WorldState, entry: Dictionary) -> void:
-	for id: String in entry.doors:
-		var door: Dictionary = entry.doors[id]
-		if int(world.facts.adaptations.get(id,{}).get("span",door.span))!=int(entry.spans.get(id,door.span)):
-			entry.dirty_doors[id] = true
-
-func _apply_door_changes(world: WorldState, floor_id: int, entry: Dictionary, raw_source: Dictionary = {}) -> void:
-	if entry.dirty_doors.is_empty(): return
-	var affected: Dictionary = {}
-	for id: String in entry.dirty_doors:
-		var door: Dictionary = entry.doors[id]
-		var previous: int = int(entry.spans.get(id,door.span))
-		var current: int = int(world.facts.adaptations.get(id,{}).get("span",door.span))
-		if current==int(door.span): entry.spans.erase(id)
-		else: entry.spans[id] = current
-		var start: int = int(door.cell[0] if door.axis=="x" else door.cell[1])
-		var line: int = int(door.cell[1] if door.axis=="x" else door.cell[0])
-		for along: int in range(start+mini(previous,current),start+maxi(previous,current)):
-			affected[Vector3i(0 if door.axis=="x" else 1,line,along)] = true
-	entry.dirty_doors.clear()
-	if affected.is_empty(): return
-	var geometry: FloorStaticGeometry = space._navigation.floor_geometry(space,world,floor_id) if raw_source.is_empty() else null
-	var changed: Dictionary = {}
-	var old: Dictionary = entry.edges
-	for key: Vector3i in affected:
-		var first: Array = [key.z,key.y-1] if key.x==0 else [key.y-1,key.z]
-		var second: Array = [key.z,key.y] if key.x==0 else [key.y,key.z]
-		# A second room or overlapping door can keep this edge closed/open.
-		var closed: bool = _wall_between(world,floor_id,first,second,geometry) if raw_source.is_empty() else _raw_source_wall_closed(world,raw_source,key)
-		if closed!=bool(old.wall_overrides.get(key,old.walls.has(key))): changed[key] = closed
-	space.query_counts["environment_coverage_door_edge_checks"] = int(space.query_counts.get("environment_coverage_door_edge_checks",0))+affected.size()
-	if changed.is_empty(): return
-	# Workers and older observations retain the immutable prior snapshot. Packed
-	# arrays alias on assignment, so each changed snapshot copies exactly 18 KiB.
-	var updated: Dictionary = old.duplicate()
-	updated.wall_overrides = old.wall_overrides.duplicate()
-	var ready: bool = old.native_coverage.get("ready",false)
-	if ready:
-		updated.native_coverage = old.native_coverage.duplicate()
-		updated.native_coverage.ordinary = old.native_coverage.ordinary.duplicate()
-		updated.native_coverage.noise = old.native_coverage.noise.duplicate()
-		space.query_counts["environment_coverage_mask_patches"] = int(space.query_counts.get("environment_coverage_mask_patches",0))+1
-		space.query_counts["environment_coverage_mask_copied_bytes"] = int(space.query_counts.get("environment_coverage_mask_copied_bytes",0))+updated.native_coverage.ordinary.size()+updated.native_coverage.noise.size()
-	for key: Vector3i in changed:
-		var closed: bool = changed[key]
-		if closed==old.walls.has(key): updated.wall_overrides.erase(key)
-		else: updated.wall_overrides[key] = closed
-		if ready:
-			_patch_mask_edge(updated.native_coverage.ordinary,key,not closed,updated)
-			_patch_mask_edge(updated.native_coverage.noise,key,not closed and not updated.noise.has(key),updated)
-	entry.edges = updated
-	entry.coverage = {}
-
-# The explicit non-scoped calculation path permits raw edits without owner
-# notifications. Its already acquired complete source must not borrow stale
-# navigation/reservation indices. Normal runtime scopes never enter this path.
-func _raw_source_wall_closed(world: WorldState, source: Dictionary, edge: Vector3i) -> bool:
-	var axis: String = "x" if edge.x==0 else "y"
-	for wall: Dictionary in source.walls:
-		if wall.axis!=axis or int(wall.line)!=edge.y or edge.z<int(wall.low) or edge.z>=int(wall.high): continue
-		var opening: bool = false
-		for door: Dictionary in source.doors:
-			var line: int = int(door.cell[1] if edge.x==0 else door.cell[0])
-			var start: int = int(door.cell[0] if edge.x==0 else door.cell[1])
-			var span: int = int(world.facts.adaptations.get(door.id,{}).get("span",door.span))
-			if (str(wall.room_id).is_empty() or door.room_id==wall.room_id) and door.axis==axis and line==edge.y and edge.z>=start and edge.z<start+span:
-				opening = true
-				break
-		if not opening: return true
-	return false
-
-func _patch_mask_edge(mask: PackedByteArray, edge: Vector3i, open: bool, edges: Dictionary) -> void:
-	var first: Vector2i = Vector2i(edge.z,edge.y-1) if edge.x==0 else Vector2i(edge.y-1,edge.z)
-	var second: Vector2i = Vector2i(edge.z,edge.y) if edge.x==0 else Vector2i(edge.y,edge.z)
-	_patch_mask_direction(mask,first,second,3 if edge.x==0 else 2,open,edges)
-	_patch_mask_direction(mask,second,first,0 if edge.x==0 else 1,open,edges)
-
-func _patch_mask_direction(mask: PackedByteArray, from: Vector2i, to: Vector2i, direction: int, open: bool, edges: Dictionary) -> void:
-	if from.x<0 or from.y<0 or from.x>=96 or from.y>=96: return
-	# The environment contract checks the destination only: a blocked/unowned
-	# observation root may leave its cell. Never restore both directions blindly.
-	var allowed: bool = open and to.x>=0 and to.y>=0 and to.x<96 and to.y<96 and not edges.blocked.has(to) and edges.owned.has(Vector2i(to.x/32,to.y/32))
-	var id: int = from.y*96+from.x
-	mask[id] = (int(mask[id]) | (1<<direction)) if allowed else (int(mask[id]) & ~(1<<direction))
 
 func _use_coverage_edges(world: WorldState, floor_id: int, entry: Dictionary) -> Dictionary:
-	_coverage_used += 1
-	entry.used = _coverage_used
 	if _query.get("world")==world: _query.edges[floor_id] = entry.edges
 	return entry.edges
 
@@ -1224,7 +1188,7 @@ func _edge_open(world: WorldState, floor_id: int, first: Array, second: Array, n
 		var cell: Vector2i = Vector2i(int(second[0]),int(second[1]))
 		if cell.x<0 or cell.y<0 or cell.x>=96 or cell.y>=96 or edges.blocked.has(cell) or not edges.owned.has(Vector2i(cell.x/32,cell.y/32)): return false
 		var key: Vector3i = _coverage_edge_key(first,second)
-		return not bool(edges.get("wall_overrides",{}).get(key,edges.walls.has(key))) and (not noise or not edges.noise.has(key))
+		return not edges.walls.has(key) and (not noise or not edges.noise.has(key))
 	var floor_data: Dictionary = world.facts.floors.overrides.get(str(floor_id),{})
 	if second in floor_data.get("blocked",[]):
 		return false
@@ -1339,26 +1303,28 @@ func _observe_at(world: WorldState, floor_id: int, cell: Array, actor_id: String
 	if not _owned_at(world,floor_id,Vector2i(int(cell[0]),int(cell[1]))):
 		result.status = "outside_owned_floor"
 		return result
-	var range_cells: int = int(rules.upgraded_range_cells if "R15" in world.facts.research else rules.range_cells)
+	var range_cells: int = int(rules.upgraded_range_cells if "core:R15" in world.facts.research else rules.range_cells)
 	var scoped: bool = _query.get("world")==world
 	if scoped:
 		if not _query.facilities_ready: _prepare_facility_sources(world)
 		if not _query.samples_ready: _prepare_sample_sources(world)
+	var positive_possible: bool = true
+	var negative_possible: bool = true
 	if scoped and not explain and not nearby:
 		var bounds: Variant = _prepare_observation_bounds(world,[floor_id])
 		var point: Variant = _cell_key(cell)
 		var regions: Variant = bounds.get(floor_id,[]) if bounds is Dictionary else null
 		if point is Vector2i and regions is Array:
-			var empty: bool = true
-			for region: Rect2i in regions:
-				if region.has_point(point): empty = false; break
-			if empty and world.facts.get("environment",{}).get("surfaces",{}).get(_surface_key(floor_id,cell,"floor"),{}).is_empty():
+			# Each bound already includes the reach of its own source group.
+			var has_sources: bool = not regions.is_empty()
+			positive_possible = has_sources and regions[0]!=null and regions[0].get_bitv(point)
+			negative_possible = has_sources and regions[1]!=null and regions[1].get_bitv(point)
+			if not positive_possible and not negative_possible and world.facts.get("environment",{}).get("surfaces",{}).get(_surface_key(floor_id,cell,"floor"),{}).is_empty():
 				result.value += int(rules.clean_bonus)
 				return _finish_observation(result)
-	# Only this read-only scope proves a field has no sources on the floor.
-	var need_positive: bool = not scoped or not _query.facilities.get(floor_id,{}).is_empty() or not _query.samples.walls.get(floor_id,{}).is_empty()
-	var need_dirt: bool = not scoped or not _query.samples.dirt.get(floor_id,{}).is_empty()
-	var need_noise: bool = not scoped or not _query.samples.machines.get(floor_id,{}).is_empty() or not _query.samples.construction.get(floor_id,{}).is_empty()
+	var need_positive: bool = positive_possible and (not scoped or not _query.facilities.get(floor_id,{}).is_empty() or not _query.samples.walls.get(floor_id,{}).is_empty())
+	var need_dirt: bool = negative_possible and (not scoped or not _query.samples.dirt.get(floor_id,{}).is_empty())
+	var need_noise: bool = negative_possible and (not scoped or not _query.samples.machines.get(floor_id,{}).is_empty() or not _query.samples.construction.get(floor_id,{}).is_empty())
 	var edges: Dictionary = _coverage_edges(world,floor_id) if need_positive or need_dirt or need_noise else {}
 	var positive: Dictionary = _coverage(world,floor_id,cell,range_cells,false,edges) if need_positive else {}
 	var negative: Dictionary = {}
@@ -1389,7 +1355,6 @@ func _observe_at(world: WorldState, floor_id: int, cell: Array, actor_id: String
 	var categories: Dictionary = {}
 	var light: bool = false
 	var moisture: Dictionary = {}
-	var water_distances: Dictionary = {}
 	for facility: Dictionary in _positive_facilities(world,floor_id,positive):
 		if int(facility.get("floor_id",-1))!=floor_id or facility.get("location","floor")=="inventory" or bool(facility.get("failed",false)):
 			continue
@@ -1401,18 +1366,17 @@ func _observe_at(world: WorldState, floor_id: int, cell: Array, actor_id: String
 		if definition.light:
 			light = true
 		var preference: String = str(definition.preference)
+		var distance: int = int(positive[_cell_key(facility.cell)])
 		if _is_water(str(facility.definition_id)):
-			water_distances[str(facility.id)] = int(positive[_cell_key(facility.cell)])
-			if _water_usable(world,facility,actor_id):
+			if (not result.water or _preference_precedes(moisture,str(facility.id),distance)) and _water_usable(world,facility,actor_id):
 				result.water = true
 				preference = "moist"
 		if preference in ["moist","dry"]:
-			var distance: int = int(positive[_cell_key(facility.cell)])
-			if moisture.is_empty() or distance<int(moisture.distance) or distance==int(moisture.distance) and str(facility.id)<str(moisture.id):
+			if _preference_precedes(moisture,str(facility.id),distance):
 				moisture = {"id":str(facility.id),"distance":distance,"preference":preference}
 		elif preference=="cool": result.cool = true
 	result.light = light
-	_finish_preference_sources(result,moisture,water_distances)
+	if not moisture.is_empty(): result[moisture.preference] = true
 	result.value += mini(int(rules.decoration_cap),categories.size()*int(rules.decoration_per_category))
 	if light:
 		result.value += int(rules.light_bonus)
@@ -1435,8 +1399,8 @@ func _observe_at(world: WorldState, floor_id: int, cell: Array, actor_id: String
 				result.nearby_count += 1
 	return _finish_observation(result)
 
-func _finish_preference_sources(result: Dictionary, moisture: Dictionary, _water_distances: Dictionary) -> void:
-	if not moisture.is_empty(): result[moisture.preference] = true
+func _preference_precedes(current: Dictionary, id: String, distance: int) -> bool:
+	return current.is_empty() or distance<int(current.distance) or distance==int(current.distance) and id<str(current.id)
 
 func _finish_observation(result: Dictionary) -> Dictionary:
 	result.value = clampi(int(result.value)-int(result.noise),0,100)
@@ -1476,7 +1440,9 @@ func _facility_in_coverage(world: WorldState, facility: Dictionary, coverage: Di
 	return false
 
 func _water_usable(world: WorldState, facility: Dictionary, actor_id: String) -> bool:
-	if actor_id.is_empty() or not world.facts.actors.has(actor_id):
+	# Location scores include a working source. Residents still need to be able to use it.
+	if actor_id.is_empty(): return true
+	if not world.facts.actors.has(actor_id):
 		return false
 	if waiting_life!=null:
 		return bool(waiting_life.call("facility_availability",world,actor_id,str(facility.id)).get("ok",false))
@@ -1507,6 +1473,11 @@ func validate(world: WorldState) -> String:
 			return "清洁工作字段类型无效"
 		if int(patch.remaining_milli)<=0 or int(patch.remaining_milli)>int(patch.total_milli) or not space.owned(world,int(patch.floor_id),Vector2i(int(patch.cell[0]),int(patch.cell[1]))):
 			return "清洁工作余量或位置无效"
+		var worker_id: String = str(patch.get("worker_id",""))
+		if not worker_id.is_empty():
+			var staff: Dictionary = world.facts.staff.get(worker_id,{})
+			if staff.get("role")!="cleaner" or staff.get("active_job_id")!=patch.id or cleaning_floor(staff)!=int(patch.floor_id):
+				return "清扫任务与保洁责任层或当前派工不符"
 		if not str(patch.bin_id).is_empty() and not world.facts.facilities.has(patch.bin_id):
 			return "待清扫垃圾桶引用无效"
 		var key: String = str(patch.bin_id) if not str(patch.bin_id).is_empty() else _surface_key(int(patch.floor_id),patch.cell,"dirt")
@@ -1529,3 +1500,23 @@ func validate(world: WorldState) -> String:
 
 func _reject(world: WorldState, reason: String) -> CommandResult:
 	return CommandResult.new(false,"environment_unavailable",reason,[],world.revision)
+
+# Commit a quote computed immediately against this same transaction world.
+func _order_renovation(world: WorldState, quote: Dictionary) -> CommandResult:
+	world.operation_records_changed("environment","orders")
+	var id: String = "renovation_%08d" % (int(world.facts.entity_next)+1)
+	var payment: CommandResult = HospitalLedger.post(world,LedgerEntry.new(id,"renovation_material",-int(quote.cost)))
+	if not payment.accepted:
+		return payment
+	world.new_id("renovation")
+	var units: Array = []
+	for raw: Dictionary in quote.units:
+		units.append({"id":id+":"+str(units.size()),"key":raw.key,"cell":raw.cell,"edge":raw.edge,
+			"original":raw.original,"paid_cost":quote.unit_price,"remaining_milli":int(content.balance.renovation.work_seconds_per_unit)*1000,
+			"total_milli":int(content.balance.renovation.work_seconds_per_unit)*1000,"started":false,"phase":"queued",
+			"worker_id":"","work_cell":[],"contributions":{},"tool_id":"","tool_collected":false})
+	world.facts.environment.orders[id] = {"id":id,"floor_id":quote.floor_id,"material_id":quote.material_id,
+		"surface":quote.surface,"unit_price":quote.unit_price,"cost":quote.cost,"units":units,"created_tick":world.sim_tick,
+		"paused":false,"cancel_requested":false,"refunded":0,"phase":"queued","reason":""}
+	world.touch(false)
+	return CommandResult.new(true,"applied","",[id],world.revision)

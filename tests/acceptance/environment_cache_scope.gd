@@ -32,8 +32,8 @@ func _coverage_matches(x: Dictionary, origin: Array, noise: bool = false) -> boo
 
 func _layout() -> Dictionary:
 	var x: Dictionary = _fixture()
-	HospitalFactory._add_room(x.world,{"id":"room","type":"waiting","anchor":[40,70],"size":[8,8],"door":{"definition_id":"DR04","offset":3}},_content)
-	_facility(x,"screen","FUR23",[45,75],"room")
+	HospitalFactory._add_room(x.world,{"id":"room","type":"core:gp","anchor":[40,70],"size":[8,8],"door":{"definition_id":"core:DR04","offset":3}},_content)
+	_facility(x,"screen","core:FUR23",[45,75],"room")
 	x.world.touch()
 	var checks: Dictionary = {"legal_input":x.world.validate(_content).is_empty()}
 	var first: Dictionary = _edges(x.e,x.world)
@@ -50,7 +50,7 @@ func _layout() -> Dictionary:
 	var original: Dictionary = x.world.freeze()
 	var all_changes: bool = true
 	var rows: Array = []
-	for kind: String in ["blocked","door","screen_move","screen_rotate","room_walls","plots"]:
+	for kind: String in ["blocked","door","screen_move","screen_rotate","wall_edges","plots"]:
 		x.world.facts = original.duplicate(true)
 		_edges(x.e,x.world)
 		match kind:
@@ -58,7 +58,7 @@ func _layout() -> Dictionary:
 			"door": x.world.facts.floors.overrides["1"].doors.clear()
 			"screen_move": x.world.facts.facilities.screen.cell = [44,75]
 			"screen_rotate": x.world.facts.facilities.screen.rotation = 1
-			"room_walls": x.world.facts.rooms.room.size = [8,9]
+			"wall_edges": x.world.facts.floors.overrides["1"].wall_edges.append({"axis":"x","line":76,"low":44,"high":46})
 			"plots": x.world.facts.floors.overrides["1"].plots = []
 		x.world.touch()
 		var old: Dictionary = x.e._coverage_cache[1].edges
@@ -88,7 +88,7 @@ func _layout_commands() -> Dictionary:
 	_edges(x.e,x.world)
 	var commands: Array = [
 		["build_room",suite._room("command_room",[35,68],[12,12])],
-		["build_facility",{"id":"command_screen","definition_id":"FUR23","floor_id":1,"cell":[40,74],"room_id":"command_room"}],
+		["build_facility",{"id":"command_screen","definition_id":"core:FUR23","floor_id":1,"cell":[40,74],"room_id":"command_room"}],
 		["build_rotate",{"target_id":"command_screen","rotation":1}],
 		["build_move",{"target_id":"command_screen","floor_id":1,"cell":[42,74]}],
 		["build_demolish",{"target_id":"command_screen"}],
@@ -113,10 +113,10 @@ func _normalized(rows: Array) -> Array:
 
 func _heatmap() -> Dictionary:
 	var x: Dictionary = _fixture({"subject":"doctor","neighbor":"nurse"})
-	_facility(x,"plant","FUR25",[42,79])
-	_facility(x,"light","FUR19",[42,82])
-	_facility(x,"water","FUR17",[50,80])
-	_facility(x,"screen","FUR23",[48,84])
+	_facility(x,"plant","core:FUR25",[42,79])
+	_facility(x,"light","core:FUR19",[42,82])
+	_facility(x,"water","core:FUR17",[50,80])
+	_facility(x,"screen","core:FUR23",[48,84])
 	_position(x,"subject",[44,80])
 	_position(x,"neighbor",[45,80])
 	x.world.touch()
@@ -161,64 +161,43 @@ func _movement_tick(sim: HospitalSimulation) -> void:
 	sim.world.touch(false)
 	sim.space.finish_boundary(sim.world)
 
-func _seed_door_sources(_x: Dictionary) -> void:
-	pass
-
 func _door() -> Dictionary:
 	var suite: RefCounted = load("res://tests/acceptance/space.gd").new()
 	suite.content = _content
 	var sim: HospitalSimulation = suite._fixture()
 	var built: CommandResult = suite._command(sim,"build_room",suite._room("room",[35,68],[12,12]))
-	suite._add_actor(sim,"giant","S59",[36,84])
+	suite._add_actor(sim,"giant","core:S59",[36,84])
 	var door: Dictionary = suite._doors(sim.world,"room")[0]
 	var x: Dictionary = {"world":sim.world,"space":sim.space,"e":sim.services.environment}
-	_seed_door_sources(x)
 	var initial: Dictionary = _edges(x.e,x.world)
 	var geometry: int = sim.world.geometry_revision
 	var checks: Dictionary = {"built":built.accepted,"legal_input":sim.world.validate(_content).is_empty()}
 	var reason: String = sim.space.request_move(sim.world,"giant",1,[36,71])
 	checks.request = reason.is_empty()
-	var acquired: bool = false
-	var held_ticks: int = 0
-	var released: bool = false
+	var crossed: bool = false
 	var restored: bool = false
 	var errors: Array = []
-	var samples: Array = []
 	for _step: int in 220:
 		_movement_tick(sim)
-		x = {"world":sim.world,"space":sim.space,"e":sim.services.environment}
-		var held: bool = sim.world.facts.adaptations.has(door.id)
-		if held:
-			acquired = true
-			held_ticks += 1
-			var span: int = int(sim.world.facts.adaptations[door.id].span)
-			if span<=int(door.span): errors.append("Input did not exercise a widened doorway")
-			if held_ticks==1:
-				checks.door_notification_without_structural_invalidation = sim.world.geometry_revision==geometry and sim.space.reservation_revision>0
-				checks.wider_opening_replaces_mask = not is_same(initial,_edges(x.e,x.world))
-				var frozen: Dictionary = sim.world.freeze()
-				var encoder: HospitalJsonStream = HospitalJsonStream.new()
-				var path: String = "user://environment-door-snapshot.json"
-				var encoded: bool = encoder.encode(path,frozen,func(_bytes: int)->bool:return true)
-				var decoder: HospitalJsonStream = HospitalJsonStream.new()
-				var decoded: Dictionary = decoder.decode(path,encoder.bytes,encoder.digest,func(_bytes: int)->bool:return true)
-				var fresh: WorldState = WorldState.new(decoded.value)
-				checks.snapshot_round_trip = encoded and decoded.ok and fresh.freeze()==frozen and fresh.validate(_content).is_empty()
-				sim.dispose()
-				sim = HospitalSimulation.new(fresh,_content)
-				x = {"world":sim.world,"space":sim.space,"e":sim.services.environment}
-				restored = true
-		elif acquired:
-			released = true
-		if not _coverage_matches(x,[37,79]): errors.append("Coverage differed after movement, restore or release")
-		var validation: String = sim.world.validate(_content)
-		if not validation.is_empty(): errors.append(validation)
-		if held_ticks==1 or released and samples.size()<2: samples.append({"tick":sim.world.sim_tick,"held":held,"reservation_revision":sim.space.reservation_revision})
+		var body: Rect2 = sim.space.body_rectangle(sim.world.facts.actors.giant)
+		crossed = crossed or body.intersects(sim.space._door_rect(door,int(door.span)),false)
+		if not is_same(initial,_edges(x.e,x.world)) and not restored: errors.append("Door passage changed static coverage")
+		if _edges(x.e,x.world)!=initial or sim.world.geometry_revision!=geometry: errors.append("Static opening changed during passage")
+		if sim.world.facts.adaptations.has(door.id): errors.append("Door acquired a use reservation")
+		if not _coverage_matches(x,[37,79]): errors.append("Coverage differed from the geometry reference")
+		if crossed and not restored:
+			var frozen: Dictionary = sim.world.freeze()
+			var fresh: WorldState = WorldState.new(frozen.duplicate(true))
+			checks.snapshot_round_trip = fresh.freeze()==frozen and fresh.validate(_content).is_empty()
+			sim.dispose()
+			sim = HospitalSimulation.new(fresh,_content)
+			geometry = sim.world.geometry_revision
+			x = {"world":sim.world,"space":sim.space,"e":sim.services.environment}
+			restored = true
 		if sim.world.facts.moves.is_empty(): break
-	checks.actual_expansion_hold_and_release = acquired and held_ticks>1 and released and restored
+	checks.crossing_and_restore = crossed and restored
 	checks.actual_arrival_after_restore = sim.space.at(sim.world,"giant",1,[36,71]) and sim.world.facts.moves.is_empty()
-	checks.released_door_returns_original_edges = _edges(x.e,x.world)==initial
-	checks.no_validation_or_coverage_errors = errors.is_empty()
-	var result: Dictionary = {"ok":not checks.values().has(false),"checks":checks,"held_ticks":held_ticks,"final_tick":sim.world.sim_tick,"request_reason":reason,"errors":errors,"samples":samples}
+	checks.no_validation_or_coverage_errors = errors.is_empty() and sim.world.validate(_content).is_empty()
+	var result: Dictionary = {"ok":not checks.values().has(false),"checks":checks,"final_tick":sim.world.sim_tick,"request_reason":reason,"errors":errors}
 	sim.dispose()
 	return result

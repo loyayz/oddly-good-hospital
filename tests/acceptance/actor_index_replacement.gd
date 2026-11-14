@@ -35,8 +35,8 @@ func _query(label: String, world: WorldState, space: HospitalSpace, database: Ho
 func run_case(suite: RefCounted, recorder: Callable = Callable()) -> Dictionary:
  capture=recorder
  var sim: HospitalSimulation = suite._fixture()
- suite._add_actor(sim,"index_subject","S49",[44,80])
- suite._add_actor(sim,"index_other","S49",[42,86])
+ suite._add_actor(sim,"index_subject","core:S49",[44,80])
+ suite._add_actor(sim,"index_other","core:S49",[42,86])
  var w: WorldState=sim.world
  var original: Dictionary=w.freeze()
  var checks: Dictionary={}
@@ -120,8 +120,8 @@ func run_case(suite: RefCounted, recorder: Callable = Callable()) -> Dictionary:
   if not w.facts.moves.has("index_subject"): break
   valid=valid and int(w.facts.moves.index_subject.request_sequence)==sequence
   suite._movement_tick(sim)
-  trace.append({"tick":w.sim_tick,"actors":w.facts.actors.duplicate(true),"moves":w.facts.moves.duplicate(true),"empty_sweeps":not sim.space.movement._sweep_index._has_current_records})
-  valid=valid and not sim.space.movement._sweep_index._has_current_records
+  trace.append({"tick":w.sim_tick,"actors":w.facts.actors.duplicate(true),"moves":w.facts.moves.duplicate(true),"empty_sweeps":sim.space._actor_index._sweeps.is_empty()})
+  valid=valid and sim.space._actor_index._sweeps.is_empty()
  checks.real_arrival=valid and not w.facts.moves.has("index_subject") and sim.space.at(w,"index_subject",1,[46,80]) and w.validate(suite.content).is_empty()
  _save("moving-trace",trace);_save("moving-final",w.freeze())
  sim.dispose()

@@ -68,11 +68,9 @@ func _departure_fixture(kind: String = "both") -> Dictionary:
 	return x
 
 func _dispose_departure(x: Dictionary) -> void:
-	x.a.dispose()
 	x.p.waiting_life = null
 	x.p.environment = null
 	x.l.environment = null
-	x.l.visitors = null
 	x.c.recruitment = null
 	x.actual.source = null
 	x.original.source = null
@@ -106,7 +104,7 @@ func _observe_departure(x: Dictionary, label: String, scoped: bool, expected: bo
 	var projection_visits: int = x.actual.projection_actor_visits-actual_visits
 	var original_projection_visits: int = x.original.projection_actor_visits-original_visits
 	var queries_closed: bool = x.actual._route_queries.is_empty() and x.original._route_queries.is_empty() and x.actual._indexed_actor_scope.is_empty()
-	var reuse: bool = not count_reuse or (actual_delta==(0 if scoped else 1) and projection_visits==0)
+	var reuse: bool = not count_reuse or (actual_delta==0 and projection_visits==0)
 	return {"ok":complete and bool(actual.get("ok",false))==expected and before==x.world.freeze() and source_retained and exact_departures and queries_closed and reuse,"label":label,"complete_typed_quote_equal":complete,"expected_ok":expected,"actual":actual,"original":original if not complete else {},"facts_rng_and_positions_unchanged":before==x.world.freeze(),"only_declared_former_user_excluded_once":exact_departures,"original_body_index_retained":source_retained,"actual_index_builds":actual_delta,"reference_index_builds":original_delta,"actual_projection_actor_visits":projection_visits,"reference_projection_actor_visits":original_projection_visits,"all_query_scopes_closed":queries_closed,"count_contract":reuse}
 
 func _source_cases() -> Array:
@@ -140,7 +138,7 @@ func _dynamic_boundaries() -> Dictionary:
 	rows.append(_observe_departure(x,"unrelated_body_departure_recovers",true,true))
 	# Only the selected facility's reservation is removed in the projection.
 	# A neighboring real owner's overlapping work place retains its permissions.
-	_facility(x,"departure_neighbor","FUR09",[35,81])
+	_facility(x,"departure_neighbor","core:FUR09",[35,81])
 	x.world.touch()
 	x.actual.grant_facility_access(x.world,"west_chair",x.obstacle.actor_id)
 	x.original._navigation.invalidate(x.world,1)
@@ -165,9 +163,9 @@ func _unannounced_and_commit() -> Dictionary:
 	var x: Dictionary = _departure_fixture()
 	var repair: Array = x.actual.facility_layout(x.world,"west_chair").repair_cell
 	var prepared: Dictionary = _observe_departure(x,"initial_complete_quote",true,true)
-	# An independent raw query may follow unannounced input edits at the same
-	# revision. Its original source refresh must remain a real force operation.
+	# A declared body input is published through its ordinary spatial owner.
 	x.world.facts.actors[x.obstacle.actor_id].location.cell = repair.duplicate()
+	x.actual.sync_actor(x.world,x.obstacle.actor_id)
 	var unannounced: Dictionary = _observe_departure(x,"raw_unannounced_body_change",false,false)
 	_move_departure_input(x,x.obstacle.actor_id,[60,90])
 	var before: Dictionary = x.world.freeze()
@@ -199,9 +197,7 @@ func _historical_motion() -> Dictionary:
 	var request: String = x.actual.request_move(x.world,x.obstacle.actor_id,1,[repair[0],int(repair[1])+1])
 	var initial: Array = x.world.facts.actors[x.obstacle.actor_id].location.cell.duplicate()
 	var movement_service: HospitalMovement = x.actual.movement
-	movement_service._sweep_index.begin_boundary(x.world.facts.actors)
-	movement_service._accepted_sweeps.clear()
-	movement_service._phase_owners.clear()
+	x.actual._actor_index.expire_sweeps()
 	x.actual._ensure_actor_index(x.world)
 	movement_service._dispatch_routes(x.world,x.world.present_actor_count())
 	var movement: Dictionary = x.world.facts.moves.get(x.obstacle.actor_id,{})
@@ -209,16 +205,18 @@ func _historical_motion() -> Dictionary:
 	if not movement.is_empty() and not movement.get("route_pending",false) and not movement.path.is_empty():
 		movement.cursor = movement_service._initial_route_cursor(x.world.facts.actors[x.obstacle.actor_id],movement.path)
 		var motion: HospitalMovement.MotionResult = movement_service._move_step(x.world,x.world.facts.actors[x.obstacle.actor_id],movement,movement.path[int(movement.cursor)])
-		accepted = not motion.blocked and motion.actual_motion.length()>0.0 and motion.actual_motion.length()<=0.2001
+		var displacement: float = ConvoyTrail.point(initial).distance_to(ConvoyTrail.point(x.world.facts.actors[x.obstacle.actor_id].location.cell))
+		accepted = motion==null and displacement>0.0 and displacement<=0.2001
 	# Both solvers observe the identical real accepted motion history. No body
 	# or sweep is fabricated, and the production solver still owns the movement.
-	x.original.movement._sweep_index = movement_service._sweep_index
+	for sweep: BodyIndex.Record in x.actual._actor_index._sweeps.values():
+		x.original._actor_index.commit_sweep(sweep,sweep.floor_id)
 	var region: Rect2 = Rect2(float(repair[0]),float(repair[1]),1.0,1.0)
 	var clear_now: bool = not x.actual.body_rectangle(x.world.facts.actors[x.obstacle.actor_id]).intersects(region,false)
-	var blocks: bool = movement_service._sweep_index.intersects(1,region,x.peer.actor_id,[x.peer.actor_id])
+	var blocks: bool = x.actual._actor_index.sweep_intersects(1,region,x.peer.actor_id,[x.peer.actor_id])
 	var blocked: Dictionary = _observe_departure(x,"real_accepted_history_still_blocks",true,false)
-	movement_service._accepted_sweeps.clear()
-	movement_service._sweep_index.expire_boundary()
+	x.actual._actor_index.expire_sweeps()
+	x.original._actor_index.expire_sweeps()
 	var recovered: Dictionary = _observe_departure(x,"history_expires_at_boundary",true,true)
 	var result: Dictionary = {"ok":x.held and x.validation.is_empty() and request.is_empty() and accepted and initial!=x.world.facts.actors[x.obstacle.actor_id].location.cell and clear_now and blocks and blocked.ok and recovered.ok,"validation":x.validation,"request":request,"real_substep_accepted":accepted,"current_body_clear":clear_now,"historical_sweep_intersects":blocks,"blocked":blocked,"recovered":recovered}
 	_dispose_departure(x)

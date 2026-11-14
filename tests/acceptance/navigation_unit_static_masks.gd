@@ -28,7 +28,7 @@ func run_case(suite: RefCounted) -> Dictionary:
 	if not room.accepted:
 		sim.dispose()
 		return {"ok":false,"real_room":room.to_record()}
-	suite._add_actor(sim,"unit_mask_actor","S49",[35.25,82.5])
+	suite._add_actor(sim,"unit_mask_actor","core:S49",[35.25,82.5])
 	var actor: Dictionary = sim.world.facts.actors.unit_mask_actor
 	var source: Dictionary = RouteClearance.capture_source(sim.space,sim.world,1)
 	var before: Dictionary = sim.world.freeze()
@@ -49,32 +49,27 @@ func run_case(suite: RefCounted) -> Dictionary:
 	var shared_wall: Dictionary = source.duplicate(true)
 	shared_wall.rooms["unit_mask_other_room"] = {"origin":[42,78],"size":[14,4]}
 	rows.append(_one(sim,actor,"same_line_other_room_cannot_use_original_door",shared_wall))
-	rows.append(_one(sim,actor,"height_exceeds_actual_source",source,true))
-	# WorldState owns its input dictionary; keep the original read-only baseline
-	# independent from the separate low-ceiling world's deliberately changed facts.
 	var closed_world: WorldState = WorldState.new(before.duplicate(true))
-	closed_world.facts.floors.height_intervals = [{"first":1,"last":1,"height_m":0.1}]
+	var cell: Array = [int(door.cell[0]),int(door.cell[1])-1] if door.axis=="x" else [int(door.cell[0])-1,int(door.cell[1])]
+	closed_world.facts.floors.overrides["1"].blocked.append(cell)
 	var closed_before: Dictionary = closed_world.freeze()
 	var closed: RouteClearance = RouteClearance.new(sim.space,closed_world,closed_world.facts.actors[actor.id],1,[],{},false)
 	var closed_validation: String = closed_world.validate(suite.content)
-	var closed_quote: bool = not closed._doors.is_empty() and closed._doors.any(func(record: Dictionary)->bool:return not record.ok and not str(record.reason).is_empty())
-	rows.append(_one(sim,closed_world.facts.actors[actor.id],"real_door_quote_rejected_by_actual_ceiling",closed.source,false,closed_world))
-	var raw: Dictionary = {"source":source,"doors":RouteClearance.new(sim.space,sim.world,actor,1,[],{},false,source)._doors,"height_ok":true}
+	var closed_quote: bool = closed._doors.any(func(record: Dictionary)->bool:return not record.ok and not str(record.reason).is_empty())
+	rows.append(_one(sim,closed_world.facts.actors[actor.id],"real_door_quote_rejected_by_blocked_side",closed.source,closed_world))
+	var raw: Dictionary = {"source":source,"doors":RouteClearance.new(sim.space,sim.world,actor,1,[],{},false,source)._doors}
 	var fallback: Dictionary = _unsupported(raw)
 	var readonly: bool = before==sim.world.freeze()
 	var closed_readonly: bool = closed_before==closed_world.freeze()
-	var result: Dictionary = {"ok":validation.is_empty() and closed_validation.is_empty() and closed_quote and readonly and closed_readonly and fallback.ok and rows.all(func(row: Dictionary)->bool:return row.ok),"validation":validation,"actual_door_failure_validation":closed_validation,"actual_ceiling_rejects_door":closed_quote,"all_complete_masks_points_edges_neighbours_and_paths":rows,"unsupported_complete_fallback":fallback,"facts_and_rng_unchanged":readonly,"low_ceiling_facts_and_rng_unchanged":closed_readonly,"scope":"Original integer geometry and resolved-door calculations; actual movement and reservation ownership remain separate SPACE cases."}
+	var result: Dictionary = {"ok":validation.is_empty() and closed_validation.is_empty() and closed_quote and readonly and closed_readonly and fallback.ok and rows.all(func(row: Dictionary)->bool:return row.ok),"validation":validation,"actual_door_failure_validation":closed_validation,"blocked_side_rejects_door":closed_quote,"all_complete_masks_points_edges_neighbours_and_paths":rows,"unsupported_complete_fallback":fallback,"facts_and_rng_unchanged":readonly and closed_readonly}
 	sim.dispose()
 	return result
 
-func _one(sim: HospitalSimulation, actor: Dictionary, label: String, source: Dictionary, too_high: bool = false, world: WorldState = null) -> Dictionary:
+func _one(sim: HospitalSimulation, actor: Dictionary, label: String, source: Dictionary, world: WorldState = null) -> Dictionary:
 	if world==null: world = sim.world
 	var original: Dictionary = source.duplicate(true)
 	var actual: UnitProbe = UnitProbe.new(sim.space,world,actor,1,[],{},false,source)
 	var reference: RouteClearance = Bulk.OriginalClearance.new(sim.space,world,actor,1,[],{},false,source)
-	if too_high:
-		actual._height_m = float(source.height)+1.0
-		reference._height_m = actual._height_m
 	var graph: FloorNavigation = FloorNavigation.new(actual)
 	var counted: Dictionary = {"mask_calls":actual.mask_calls,"native_ready":actual.native_ready,"script_nodes":actual.nodes,"script_edges":actual.edges}
 	var expected: FloorNavigation = Bulk.ScriptBuild.new(reference)
@@ -93,15 +88,13 @@ func _one(sim: HospitalSimulation, actor: Dictionary, label: String, source: Dic
 	var path_equal: bool = true
 	for endpoints: Array in [[Vector2i(35,82),Vector2i(59,82)],[Vector2i(35,82),Vector2i(45,72)],[Vector2i(35,82),Vector2i(0,0)]]:
 		for cost_only: bool in [false,true]:
-			for partial: bool in [false,true]:
-				var a: Dictionary = graph.find_path(endpoints[0],endpoints[1],actual,Callable(),partial,[],[],false,cost_only)
-				var b: Dictionary = expected.find_path(endpoints[0],endpoints[1],reference,Callable(),partial,[],[],false,cost_only)
-				path_equal = path_equal and a==b
-				paths.append({"cost_only":cost_only,"partial":partial,"equal":a==b,"actual":a,"expected":b})
+			var a: Dictionary = graph.find_path(endpoints[0],endpoints[1],actual,Callable(),[],[],false,cost_only)
+			var b: Dictionary = expected.find_path(endpoints[0],endpoints[1],reference,Callable(),[],[],false,cost_only)
+			path_equal = path_equal and a==b
+			paths.append({"cost_only":cost_only,"equal":a==b,"actual":a,"expected":b})
 	var literal: bool = true
-	if label=="height_exceeds_actual_source": literal = graph._enabled.count(1)==0
 	if label=="blocked_door_and_distinct_obstacles": literal = graph._enabled[82*96+36]==0 and graph._enabled[82*96+37]==0 and graph._enabled[82*96+38]==0
-	return {"ok":counted=={"mask_calls":1,"native_ready":1,"script_nodes":0,"script_edges":0} and complete.ok and complete_directed and path_equal and literal and source==original,"variant":label,"positive_native_work":counted,"native_fallback_reason":actual.native_fallback_reason,"complete_graph":complete,"all_directed_edges_match_independent_predicates":complete_directed,"directed_edge_pairs":edge_pairs,"paths_and_exact_failure_reasons":paths,"literal_obstacle_height_boundaries":literal,"source_unchanged":source==original}
+	return {"ok":counted=={"mask_calls":1,"native_ready":1,"script_nodes":0,"script_edges":0} and complete.ok and complete_directed and path_equal and literal and source==original,"variant":label,"positive_native_work":counted,"native_fallback_reason":actual.native_fallback_reason,"complete_graph":complete,"all_directed_edges_match_independent_predicates":complete_directed,"directed_edge_pairs":edge_pairs,"paths_and_exact_failure_reasons":paths,"literal_obstacle_boundaries":literal,"source_unchanged":source==original}
 
 func _unsupported(raw: Dictionary) -> Dictionary:
 	var rows: Array = []

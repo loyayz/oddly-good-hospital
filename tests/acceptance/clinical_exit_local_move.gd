@@ -29,9 +29,8 @@ func _exit_boundary(mode: String) -> Dictionary:
   var move: Dictionary=x.world.facts.moves[actor.id]
   move.path=[{"kind":"floor","floor_id":1,"cell":exit.duplicate()}];move.cursor=0;move.route_pending=false
   if mode=="rejoin":
-   move.detour={"phase":"rejoin","prefix_size":1,"resume_index":0,"original_path":move.path.duplicate(true),"direction":[1,0],"backtrack":[],"back_cursor":-1}
+   move.local_move={"origin":[float(exit[0])+1.0,float(exit[1])],"target":move.path[0].duplicate(true),"rejoin":{"index":0,"cell":exit.duplicate()}}
    x.space.movement._route_checks[actor.id]={"boundary_probe":true}
-   x.space.movement._route_failures[actor.id]={"boundary_probe":true}
   elif mode=="support_exit":
    move.path[0].kind="support_exit"
   else:
@@ -45,7 +44,7 @@ func _exit_boundary(mode: String) -> Dictionary:
  x.c.dispatch(x.world)
  var event_count: int=_departures(x.c.take_events())
  var should_depart: bool=mode in ["normal","rejoin"]
- var cleaned: bool=not x.world.facts.moves.has(actor.id) and not x.space.movement._pending_routes.has(actor.id) and not x.space.movement._route_checks.has(actor.id) and not x.space.movement._route_failures.has(actor.id)
+ var cleaned: bool=not x.world.facts.moves.has(actor.id) and not x.space.movement._pending_routes.has(actor.id) and not x.space.movement._route_checks.has(actor.id)
  var phase: String=visit.phase
  var location: Dictionary=actor.location.duplicate(true)
  var refusal_preserved: bool=x.world.facts.moves==before_moves and actor.location.kind=="floor" and visit.phase=="leaving"

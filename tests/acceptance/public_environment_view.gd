@@ -6,11 +6,12 @@ func _literal_rows(world: WorldState, floor_id: int) -> Array:
 	var result: Array = []
 	for facility: Dictionary in world.facts.facilities.values():
 		if int(facility.floor_id)==floor_id:
-			result.append([facility.cell,"facility",[facility.id,facility.definition_id,facility.get("level",1),facility.get("failed",false)]])
+			result.append([facility.cell,"facility",[facility.id,facility.definition_id,facility.get("failed",false)]])
 	for collection: String in ["surfaces","dirt"]:
 		for record: Dictionary in world.facts.get("environment",{}).get(collection,{}).values():
 			if int(record.floor_id)!=floor_id or collection=="dirt" and not str(record.get("bin_id","")).is_empty(): continue
-			result.append([record.cell,collection,record])
+			var value: Array = [record.surface,record.edge,record.material_id] if collection=="surfaces" else []
+			result.append([record.cell,collection,value])
 	for session: Dictionary in world.facts.sessions.values():
 		if not session.kind in ["outpatient","surgery","operate"]: continue
 		var facility: Dictionary = world.facts.facilities.get(session.get("facility_id",""),{})
@@ -75,27 +76,25 @@ func run_case(database: HospitalContent) -> Dictionary:
 	var next_tick: Dictionary = _observe(x,[anchor,other])
 	checks.next_tick_reuses_static_index = next_tick.ok and is_same(next_tick.view.facility_environment,retained) and is_same(next_tick.view.facility_environment.indices[1],index)
 	var facility: Dictionary = x.world.facts.facilities.west_chair
-	facility.level = 2
 	facility.failed = true
 	var live: Dictionary = _observe(x,[anchor])
-	checks.same_tick_live_level_and_failure = live.ok and live.actual.has([anchor,"facility",[facility.id,facility.definition_id,2,true]]) and is_same(live.view.facility_environment,retained) and int(x.space.query_counts.get("facility_environment_builds",0))==builds
+	checks.same_tick_live_failure = live.ok and live.actual.has([anchor,"facility",[facility.id,facility.definition_id,true]]) and is_same(live.view.facility_environment,retained) and int(x.space.query_counts.get("facility_environment_builds",0))==builds
 	var replacement: Dictionary = facility.duplicate(true)
-	replacement.level = 3
 	replacement.failed = false
 	x.world.facts.facilities.west_chair = replacement
 	var replaced_record: Dictionary = _observe(x,[anchor])
-	checks.same_identity_record_replacement_reads_current_fields = replaced_record.ok and replaced_record.actual.has([anchor,"facility",[replacement.id,replacement.definition_id,3,false]]) and is_same(replaced_record.view.facility_environment,retained)
+	checks.same_identity_record_replacement_reads_current_fields = replaced_record.ok and replaced_record.actual.has([anchor,"facility",[replacement.id,replacement.definition_id,false]]) and is_same(replaced_record.view.facility_environment,retained)
 	checks.frozen_origin_has_no_fact_alias = not is_same(retained.rows[1][0][0],replacement.cell)
 	# These are legal layout inputs for the observer calculation. A layout edit
 	# uses the same geometry invalidation boundary as the real building owner.
 	replacement.cell = [38,70]
 	x.world.touch()
 	var moved: Dictionary = _observe(x,[anchor,replacement.cell,other])
-	checks.layout_move_rebuilds_static_positions_and_index = moved.ok and not is_same(moved.view.facility_environment,retained) and not is_same(moved.view.facility_environment.indices[1],index) and moved.actual.has([replacement.cell,"facility",[replacement.id,replacement.definition_id,3,false]]) and not moved.actual.has([anchor,"facility",[replacement.id,replacement.definition_id,3,false]])
+	checks.layout_move_rebuilds_static_positions_and_index = moved.ok and not is_same(moved.view.facility_environment,retained) and not is_same(moved.view.facility_environment.indices[1],index) and moved.actual.has([replacement.cell,"facility",[replacement.id,replacement.definition_id,false]]) and not moved.actual.has([anchor,"facility",[replacement.id,replacement.definition_id,false]])
 	retained = moved.view.facility_environment
 	# Source replacement/count checks also protect newly supplied calculation
 	# inputs before their first query, without scanning every record on a hit.
-	_facility(x,"extra_chair","FUR09",[40,74],"west")
+	_facility(x,"extra_chair","core:FUR09",[40,74],"west")
 	var added: Dictionary = _observe(x,[[40,74]])
 	checks.append_rebuilds_source = added.ok and not is_same(added.view.facility_environment,retained) and int(added.view.facility_environment.count)==x.world.facts.facilities.size()
 	retained = added.view.facility_environment
@@ -110,7 +109,7 @@ func run_case(database: HospitalContent) -> Dictionary:
 	# A ground patch is created by its production owner; it is dynamic even
 	# when no static facility moves. Other active source kinds are independently
 	# enumerated above and covered by the actual clinical/operations cases.
-	var patch_id: String = x.e.spawn_dirt(x.world,"CL01","environment_view_source","environment_view_source:1",1,[42,76])
+	var patch_id: String = x.e.spawn_dirt(x.world,"core:CL01","environment_view_source","environment_view_source:1",1,[42,76])
 	areas.changed(x.world)
 	var dirty: Dictionary = _observe(x,[[42,76]])
 	var dirty_rows: Array = dirty.actual.filter(func(row: Array) -> bool: return row[1]=="dirt")
@@ -118,16 +117,21 @@ func run_case(database: HospitalContent) -> Dictionary:
 	if not patch_id.is_empty():
 		var patch: Dictionary = x.world.facts.environment.dirt[patch_id]
 		var before_dynamic: Dictionary = dirty.view.facility_environment
+		var source_builds: int = int(x.space.query_counts.get("public_environment_source_builds",0))
+		var fixed_builds: int = int(x.space.query_counts.get("public_fixed_environment_builds",0))
 		patch.remaining_milli = maxi(1,int(patch.remaining_milli)-1)
 		areas.changed(x.world)
 		var current: Dictionary = _observe(x,[patch.cell])
 		checks.dynamic_same_tick_state_refresh_reuses_static_index = current.ok and is_same(current.view.facility_environment,before_dynamic) and not is_same(current.view,dirty.view)
+		checks.work_progress_keeps_environment_sources_and_matches = is_same(current.view.environment,dirty.view.environment) and is_same(current.view.environment_matches,dirty.view.environment_matches) and int(x.space.query_counts.get("public_environment_source_builds",0))==source_builds and int(x.space.query_counts.get("public_fixed_environment_builds",0))==fixed_builds
 		x.world.facts.environment.dirt.erase(patch_id)
+		x.world.fact_record_changed("environment_sources",patch_id)
 		areas.changed(x.world)
 		var cleaned: Dictionary = _observe(x,[patch.cell])
 		checks.dynamic_source_removal_is_current = cleaned.ok and cleaned.actual.filter(func(row: Array) -> bool: return row[1]=="dirt").is_empty() and is_same(cleaned.view.facility_environment,before_dynamic)
 	else:
 		checks.dynamic_same_tick_state_refresh_reuses_static_index = false
+		checks.work_progress_keeps_environment_sources_and_matches = false
 		checks.dynamic_source_removal_is_current = false
 	retained = areas._decision_view(x.world).facility_environment
 	var copied: Dictionary = x.duplicate()

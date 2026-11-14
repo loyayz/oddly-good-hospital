@@ -141,7 +141,7 @@
   },
   {
     "action": "outpatient",
-    "condition": "T01",
+    "condition": "core:T01",
     "handler_id": "treatment_success",
     "id": "STAL15",
     "name": "@zh:core.staff_talents.STAL15.name",
@@ -431,7 +431,7 @@
   },
   {
     "action": "outpatient",
-    "condition": "T07",
+    "condition": "core:T07",
     "handler_id": "treatment_success",
     "id": "STAL45",
     "name": "@zh:core.staff_talents.STAL45.name",
@@ -441,7 +441,7 @@
   },
   {
     "action": "outpatient",
-    "condition": "T03",
+    "condition": "core:T03",
     "handler_id": "treatment_success",
     "id": "STAL46",
     "name": "@zh:core.staff_talents.STAL46.name",
@@ -591,7 +591,7 @@
   },
   {
     "action": "outpatient",
-    "condition": "T02",
+    "condition": "core:T02",
     "handler_id": "treatment_success",
     "id": "STAL63",
     "name": "@zh:core.staff_talents.STAL63.name",

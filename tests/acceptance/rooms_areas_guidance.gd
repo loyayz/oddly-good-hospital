@@ -1,5 +1,7 @@
 extends RefCounted
 
+const AmenityInput = preload("res://tests/acceptance/amenity_input.gd")
+
 const CASES: Dictionary = {
 	"ROOM-05":"房间规格§3、§10.1；用途设施、单房排班、门诊一医与失败原子性",
 	"ROOM-06":"房间规格§3.1；无桌工作、长期个人桌与实际办公室待岗",
@@ -25,11 +27,13 @@ const CASES: Dictionary = {
 	"GUIDE-10":"房间规格§7.4、§9；排票逐次读取当前到场序号，未到场、移除、重排与冷恢复顺序保持",
 	"GUIDE-11":"房间规格§7.1、§9；导诊真实操作位统一派生，完整护士岗位及堵岗真实撤离与冷恢复",
 	"GUIDE-12":"房间规格§7.1～7.2、§9；居中真实患者位、紧接队列完整身体预约、失败原子性及新旧冻结冷恢复",
+	"GUIDE-13":"临床与导诊统一规格§13～20；当前开工资格、精确返岗时点、来源替换和完整目的地顺序",
+	"GUIDE-14":"临床与导诊统一规格§13～20、空间交接；实际预约及移动后的同tick转诊释放、下一读资格及安全义务恢复",
 	"LIFE-01":"房间规格§8.1；门外唯一队伍、多洁具实际并行、不重置原期限",
-	"LIFE-02":"房间规格§8.2；重叠饮水区域共享实际先后，远处不锁位",
+	"LIFE-02":"房间规格§8.2；同台饮水设施按实际入队先后，其他设施独立开放",
 	"LIFE-03":"房间规格§8；员工患者真实共用饮水/卫生间，按到场先后且完整使用后安全退出",
 	"LIFE-04":"房间规格§3.1、§7.1、§8；真实护士准备与导诊/临床安全交接后生活服务，同工作段不重复准备",
-	"LIFE-05":"房间规格§8；员工自动180秒需求、原集合及交接保护、实际80tick服务、冷却交替与失败原子性",
+	"LIFE-05":"房间规格§8；员工随机需求、原集合及交接保护、实际80tick服务、可重复选择同类需求与失败原子性",
 	"RESULT-01":"房间规格§2.3、§6、§9；房间失效后原安全服务完成一次，体验和小票保留",
 	"RESULT-02":"房间规格§9；新医院身份重写保留房间班表、个人桌、两类队序和叫号期限",
 	"RESULT-03":"房间规格§2.3、§3.2；恢复中病房结构失效后原护理、费用和安全退出承诺完整履行",
@@ -85,6 +89,8 @@ func _case(id: String) -> Dictionary:
 		"GUIDE-10": return _ticket_order_keys()
 		"GUIDE-11": return load("res://tests/acceptance/guidance_operator_wait.gd").new().run_case(content)
 		"GUIDE-12": return load("res://tests/acceptance/guidance_patient_post.gd").new().run_case(content)
+		"GUIDE-13": return load("res://tests/acceptance/guidance_destination_availability.gd").new().run_case(content)
+		"GUIDE-14": return load("res://tests/acceptance/guidance_destination_availability.gd").new().run_case(content,"live_referral")
 		"LIFE-01": return _toilets()
 		"LIFE-02": return _water_order()
 		"LIFE-03": return _shared_amenities()
@@ -115,7 +121,7 @@ func _command(x: Dictionary, kind: String, payload: Dictionary) -> CommandResult
 	return result
 
 func _room(x: Dictionary, id: String, kind: String, cell: Array, size: Array = [10,10]) -> bool:
-	return _command(x,"build_room",{"id":id,"room_type_id":kind,"origin":cell,"size":size,"door":{"definition_id":"DR04","edge":"south","offset":3}}).accepted
+	return _command(x,"build_room",{"id":id,"room_type_id":kind,"origin":cell,"size":size,"door":{"definition_id":"core:DR04","edge":"south","offset":3}}).accepted
 
 func _facility(x: Dictionary, id: String, definition: String, cell: Array, room_id: String = "") -> bool:
 	return _command(x,"build_facility",{"id":id,"definition_id":definition,"cell":cell,"room_id":room_id}).accepted
@@ -157,10 +163,10 @@ func _finish(x: Dictionary, extra: Dictionary = {}) -> Dictionary:
 func _patient(x: Dictionary, id: String, cell: Array, service: String = "gp", binding_id: String = "") -> Dictionary:
 	var binding: Dictionary={}
 	for row: Dictionary in content.catalog.treatment_bindings:
-		if row.id==binding_id or binding_id.is_empty() and row.species_id=="S49": binding=row; break
+		if row.id==binding_id or binding_id.is_empty() and row.species_id=="core:S49": binding=row; break
 	var actor_id: String="patient_"+id
 	x.world.facts.actors[actor_id]={"id":actor_id,"name":id,"species_id":binding.species_id,"body_binding_id":binding.id,"location":{"kind":"floor","floor_id":1,"cell":cell.duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
-	var visit: Dictionary={"id":id,"actor_id":actor_id,"disease_id":binding.disease_id,"binding_id":binding.id,"requested_plan_id":"P_"+binding.disease_id+"_COMMON","expression":"clear","personality_id":"PP01","anger":0.0,"phase":"arrival","diagnosis":{},"attempt_ids":[],"plan_decision":{},"complex":false,"final_result":"","waiting_reason":"","ticket_id":"","doctor_fee_quote":-1,"arrival_tick":x.world.sim_tick,"arrived_tick":x.world.sim_tick,"last_progress_tick":x.world.sim_tick,"last_service_tick":x.world.sim_tick,"arrival_key":"acceptance_"+id}
+	var visit: Dictionary={"id":id,"actor_id":actor_id,"disease_id":binding.disease_id,"binding_id":binding.id,"requested_plan_id":"core:P_"+str(binding.disease_id).get_slice(":",1)+"_COMMON","expression":"clear","personality_id":"core:PP01","anger":0.0,"phase":"arrival","diagnosis":{},"attempt_ids":[],"plan_decision":{},"complex":false,"final_result":"","waiting_reason":"","ticket_id":"","doctor_fee_quote":-1,"arrived_tick":x.world.sim_tick,"last_progress_tick":x.world.sim_tick,"last_service_tick":x.world.sim_tick,"arrival_key":"acceptance_"+id}
 	x.world.facts.visits[id]=visit
 	x.world.register_visit(id)
 	x.sim.clinic._queue(x.world,visit,service)
@@ -172,19 +178,19 @@ func _patient(x: Dictionary, id: String, cell: Array, service: String = "gp", bi
 
 func _arranged(x: Dictionary, visit: Dictionary, target: String, ready: bool = false) -> void:
 	var ticket: Dictionary=x.world.facts.tickets[visit.ticket_id]
-	var g: HospitalFloorGuidance=x.sim.services.floor_guidance
+	var g: HospitalVisitQueues=x.sim.services.floor_guidance
 	x.world.facts.floor_guidance.next_arrival+=1
-	x.world.facts.floor_guidance.visits[visit.id]={"visit_id":visit.id,"request_key":g._key(ticket),"ticket_id":ticket.id,"phase":"ready" if ready else "destination","target_id":target,"target_room_id":str(x.world.facts.facilities[target].get("room_id","")),"desk_id":"","guide_floor":1,"initial_done":true,"receipts":[],"guided_target":target,"arrived_seq":x.world.facts.floor_guidance.next_arrival,"reason":"","next_recheck":0}
+	x.world.facts.floor_guidance.visits[visit.id]={"visit_id":visit.id,"request_key":g._key(ticket),"ticket_id":ticket.id,"phase":"ready" if ready else "destination","target_id":target,"target_room_id":str(x.world.facts.facilities[target].get("room_id","")),"desk_id":"","guide_floor":1,"initial_done":true,"receipts":[],"arrived_seq":x.world.facts.floor_guidance.next_arrival,"reason":""}
 	if ticket.kind=="gp":
 		var room: String=str(x.world.facts.facilities[target].room_id)
 		x.world.facts.floor_guidance.clinic_queues.get_or_add(room,{"visit_ids":[],"called_id":"","deadline_tick":-1}).visit_ids.append(visit.id)
 
 func _room_staff() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.rooms=_room(x,"gp","gp",[34,66]) and _room(x,"treatment","treatment",[46,66])
-	x.checks.machine=_facility(x,"machine","M09",[48,69],"treatment")
+	x.checks.rooms=_room(x,"gp","core:gp",[34,66]) and _room(x,"treatment","core:treatment",[46,66])
+	x.checks.machine=_facility(x,"machine","core:M09",[48,69],"treatment")
 	x.checks.missing_desk_blocks=not x.sim.space.room_use.reason(x.world,"gp").is_empty()
-	x.checks.desk=_facility(x,"desk","FUR02",[37,69],"gp")
+	x.checks.desk=_facility(x,"desk","core:FUR02",[37,69],"gp")
 	x.checks.required_equipment_ready=x.sim.space.room_use.reason(x.world,"gp").is_empty() and x.sim.space.room_use.reason(x.world,"treatment").is_empty()
 	_staff(x,"doctor","doctor",[56,90],"gp")
 	_staff(x,"other","doctor",[59,90])
@@ -199,7 +205,7 @@ func _room_staff() -> Dictionary:
 	x.checks.no_nurse_gp=not wrong.accepted and before==x.world.freeze()
 	x.checks.doctor_needs_no_preparation=not x.world.facts.staff.doctor.has("base_prepared") and not x.world.facts.staff.doctor.has("base_task") and x.sim.clinic._can_start(x.world,x.world.facts.staff.doctor)
 	var original: Array=x.world.facts.facilities.machine.cell.duplicate()
-	x.checks.change_use=_command(x,"build_room_use",{"target_id":"treatment","room_type_id":"research"}).accepted
+	x.checks.change_use=_command(x,"build_room_use",{"target_id":"treatment","room_type_id":"core:research"}).accepted
 	x.checks.unmatched_machine_stays=x.world.facts.facilities.machine.cell==original and not x.sim.space.room_use.facility_reason(x.world,x.world.facts.facilities.machine).is_empty()
 	x.checks.close=_command(x,"build_room_open",{"target_id":"gp","open_intent":false}).accepted and not x.sim.space.room_use.reason(x.world,"gp").is_empty()
 	var presets: bool=true
@@ -211,10 +217,10 @@ func _room_staff() -> Dictionary:
 
 func _offices() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.room=_room(x,"office","doctor_office",[34,66])
+	x.checks.room=_room(x,"office","core:doctor_office",[34,66])
 	_staff(x,"doctor","doctor",[55,90])
 	x.checks.no_desk_still_employed=x.sim.clinic._can_start(x.world,x.world.facts.staff.doctor)
-	x.checks.desk=_facility(x,"personal","SE05",[37,69],"office")
+	x.checks.desk=_facility(x,"personal","core:SE05",[37,69],"office")
 	var arrived: bool=false
 	for index: int in 1000:
 		if not _step(x): break
@@ -232,8 +238,8 @@ func _offices() -> Dictionary:
 
 func _sleep() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.room=_room(x,"rest","rest",[34,66])
-	x.checks.sofa=_facility(x,"sofa","FUR06",[37,69],"rest")
+	x.checks.room=_room(x,"rest","core:rest",[34,66])
+	x.checks.sofa=_facility(x,"sofa","core:FUR06",[37,69],"rest")
 	_staff(x,"cleaner","cleaner",[55,90])
 	x.world.facts.staff.cleaner.awake_ticks=ceili(float(content.balance.staff_sleep.awake_limit_seconds)/WorldState.TICK_SECONDS)
 	x.world.facts.staff.cleaner.energy=40.0
@@ -275,7 +281,7 @@ func _sleep() -> Dictionary:
 
 func _areas() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.facilities=_facility(x,"water_a","FUR17",[40,82]) and _facility(x,"water_b","FUR17",[44,82])
+	x.checks.facilities=_facility(x,"water_a","core:FUR17",[40,82]) and _facility(x,"water_b","core:FUR17",[44,82])
 	var index: HospitalPublicAreas=x.sim.space.public_areas
 	var first: Dictionary=index.for_facility(x.world,"water_a")
 	var second: Dictionary=index.for_facility(x.world,"water_b")
@@ -287,23 +293,22 @@ func _areas() -> Dictionary:
 	x.checks.wall=_command(x,"build_wall",{"edges":[{"axis":"y","line":42,"low":78,"high":87}]}).accepted
 	a=index.region(x.world,index.for_facility(x.world,"water_a"))
 	x.checks.wall_boundary=not a.cells.has(Vector2i(42,82)) and a.cells.has(Vector2i(41,82))
-	x.checks.door=_command(x,"build_door",{"id":"area_door","definition_id":"DR01","cell":[42,82],"edge":"west"}).accepted
+	x.checks.door=_command(x,"build_door",{"id":"area_door","definition_id":"core:DR01","cell":[42,82],"edge":"west"}).accepted
 	a=index.region(x.world,index.for_facility(x.world,"water_a"))
 	x.checks.door_is_boundary=not a.cells.has(Vector2i(42,82))
-	x.checks.public_room=_room(x,"rest","rest",[34,66]) and _facility(x,"inside","FUR17",[37,69],"rest")
+	x.checks.public_room=_room(x,"rest","core:rest",[34,66]) and _facility(x,"inside","core:FUR17",[37,69],"rest")
 	x.checks.public_room_area=not index.for_facility(x.world,"inside").is_empty()
-	x.checks.private_change=_command(x,"build_room_use",{"target_id":"rest","room_type_id":"doctor_office"}).accepted and index.for_facility(x.world,"inside").is_empty()
+	x.checks.private_change=_command(x,"build_room_use",{"target_id":"rest","room_type_id":"core:doctor_office"}).accepted and index.for_facility(x.world,"inside").is_empty()
 	return _finish(x)
 
 func _guidance() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.desk=_facility(x,"guide","SE01",[47,83])
+	x.checks.desk=_facility(x,"guide","core:SE01",[47,83])
 	_staff(x,"guide_nurse","nurse",[55,90])
-	x.world.facts.staff.guide_nurse.base_prepared=true
 	var visit: Dictionary=_patient(x,"first",[42,90])
-	x.checks.clinic=_room(x,"gp","gp",[34,66]) and _facility(x,"diagnosis","FUR02",[38,69],"gp")
+	x.checks.clinic=_room(x,"gp","core:gp",[34,66]) and _facility(x,"diagnosis","core:FUR02",[38,69],"gp")
 	_staff(x,"doctor","doctor",[57,90],"gp")
-	var g: HospitalFloorGuidance=x.sim.services.floor_guidance
+	var g: HospitalVisitQueues=x.sim.services.floor_guidance
 	var actual_work: bool=true
 	var work: int=0
 	for index: int in 1600:
@@ -322,13 +327,13 @@ func _guidance() -> Dictionary:
 
 func _clinic_order() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.room=_room(x,"gp","gp",[34,66]) and _facility(x,"desk","FUR02",[38,69],"gp")
+	x.checks.room=_room(x,"gp","core:gp",[34,66]) and _facility(x,"desk","core:FUR02",[38,69],"gp")
 	var visits: Array=[]
 	for number: int in 5:
 		var visit: Dictionary=_patient(x,"order_"+str(number),[46+number*2,90])
 		_arranged(x,visit,"desk",number>0)
 		visits.append(visit)
-	var g: HospitalFloorGuidance=x.sim.services.floor_guidance
+	var g: HospitalVisitQueues=x.sim.services.floor_guidance
 	var queue: Dictionary=x.world.facts.floor_guidance.clinic_queues.gp
 	var first: Dictionary=visits[0]
 	x.checks.arrangement_before_arrival=g.can_call(x.world,first,x.world.facts.tickets[first.ticket_id]) and not g.can_call(x.world,visits[1],x.world.facts.tickets[visits[1].ticket_id]) and queue.deadline_tick==300
@@ -357,7 +362,7 @@ func _clinic_order() -> Dictionary:
 
 func _ticket_order_keys() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.room=_room(x,"gp","gp",[34,66]) and _facility(x,"desk","FUR02",[38,69],"gp")
+	x.checks.room=_room(x,"gp","core:gp",[34,66]) and _facility(x,"desk","core:FUR02",[38,69],"gp")
 	x.sim.services.floors.ensure(x.world)
 	x.sim.services.maintenance.ensure(x.world)
 	var tickets: Array=[]
@@ -366,7 +371,7 @@ func _ticket_order_keys() -> Dictionary:
 		var visit: Dictionary=_patient(x,"sort_"+str(number),[46+number*2,90])
 		_arranged(x,visit,"desk",true)
 		visits.append(visit.id); tickets.append(visit.ticket_id)
-	var guidance: HospitalFloorGuidance=x.sim.services.floor_guidance
+	var guidance: HospitalVisitQueues=x.sim.services.floor_guidance
 	# Legal calculation inputs immediately before ticket ordering. These do
 	# not replace the actual arrival/deadline flows in GUIDE-01/06/09.
 	var cases: Array=[
@@ -377,7 +382,9 @@ func _ticket_order_keys() -> Dictionary:
 	]
 	var rows: Array=[]
 	for item: Dictionary in cases:
-		for number: int in visits.size(): guidance.state(x.world,visits[number]).arrived_seq=item.sequence[number]
+		for number: int in visits.size():
+			guidance.state(x.world,visits[number]).arrived_seq=item.sequence[number]
+			x.world.fact_record_changed("floor_guidance_queue",str(visits[number]))
 		x.world.facts.floor_guidance.next_arrival=1000000000000 if item.name=="legal_counter_upper_boundary" else 6
 		var expected: Array=[]
 		for number: int in item.order: expected.append(tickets[number])
@@ -389,11 +396,12 @@ func _ticket_order_keys() -> Dictionary:
 		x.checks[item.name+"_cold"]=cold_sim.services.floor_guidance.ordered_tickets(cold)==expected and cold.freeze()==before
 		cold_sim.dispose()
 		rows.append({"name":item.name,"expected":expected,"actual":actual})
-	# A new call observes membership and arrival changes without a tick/revision
-	# change; there is no persistent ordering result to invalidate.
+	# Same-tick arrival changes publish the same queue-owner notification as
+	# the actual reset/reassignment paths. Queries remain read-only.
 	x.world.facts.floor_guidance.visits.erase(visits[2])
 	guidance.state(x.world,visits[5]).arrived_seq=0
-	var changed: Array=[tickets[5],tickets[3],tickets[0],tickets[1],tickets[2],tickets[4]]
+	x.world.fact_record_changed("floor_guidance_queue",str(visits[5]))
+	var changed: Array=[tickets[5],tickets[3],tickets[0],tickets[1],tickets[4]]
 	x.checks.missing_state_and_same_tick_update=guidance.ordered_tickets(x.world)==changed
 	x.world.facts.tickets.erase(tickets[3])
 	x.world.facts.visits[visits[3]].ticket_id=""
@@ -404,52 +412,8 @@ func _ticket_order_keys() -> Dictionary:
 	return _finish(x,{"ordering_inputs":rows,"changed_order":changed})
 
 func _bed_destination_claims() -> Dictionary:
-	var x: Dictionary=_base()
-	for research: Dictionary in content.catalog.research:
-		if not research.id in x.world.facts.research: x.world.facts.research.append(research.id)
-	x.checks.room=_room(x,"ward","ward",[34,66]) and _facility(x,"bed","EQ05",[37,69],"ward")
-	_staff(x,"nurse","nurse",[55,88],"ward")
-	var owner: Dictionary=_patient(x,"owner",[52,85])
-	var other: Dictionary=_patient(x,"other",[58,90])
-	var space: HospitalSpace=x.sim.space
-	x.checks.empty_view=not space.has_bed_destination_claims(x.world) and space.bed_destination_blocker(x.world,other.actor_id,1,Rect2(36,69,1,1)).is_empty()
-	var reason: String=space.reserve_facility(x.world,"bed",owner.actor_id,owner.actor_id,["nurse"])
-	var reservation: Dictionary=x.world.facts.adaptations.get("bed",{})
-	x.checks.formal_claim=reason.is_empty() and reservation.get("regions",[]).size()>1 and x.world.validate(content).is_empty()
-	if not x.checks.formal_claim: return _finish(x,{"reserve_reason":reason,"reservation":reservation})
-	var area: Array=reservation.regions[1]
-	var stop:=Rect2(float(area[0])+0.1,float(area[1])+0.1,0.2,0.2)
-	var core:=Rect2(37.1,69.1,0.2,0.2)
-	var frozen: Dictionary=x.world.freeze()
-	x.checks.empty_post_reserved_for_stopping=space.bed_destination_blocker(x.world,other.actor_id,1,stop)=="bed"
-	x.checks.physical_bed_uses_passage_checks=space.bed_destination_blocker(x.world,other.actor_id,1,core).is_empty()
-	x.checks.owner_and_nurse_permission=space.bed_destination_blocker(x.world,owner.actor_id,1,stop).is_empty() and space.bed_destination_blocker(x.world,"nurse",1,stop).is_empty()
-	x.checks.member_owner_permission=space.bed_destination_blocker(x.world,other.actor_id,1,stop,[owner.actor_id]).is_empty()
-	x.checks.strict_edge_and_other_floor=space.bed_destination_blocker(x.world,other.actor_id,1,Rect2(float(area[0])+float(area[2]),float(area[1]),0.2,0.2)).is_empty() and space.bed_destination_blocker(x.world,other.actor_id,2,stop).is_empty()
-	x.checks.query_readonly=x.world.freeze()==frozen
-	space.grant_facility_access(x.world,"bed",other.actor_id)
-	x.checks.permission_update=space.bed_destination_blocker(x.world,other.actor_id,1,stop).is_empty()
-	# Named released boundary: only the query/index contract is tested here.
-	# Actual bed departure and transfer remain CLIN-25 and RESULT-04 flows.
-	x.world.facts.adaptations.erase("bed")
-	space.reservation_changed(x.world,"bed")
-	x.checks.released_view=not space.has_bed_destination_claims(x.world) and space.bed_destination_blocker(x.world,other.actor_id,1,stop).is_empty()
-	var released: Dictionary=x.world.freeze()
-	var cold:=WorldState.new(frozen.duplicate(true))
-	var cold_space:=HospitalSpace.new(content)
-	x.checks.cold_owner=space.bed_destination_blocker(cold,other.actor_id,1,stop)=="bed" and cold_space.bed_destination_blocker(cold,other.actor_id,1,stop)=="bed"
-	x.checks.original_owner_still_clear=space.bed_destination_blocker(x.world,other.actor_id,1,stop).is_empty() and x.world.freeze()==released
-	x.world.facts=frozen.duplicate(true)
-	x.checks.equal_revision_fact_replacement=x.world.revision==int(frozen.world_revision) and space.bed_destination_blocker(x.world,other.actor_id,1,stop)=="bed"
-	var actor: Dictionary=x.world.facts.actors[other.actor_id]
-	var target: Array=[float(area[0]),float(area[1])]
-	var path: Array=[{"kind":"floor","floor_id":1,"cell":target}]
-	var movement: Dictionary={"actor_id":actor.id,"target_cell":target,"target_floor":1,"path":path,"cursor":0,"members":[actor.id]}
-	x.checks.journey_and_local_stop=space.movement._bed_goal_blocker(x.world,actor,movement)=="bed" and space.movement._bed_local_path_blocker(x.world,actor,movement,path)=="bed"
-	x.world.facts.adaptations.erase("bed")
-	space.reservation_changed(x.world,"bed")
-	x.checks.both_stops_release=space.movement._bed_goal_blocker(x.world,actor,movement).is_empty() and space.movement._bed_local_path_blocker(x.world,actor,movement,path).is_empty()
-	return _finish(x,{"formal_reservation":reservation,"stop_probe":stop,"named_query_boundaries_only":true})
+	var result: Dictionary = preload("res://tests/acceptance/bed_passage.gd").new().run_cases(content,["BED-CLAIM"])
+	return {"ok":result.ok,"details":result}
 
 func _arranged_room_identity() -> Dictionary:
 	var rows: Array=[]
@@ -460,11 +424,11 @@ func _arranged_room_identity() -> Dictionary:
 		# Complete the floor owner's ground-level defaults before the tested
 		# journey. Restore must not be the first call that materializes them.
 		x.sim.services.floors.ensure(x.world)
-		x.checks.rooms=_room(x,"original","treatment",[34,66],[22,12]) and _room(x,"other","treatment",[60,66],[14,12])
-		x.checks.equipment=_facility(x,"anchor","M09",[36,68],"original") and _facility(x,"remaining","M09",[48,68],"original")
+		x.checks.rooms=_room(x,"original","core:treatment",[34,66],[22,12]) and _room(x,"other","core:treatment",[60,66],[14,12])
+		x.checks.equipment=_facility(x,"anchor","core:M09",[36,68],"original") and _facility(x,"remaining","core:M09",[48,68],"original")
 		_staff(x,"original_doctor","doctor",[55,90],"original")
 		_staff(x,"other_doctor","doctor",[70,90],"other")
-		var visit: Dictionary=_patient(x,"room_identity",[58,90],"outpatient","B_S13_D09_M09")
+		var visit: Dictionary=_patient(x,"room_identity",[58,90],"outpatient","core:B_S13_D09_M09")
 		visit.diagnosis=preload("res://tests/acceptance/clinical_input.gd").diagnosed("original_doctor","completed_gp_station")
 		x.checks.plan=x.sim.clinic.execute(x.world,"clinical_select_plan",{"visit_id":visit.id,"plan_id":visit.requested_plan_id}).accepted
 		_arranged(x,visit,"anchor")
@@ -518,13 +482,13 @@ func _need_return() -> Dictionary:
 	var ok: bool=true
 	for remove_room: bool in [false,true]:
 		var x: Dictionary=_base()
-		x.checks.rooms=_room(x,"gp","gp",[34,66]) and _room(x,"toilet","toilet",[46,66])
-		x.checks.facilities=_facility(x,"desk","FUR02",[38,69],"gp") and _facility(x,"toilet_fixture","FUR07",[49,69],"toilet")
+		x.checks.rooms=_room(x,"gp","core:gp",[34,66]) and _room(x,"toilet","core:toilet",[46,66])
+		x.checks.facilities=_facility(x,"desk","core:FUR02",[38,69],"gp") and _facility(x,"toilet_fixture","core:FUR07",[49,69],"toilet")
 		_staff(x,"doctor","doctor",[59,90],"gp")
 		var visit: Dictionary=_patient(x,"returning",[38,79])
 		var ticket_id: String=visit.ticket_id
 		_arranged(x,visit,"desk")
-		x.sim.services.waiting._begin_need(x.world,visit)
+		x.sim.services.waiting._begin_need(x.world,visit,"toilet")
 		var removed: bool=false
 		var saw_use: bool=false
 		var finished: bool=false
@@ -541,7 +505,7 @@ func _need_return() -> Dictionary:
 		x.checks.original_ticket=x.world.facts.visits[visit.id].ticket_id==ticket_id and x.world.facts.tickets.has(ticket_id)
 		x.checks.no_extra_guidance_receipt=state.get("receipts",[]).is_empty()
 		if remove_room:
-			x.checks.invalid_room_back_to_guidance=removed and state.get("target_id","").is_empty() and state.phase=="seek" and x.world.facts.sessions.is_empty()
+			x.checks.invalid_room_back_to_guidance=removed and state.get("target_id","").is_empty() and state.phase=="wait_desk" and x.world.facts.sessions.is_empty()
 		else:
 			x.checks.original_room_and_order=state.target_id=="desk" and x.world.facts.floor_guidance.clinic_queues.gp.visit_ids==[visit.id]
 			x.checks.actual_original_room_return=x.sim.services.floor_guidance.scope.allows(x.world,visit.actor_id,"desk",1,x.world.facts.actors[visit.actor_id].location.cell)
@@ -551,7 +515,7 @@ func _need_return() -> Dictionary:
 
 func _actual_call_deadline() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.room=_room(x,"gp","gp",[34,66]) and _facility(x,"desk","FUR02",[38,69],"gp")
+	x.checks.room=_room(x,"gp","core:gp",[34,66]) and _facility(x,"desk","core:FUR02",[38,69],"gp")
 	_staff(x,"doctor","doctor",[40,80],"gp")
 	# Real legal long approach on the additional purchased plot; speed and
 	# timestep remain unchanged, so the head cannot arrive before the deadline.
@@ -577,12 +541,12 @@ func _actual_call_deadline() -> Dictionary:
 
 func _destinations() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.rooms=_room(x,"gp_a","gp",[34,66]) and _room(x,"gp_b","gp",[46,66])
-	x.checks.desks=_facility(x,"desk_a","FUR02",[38,69],"gp_a") and _facility(x,"desk_b","FUR02",[50,69],"gp_b")
+	x.checks.rooms=_room(x,"gp_a","core:gp",[34,66]) and _room(x,"gp_b","core:gp",[46,66])
+	x.checks.desks=_facility(x,"desk_a","core:FUR02",[38,69],"gp_a") and _facility(x,"desk_b","core:FUR02",[50,69],"gp_b")
 	_staff(x,"doc_a","doctor",[55,90],"gp_a")
 	_staff(x,"doc_b","doctor",[58,90],"gp_b")
 	var visit: Dictionary=_patient(x,"random",[42,90])
-	var g: HospitalFloorGuidance=x.sim.services.floor_guidance
+	var g: HospitalVisitQueues=x.sim.services.floor_guidance
 	var ticket: Dictionary=x.world.facts.tickets[visit.ticket_id]
 	var counts: Dictionary={}
 	for attempt: int in 64:
@@ -593,24 +557,24 @@ func _destinations() -> Dictionary:
 	x.checks.busy_is_still_available="desk_a" in g._target_ids(x.world,visit,"gp")
 	x.world.facts.staff.doc_a.active_job_id=""
 	x.world.facts.facilities.desk_a.failed=true
-	x.world.touch(false)
+	x.world.fact_record_changed("facility_availability","desk_a")
 	x.checks.failure_rechecks=g._target_ids(x.world,visit,"gp")==["desk_b"]
 	x.world.facts.facilities.desk_a.failed=false
-	x.world.touch(false)
+	x.world.fact_record_changed("facility_availability","desk_a")
 	x.checks.repair_rechecks=g._target_ids(x.world,visit,"gp").size()==2
 	var actor: Dictionary=x.world.facts.actors[visit.actor_id]
 	var prior: Dictionary=actor.location.duplicate(true)
 	actor.location={"kind":"floor","floor_id":2,"cell":[42,90],"height_m":0.0}
 	x.checks.no_cross_floor_ordinary=g._target_ids(x.world,visit,"gp").is_empty() and g._target_ids(x.world,visit,"spectrum").is_empty() and g._target_ids(x.world,visit,"outpatient").is_empty()
 	actor.location=prior
-	x.checks.chair=_facility(x,"shared","FUR09",[44,76])
+	x.checks.chair=_facility(x,"shared","core:FUR09",[44,76])
 	x.checks.six_grid_shared=g.scope.allows_seat(x.world,visit.actor_id,"desk_a","shared") and g.scope.allows_seat(x.world,visit.actor_id,"desk_b","shared")
-	x.checks.distant_chair=_facility(x,"far","FUR09",[44,90]) and not g.scope.allows_seat(x.world,visit.actor_id,"desk_a","far")
+	x.checks.distant_chair=_facility(x,"far","core:FUR09",[44,90]) and not g.scope.allows_seat(x.world,visit.actor_id,"desk_a","far")
 	return _finish(x,{"random_room_counts":counts,"shared_chair":x.world.facts.facilities.shared.duplicate(true),"shared_scope_a":g.scope.area(x.world,visit.actor_id,"desk_a"),"shared_scope_b":g.scope.area(x.world,visit.actor_id,"desk_b")})
 
 func _safe_room_loss() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.room=_room(x,"gp","gp",[34,66]) and _facility(x,"desk","FUR02",[38,69],"gp")
+	x.checks.room=_room(x,"gp","core:gp",[34,66]) and _facility(x,"desk","core:FUR02",[38,69],"gp")
 	_staff(x,"doctor","doctor",[55,90],"gp")
 	var visit: Dictionary=_patient(x,"safe",[40,80])
 	_arranged(x,visit,"desk",true)
@@ -637,13 +601,13 @@ func _safe_room_loss() -> Dictionary:
 
 func _research_training() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.room=_room(x,"research","research",[34,66]) and _facility(x,"desk_a","FUR05",[37,69],"research")
+	x.checks.room=_room(x,"research","core:research",[34,66]) and _facility(x,"desk_a","core:FUR05",[37,69],"research")
 	_staff(x,"learner","doctor",[55,90])
 	_staff(x,"researcher","researcher",[58,90],"research")
 	x.world.facts.staff.learner.schedule[0]={"kind":"training","pools":[],"locked":false}
 	x.world.facts.research_progress.opened_tick=0
-	x.world.facts.research_progress.materials["R01"]={"kind":"mail","tick":0}
-	var first: CommandResult=x.sim.services.research.execute(x.world,"research_start",{"research_id":"R01","worker_id":"researcher"})
+	x.world.facts.research_progress.materials["core:R01"]={"kind":"mail","tick":0}
+	var first: CommandResult=x.sim.services.research.execute(x.world,"research_start",{"research_id":"core:R01","worker_id":"researcher"})
 	var second: CommandResult=x.sim.services.development.execute(x.world,"train_staff",{"staff_id":"learner","track":"surgery"})
 	# Surgery has a research prerequisite; a level-one care/treatment course
 	# without that prerequisite is independently selected from current rules.
@@ -660,7 +624,7 @@ func _research_training() -> Dictionary:
 			single=t[0].desk_id.is_empty() and t[0].state=="waiting"
 			break
 	x.checks.one_desk_not_double_booked=single
-	x.checks.second_desk=_facility(x,"desk_b","FUR05",[41,69],"research")
+	x.checks.second_desk=_facility(x,"desk_b","core:FUR05",[41,69],"research")
 	var parallel: bool=false
 	for index: int in 650:
 		_step(x)
@@ -677,8 +641,8 @@ func _frozen_seat() -> Dictionary:
 	var result: bool=true
 	for manual: bool in [false,true]:
 		var x: Dictionary=_base()
-		x.checks.room=_room(x,"rest","rest",[34,66],[20,12])
-		x.checks.equipment=_facility(x,"game","RC01",[37,69],"rest")
+		x.checks.room=_room(x,"rest","core:rest",[34,66],[20,12])
+		x.checks.equipment=_facility(x,"game","core:RC01",[37,69],"rest")
 		_staff(x,"worker","cleaner",[57,90])
 		var staff: Dictionary=x.world.facts.staff.worker
 		staff.schedule[0]={"kind":"rest","pools":[],"locked":false}
@@ -709,21 +673,30 @@ func _frozen_seat() -> Dictionary:
 
 func _toilets() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.room=_room(x,"toilet","toilet",[34,66])
-	x.checks.fixtures=_facility(x,"wc_a","FUR07",[37,69],"toilet") and _facility(x,"wc_b","FUR07",[41,69],"toilet")
+	x.checks.room=_room(x,"toilet","core:toilet",[34,66])
+	x.checks.fixtures=_facility(x,"wc_a","core:FUR07",[37,69],"toilet") and _facility(x,"wc_b","core:FUR07",[41,69],"toilet")
 	var visits: Array=[]
 	for number: int in 3:
 		var visit: Dictionary=_patient(x,"wc_"+str(number),[44+number*2,85+number])
 		visits.append(visit)
-		x.sim.services.waiting._begin_need(x.world,visit)
+		x.sim.services.waiting._begin_need(x.world,visit,"toilet")
 	x.checks.no_remote_reservation=x.world.facts.adaptations.is_empty()
 	var parallel: bool=false
 	var one_queue: bool=true
 	var deadlines: bool=true
 	var outside: bool=true
 	var max_using: int=0
+	var restored_queue: bool=false
+	var cold_queue_equal: bool=true
 	for index: int in 900:
-		_step(x)
+		var queued: Array=x.world.facts.waiting_life.toilet_queues.get("toilet",{}).get("actor_ids",[])
+		if not restored_queue and not queued.is_empty():
+			var cold:=WorldState.new(x.world.freeze().duplicate(true))
+			var cold_sim:=HospitalSimulation.new(cold,content)
+			_step(x);cold_sim.step()
+			cold_queue_equal=x.world.freeze()==cold.freeze()
+			cold_sim.dispose();restored_queue=true
+		else: _step(x)
 		var using: int=0
 		for need: Dictionary in x.world.facts.waiting_life.needs.values():
 			deadlines=deadlines and int(need.started_tick)==0
@@ -741,17 +714,17 @@ func _toilets() -> Dictionary:
 	x.checks.one_room_queue=one_queue and x.world.facts.waiting_life.toilet_queues.keys()==["toilet"]
 	x.checks.queue_outside=outside
 	x.checks.original_deadline=deadlines
+	x.checks.cold_queue_ownership=restored_queue and cold_queue_equal
 	return _finish(x,{"maximum_simultaneous_uses":max_using,"needs":x.world.facts.waiting_life.needs.duplicate(true),"queue":x.world.facts.waiting_life.toilet_queues.duplicate(true)})
 
 func _water_order() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.facilities=_facility(x,"water_a","FUR17",[40,82]) and _facility(x,"water_b","FUR17",[42,82])
+	x.checks.facilities=_facility(x,"water_a","core:FUR17",[40,82]) and _facility(x,"water_b","core:FUR17",[42,82])
 	var first: Dictionary=_patient(x,"early",[40,80])
 	var second: Dictionary=_patient(x,"late",[44,80])
 	var life: HospitalWaitingLife=x.sim.services.waiting
 	for visit: Dictionary in [first,second]:
-		x.world.facts.waiting_life.clocks[visit.id].next_purpose="water"
-		life._begin_need(x.world,visit)
+		life._begin_need(x.world,visit,"water")
 	x.checks.no_remote_lock=x.world.facts.adaptations.is_empty()
 	var simultaneous: bool=false
 	for index: int in 200:
@@ -761,8 +734,8 @@ func _water_order() -> Dictionary:
 			if need.phase=="using": active.append(need.facility_id)
 		if active.size()==2: simultaneous=active[0]!=active[1];break
 	x.checks.free_facilities_parallel=simultaneous
-	# Actual local queue inputs on overlapping regions have one global join
-	# sequence. Neither the region identity nor actor type grants precedence.
+	# The two local regions can nominate the same fixture. Both people must
+	# actually reach that line before it confers a place.
 	var a: Dictionary={"id":"earlier","actor_id":first.actor_id,"public_purpose":"water","area":x.sim.space.public_areas.for_facility(x.world,"water_a"),"phase":"local_wait","mode":"auto","arrived_tick":x.world.sim_tick,"facility_id":""}
 	var b: Dictionary={"id":"later","actor_id":second.actor_id,"public_purpose":"water","area":x.sim.space.public_areas.for_facility(x.world,"water_b"),"phase":"local_wait","mode":"auto","arrived_tick":x.world.sim_tick,"facility_id":""}
 	var probe: Dictionary=x.world.freeze()
@@ -772,11 +745,24 @@ func _water_order() -> Dictionary:
 	probe.moves={}
 	probe.actors[first.actor_id].location.cell=[41,80]
 	probe.actors[second.actor_id].location.cell=[41,84]
-	var boundary_space:=HospitalSpace.new(content)
-	var area_owner:=HospitalPublicAreas.new(boundary_space)
-	area_owner.join(boundary,a);area_owner.join(boundary,b)
-	x.checks.shared_overlap_fifo=a.joined_seq<b.joined_seq and not area_owner.turn(boundary,b,"water_a") and not area_owner.turn(boundary,b,"water_b") and area_owner.turn(boundary,a,"water_a")
-	return _finish(x,{"queue_join_sequence":[a.get("joined_seq",-1),b.get("joined_seq",-1)],"queue_probe":{"a_facilities":area_owner.facilities(boundary,a.area,["FUR17"]),"b_facilities":area_owner.facilities(boundary,b.area,["FUR17"]),"a_fit":area_owner._queue_fit(boundary,"water_a",[first.actor_id]),"a_queue":area_owner._facility_queue(boundary,"water","water_a"),"b_queue":area_owner._facility_queue(boundary,"water","water_b")}})
+	var boundary_sim:=HospitalSimulation.new(boundary,content)
+	var area_owner: HospitalPublicAreas=boundary_sim.space.public_areas
+	var walk: Callable=func(id: String,floor: int,spot: Array) -> void:
+		boundary_sim.space.request_floor_move(boundary,id,floor,spot)
+	area_owner.wait_in_queue(boundary,a,["water_a"],walk)
+	x.checks.no_place_before_arrival=area_owner.service_queue(boundary,"water_a").is_empty()
+	for intent: Dictionary in [a,b]:
+		for tick: int in 120:
+			boundary.facts.sim_tick+=1
+			boundary_sim.space.advance(boundary)
+			if area_owner.wait_in_queue(boundary,intent,["water_a"],walk): break
+	var order: Array=area_owner.service_queue(boundary,"water_a").duplicate()
+	x.checks.shared_overlap_fifo=order==[first.actor_id,second.actor_id] and area_owner.is_service_head(boundary,a,"water_a") and not area_owner.is_service_head(boundary,b,"water_a")
+	x.checks.other_machine_available=area_owner.service_queue(boundary,"water_b").is_empty()
+	area_owner.leave_queue(boundary,a)
+	x.checks.head_released_to_next=area_owner.is_service_head(boundary,b,"water_a")
+	boundary_sim.dispose()
+	return _finish(x,{"queue":order})
 
 func _import_identity() -> Dictionary:
 	var x: Dictionary=_base()
@@ -788,19 +774,19 @@ func _import_identity() -> Dictionary:
 	var doctor: String=old+":doctor"
 	var desk: String=old+":diagnosis"
 	var guide: String=old+":guide"
-	x.checks.rooms=_room(x,gp,"gp",[34,66]) and _room(x,office,"doctor_office",[46,66])
-	x.checks.desks=_facility(x,desk,"FUR02",[38,69],gp) and _facility(x,personal,"SE05",[50,69],office) and _facility(x,guide,"SE01",[47,83])
+	x.checks.rooms=_room(x,gp,"core:gp",[34,66]) and _room(x,office,"core:doctor_office",[46,66])
+	x.checks.desks=_facility(x,desk,"core:FUR02",[38,69],gp) and _facility(x,personal,"core:SE05",[50,69],office) and _facility(x,guide,"core:SE01",[47,83])
 	_staff(x,doctor,"doctor",[55,90],gp)
 	x.world.facts.doctor_desks[personal]={"staff_id":doctor}
 	var visit: Dictionary=_patient(x,old+":arranged",[42,88])
 	_arranged(x,visit,desk)
-	var g: HospitalFloorGuidance=x.sim.services.floor_guidance
+	var g: HospitalVisitQueues=x.sim.services.floor_guidance
 	g.can_call(x.world,visit,x.world.facts.tickets[visit.ticket_id])
 	var waiting: Dictionary=_patient(x,old+":waiting",[40,88])
 	var ticket: Dictionary=x.world.facts.tickets[waiting.ticket_id]
 	x.world.facts.floor_guidance.next_arrival=2
 	x.world.facts.floor_guidance.desks[guide]={"id":guide,"nurse_id":"","reason":"缺员","queue":[waiting.id]}
-	x.world.facts.floor_guidance.visits[waiting.id]={"visit_id":waiting.id,"request_key":g._key(ticket),"ticket_id":ticket.id,"phase":"desk_queue","target_id":"","desk_id":guide,"guide_floor":1,"initial_done":false,"receipts":[],"guided_target":"","arrived_seq":-1,"reason":"","next_recheck":0,"queue_seq":2}
+	x.world.facts.floor_guidance.visits[waiting.id]={"visit_id":waiting.id,"request_key":g._key(ticket),"ticket_id":ticket.id,"phase":"desk_queue","target_id":"","target_room_id":"","desk_id":guide,"queue_desk_id":guide,"guide_floor":1,"initial_done":false,"receipts":[],"arrived_seq":-1,"reason":"","queue_seq":2}
 	var original: Dictionary=x.world.freeze()
 	var rewritten: Dictionary=HospitalLibrary.new(content,null)._remap_hospital(original,old,replacement)
 	var imported:=WorldState.new(rewritten)
@@ -818,20 +804,19 @@ func _import_identity() -> Dictionary:
 
 func _treatment_parallel() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.room=_room(x,"treatment","treatment",[34,66],[22,12])
-	x.checks.equipment=_facility(x,"machine_a","M09",[36,68],"treatment") and _facility(x,"machine_b","M37",[48,68],"treatment") and _facility(x,"diagnostic","FUR02",[42,68],"treatment")
+	x.checks.room=_room(x,"treatment","core:treatment",[34,66],[22,12])
+	x.checks.equipment=_facility(x,"machine_a","core:M09",[36,68],"treatment") and _facility(x,"machine_b","core:M37",[48,68],"treatment") and _facility(x,"diagnostic","core:FUR02",[42,68],"treatment")
 	_staff(x,"doctor_a","doctor",[36,85],"treatment")
 	_staff(x,"doctor_b","doctor",[39,85],"treatment")
 	_staff(x,"nurse","nurse",[42,85],"treatment")
-	x.world.facts.staff.nurse.base_prepared=true
 	# Declared legal historical unlock, independent of today's clinical work.
 	# The actual first profile-B admission is tested in CLFLOW-03.
 	x.world.facts.research_progress.first_profile_b_tick=x.world.sim_tick
 	x.world.touch(false)
 	x.checks.spectrum_unlocked_for_nurse=x.world.validate(content).is_empty() and x.sim.clinic._service_qualified(x.world,x.world.facts.staff.nurse,"spectrum")
-	var a: Dictionary=_patient(x,"treatment_a",[45,85],"outpatient","B_S13_D09_M09")
-	var b: Dictionary=_patient(x,"treatment_b",[48,85],"outpatient","B_S49_D37_M37")
-	var exam: Dictionary=_patient(x,"examination",[51,85],"spectrum","B_S13_D09_M09")
+	var a: Dictionary=_patient(x,"treatment_a",[45,85],"outpatient","core:B_S13_D09_M09")
+	var b: Dictionary=_patient(x,"treatment_b",[48,85],"outpatient","core:B_S49_D37_M37")
+	var exam: Dictionary=_patient(x,"examination",[51,85],"spectrum","core:B_S13_D09_M09")
 	a.diagnosis=preload("res://tests/acceptance/clinical_input.gd").diagnosed("doctor_a","completed_gp_station")
 	b.diagnosis=preload("res://tests/acceptance/clinical_input.gd").diagnosed("doctor_b","completed_gp_station")
 	exam.diagnosis=preload("res://tests/acceptance/clinical_input.gd").insufficient("doctor_a","completed_gp_station")
@@ -870,27 +855,20 @@ func _amenity_handoffs() -> Dictionary:
 
 func _nurse_amenity_handoff() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.room=_room(x,"gp","gp",[34,66]) and _facility(x,"diagnosis","FUR02",[38,69],"gp")
-	x.checks.facilities=_facility(x,"guide","SE01",[47,83]) and _facility(x,"base","SE06",[55,80]) and _facility(x,"water","FUR17",[58,84])
+	AmenityInput.set_misses(x.world.facts,content,128)
+	x.checks.room=_room(x,"gp","core:gp",[34,66]) and _facility(x,"diagnosis","core:FUR02",[38,69],"gp")
+	x.checks.facilities=_facility(x,"guide","core:SE01",[47,83]) and _facility(x,"water","core:FUR17",[58,84])
 	_staff(x,"nurse","nurse",[55,90])
 	_staff(x,"doctor","doctor",[59,90],"gp")
 	var visit: Dictionary=_patient(x,"handoff",[42,90])
-	var prepare_ticks: int=0
-	var prepare_at_base: bool=true
-	var deferred: bool=false
 	var requested: bool=false
 	var safe_guidance: bool=true
-	var prepared_kept: bool=true
 	var used: bool=false
 	var use_started: int=-1
 	var use_ticks: int=-1
 	var returned: bool=false
-	var g: HospitalFloorGuidance=x.sim.services.floor_guidance
+	var g: HospitalVisitQueues=x.sim.services.floor_guidance
 	for index: int in 1600:
-		var before: Dictionary=x.world.facts.staff.nurse.get("base_task",{}).duplicate(true)
-		if not deferred and before.get("phase","")=="working" and int(before.remaining_ticks)==40:
-			var frozen: Dictionary=x.world.freeze()
-			deferred=not x.sim.services.wellbeing.begin_amenity(x.world,"nurse","water") and frozen==x.world.freeze()
 		var state_before: Dictionary=g.state(x.world,visit.id)
 		if not requested and state_before.get("phase","")=="working" and int(state_before.remaining_ticks)==30:
 			requested=x.sim.services.wellbeing.begin_amenity(x.world,"nurse","water")
@@ -898,20 +876,10 @@ func _nurse_amenity_handoff() -> Dictionary:
 			x.checks.one_pending_need=not x.sim.services.wellbeing.begin_amenity(x.world,"nurse","toilet") and frozen==x.world.freeze()
 		_step(x)
 		var staff: Dictionary=x.world.facts.staff.nurse
-		if before.has("remaining_ticks"):
-			# Dispatch may begin work and consume its first tick in this same
-			# step, while the pre-step task was still labelled travel.
-			var remaining: int=int(staff.get("base_task",{}).get("remaining_ticks",0 if staff.get("base_prepared",false) else before.remaining_ticks))
-			var worked: int=int(before.remaining_ticks)-remaining
-			prepare_ticks+=worked
-			if worked>0:
-				var base: Dictionary=x.sim.space.facility_layout(x.world,"base")
-				prepare_at_base=prepare_at_base and x.sim.space.at(x.world,"nurse",1,base.operator_cells[0]) and not x.world.facts.moves.has("nurse")
 		var state: Dictionary=g.state(x.world,visit.id)
 		if requested and state.get("phase","")=="working":
 			var desk: Dictionary=x.sim.space.facility_layout(x.world,"guide")
 			safe_guidance=safe_guidance and staff.life_task.phase=="wait_safe" and x.sim.space.at(x.world,"nurse",1,desk.operator_cells[0])
-		if requested: prepared_kept=prepared_kept and staff.get("base_prepared",false)
 		if staff.life_task.phase=="using":
 			used=true;use_started=int(staff.life_task.use_started_tick)
 		elif used and use_ticks<0: use_ticks=x.world.sim_tick-use_started
@@ -920,21 +888,17 @@ func _nurse_amenity_handoff() -> Dictionary:
 	for index: int in 500:
 		_step(x)
 		var staff: Dictionary=x.world.facts.staff.nurse
-		prepared_kept=prepared_kept and staff.get("base_prepared",false)
 		if staff.get("active_job_id","")=="floor_desk:guide" and not x.world.facts.moves.has("nurse") and x.sim.space.at(x.world,"nurse",1,x.sim.space.guidance_operator_cell(x.world,"guide","nurse")):
 			reposted=true;break
 	var receipts: Array=g.state(x.world,visit.id).get("receipts",[])
-	x.checks.initial_prepare_protected=deferred
-	x.checks.actual_original_prepare=prepare_at_base and prepare_ticks==60
 	x.checks.original_guidance_completed=requested and safe_guidance and receipts.size()>=1 and int(receipts[0].completed_tick)-int(receipts[0].started_tick)+1==60
 	x.checks.actual_amenity_and_return=used and use_ticks==80 and returned and reposted
-	x.checks.same_work_segment=prepared_kept and x.world.facts.staff.nurse.base_task.is_empty() and x.world.facts.staff.nurse.last_rest_end_tick==0
-	return _finish(x,{"role":"nurse","prepare_ticks":prepare_ticks,"use_ticks":use_ticks,"receipts":receipts.duplicate(true)})
+	return _finish(x,{"role":"nurse","use_ticks":use_ticks,"receipts":receipts.duplicate(true)})
 
 func _doctor_amenity_handoff() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.room=_room(x,"gp","gp",[34,66]) and _facility(x,"desk","FUR02",[38,69],"gp")
-	x.checks.water=_facility(x,"water","FUR17",[50,84])
+	x.checks.room=_room(x,"gp","core:gp",[34,66]) and _facility(x,"desk","core:FUR02",[38,69],"gp")
+	x.checks.water=_facility(x,"water","core:FUR17",[50,84])
 	_staff(x,"doctor","doctor",[55,90],"gp")
 	var visit: Dictionary=_patient(x,"clinical_handoff",[38,79])
 	_arranged(x,visit,"desk")
@@ -967,15 +931,19 @@ func _shared_amenities() -> Dictionary:
 		for employee_first: bool in [true,false]:
 			var x: Dictionary=_base()
 			if purpose=="toilet":
-				x.checks.room=_room(x,"toilet","toilet",[34,66])
-				x.checks.facility=_facility(x,"shared","FUR07",[37,69],"toilet")
-			else: x.checks.facility=_facility(x,"shared","FUR17",[40,82])
+				x.checks.room=_room(x,"toilet","core:toilet",[34,66])
+				x.checks.facility=_facility(x,"shared","core:FUR07",[37,69],"toilet")
+			else: x.checks.facility=_facility(x,"shared","core:FUR17",[40,82])
 			var near: Array=[40,85] if purpose=="water" else [39,79]
 			var far: Array=[53,90]
 			_staff(x,"employee","cleaner",near if employee_first else far)
 			var patient: Dictionary=_patient(x,"shared_patient",far if employee_first else near)
-			x.world.facts.waiting_life.clocks[patient.id].next_purpose=purpose
-			x.sim.services.waiting._begin_need(x.world,patient)
+			var quotes: int=int(x.sim.space.query_counts.get("public_arrival_quotes",0))
+			x.sim.services.waiting._begin_need(x.world,patient,purpose)
+			if purpose=="water" and employee_first:
+				var move: Dictionary=x.world.facts.moves.get(patient.actor_id,{})
+				x.checks.water_uses_real_floor_move=move.get("route_pending",false) and move.get("floor_only",false) and move.get("target_floor",0)==1
+				x.checks.no_water_departure_quote=int(x.sim.space.query_counts.get("public_arrival_quotes",0))==quotes
 			x.checks.employee_need_started=x.sim.services.wellbeing.begin_amenity(x.world,"employee",purpose)
 			x.checks.no_remote_lock=x.world.facts.adaptations.is_empty()
 			var employee_need: Dictionary=x.world.facts.staff.employee.life_task
@@ -1020,13 +988,13 @@ func _shared_amenities() -> Dictionary:
 
 func _same_equipment_parallel() -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.room=_room(x,"treatment","treatment",[34,66],[22,12])
-	x.checks.equipment=_facility(x,"machine_a","M09",[36,68],"treatment") and _facility(x,"machine_b","M09",[48,68],"treatment")
+	x.checks.room=_room(x,"treatment","core:treatment",[34,66],[22,12])
+	x.checks.equipment=_facility(x,"machine_a","core:M09",[36,68],"treatment") and _facility(x,"machine_b","core:M09",[48,68],"treatment")
 	_staff(x,"doctor_a","doctor",[36,85],"treatment")
 	_staff(x,"doctor_b","doctor",[39,85],"treatment")
 	var accepted: bool=true
 	for row: Array in [["first",[45,85]],["second",[48,85]]]:
-		var visit: Dictionary=_patient(x,row[0],row[1],"outpatient","B_S13_D09_M09")
+		var visit: Dictionary=_patient(x,row[0],row[1],"outpatient","core:B_S13_D09_M09")
 		visit.diagnosis=preload("res://tests/acceptance/clinical_input.gd").diagnosed("doctor_a","completed_gp_station")
 		accepted=accepted and x.sim.clinic.execute(x.world,"clinical_select_plan",{"visit_id":visit.id,"plan_id":visit.requested_plan_id}).accepted
 		_arranged(x,visit,"machine_a")
@@ -1055,9 +1023,9 @@ func _bed_fallback() -> Dictionary:
 	var ok: bool=true
 	for blocked: bool in [false,true]:
 		var x: Dictionary=_base()
-		x.checks.rooms=_room(x,"dorm","dormitory",[34,66]) and _room(x,"rest_a","rest",[46,66]) and _room(x,"rest_b","rest",[34,78])
-		x.checks.bed=_facility(x,"personal","SE04",[37,69],"dorm")
-		x.checks.sofas=_facility(x,"sofa_a","FUR06",[49,69],"rest_a") and _facility(x,"sofa_b","FUR06",[37,81],"rest_b")
+		x.checks.rooms=_room(x,"dorm","core:dormitory",[34,66]) and _room(x,"rest_a","core:rest",[46,66]) and _room(x,"rest_b","core:rest",[34,78])
+		x.checks.bed=_facility(x,"personal","core:SE04",[37,69],"dorm")
+		x.checks.sofas=_facility(x,"sofa_a","core:FUR06",[49,69],"rest_a") and _facility(x,"sofa_b","core:FUR06",[37,81],"rest_b")
 		_staff(x,"owner","cleaner",[55,90])
 		x.sim.services.wellbeing.ensure(x.world)
 		x.checks.personal_owner=x.world.facts.staff_life.personal_beds.get("personal",{}).get("staff_id","")=="owner"
@@ -1092,7 +1060,7 @@ func _tea() -> Dictionary:
 	var ok: bool=true
 	for tiny: bool in [false,true]:
 		var x: Dictionary=_base()
-		x.checks.room=_command(x,"build_room",{"id":"rest","room_type_id":"rest","origin":[34,66],"size":[1,1] if tiny else [10,10],"door":{"definition_id":"DR01","edge":"south","offset":0}}).accepted
+		x.checks.room=_command(x,"build_room",{"id":"rest","room_type_id":"core:rest","origin":[34,66],"size":[1,1] if tiny else [10,10],"door":{"definition_id":"core:DR01","edge":"south","offset":0}}).accepted
 		_staff(x,"worker","cleaner",[55,90])
 		x.world.facts.staff.worker.energy=20.0
 		var actual: bool=false
@@ -1114,7 +1082,7 @@ func _tea() -> Dictionary:
 
 func _trail_boundary() -> Dictionary:
 	var source: Array=[[45.20000076293945,73.80000305175781],[45.20000076293945,74.0],[47.0,74.0]]
-	var convoy: Dictionary={"version":1,"points":source.duplicate(true),"spacing":2.0,"size":1,"centers":{"leader":[0.0,0.0],"follower":[0.0,0.0]},"floor_id":1,"shift":0.0,"height":1.75}
+	var convoy: Dictionary={"version":1,"points":source.duplicate(true),"spacing":2.0,"size":1,"centers":{"leader":[0.0,0.0],"follower":[0.0,0.0]},"floor_id":1,"shift":0.0}
 	var end:=Vector2(47.0,73.80000305175781)
 	var result: Dictionary=ConvoyTrail.propose(convoy,end)
 	var valid: bool=result.ok

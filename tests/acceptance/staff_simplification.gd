@@ -30,8 +30,8 @@ func run_simplification(database: HospitalContent) -> Dictionary:
 	var result: Dictionary = {"ok":waits_for_guide and roles and no_registration and reached_doctor and guide_completed_first and validation.is_empty(),"waits_for_guide":waits_for_guide,"roles":roles,"no_registration":no_registration,"actual_doctor_service":reached_doctor,"guidance_completed_before_doctor":guide_completed_first,"validation":validation,"tick":x.world.sim_tick,"phase":visit.phase,"waiting_reason":visit.waiting_reason}
 	_dispose(x)
 	result.economy = _economy()
-	result.guidance_speed_talent = _guidance_talent("S04",55,false)
-	result.guidance_mood_talent = _guidance_talent("S50",60,true)
+	result.guidance_speed_talent = _guidance_talent("core:S04",55,false)
+	result.guidance_mood_talent = _guidance_talent("core:S50",60,true)
 	result.ok = result.ok and result.economy.ok and result.guidance_speed_talent.ok and result.guidance_mood_talent.ok
 	return result
 
@@ -79,5 +79,5 @@ func _economy() -> Dictionary:
 		if item.get("ownership","")=="borrowed": borrowed.append(item.definition_id)
 	borrowed.sort()
 	var validation: String = x.world.validate(_content)
-	var result: Dictionary = {"ok":removed_absent and rejected and starter_count==6 and wages==690 and cash==11050 and rescue.accepted and counts=={"doctor":2,"nurse":1} and borrowed==["FUR02","M37","SE01"] and validation.is_empty(),"removed_roles_and_desk_absent":removed_absent,"invalid_recruitment_rejected":rejected,"starter_staff":starter_count,"wages":wages,"cash":cash,"rescue_accepted":rescue.accepted,"rescue_roles":counts,"borrowed":borrowed,"validation":validation}
+	var result: Dictionary = {"ok":removed_absent and rejected and starter_count==6 and wages==690 and cash==11050 and rescue.accepted and counts=={"doctor":2,"nurse":1} and borrowed==["core:FUR02","core:M37","core:SE01"] and validation.is_empty(),"removed_roles_and_desk_absent":removed_absent,"invalid_recruitment_rejected":rejected,"starter_staff":starter_count,"wages":wages,"cash":cash,"rescue_accepted":rescue.accepted,"rescue_roles":counts,"borrowed":borrowed,"validation":validation}
 	_dispose(x);return result

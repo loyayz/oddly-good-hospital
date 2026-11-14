@@ -1,42 +1,41 @@
-# Front-to-back queue transit regression
+# 前后队列交通用例
 
-## Rules and handoffs
+## 当前规则与交接
 
-The queue leader is the only movement permission subject. Other members publish poses along the accepted, protected trail. A lift ticket may be issued only when the whole real trail is aligned at its entrance. Leaving that landing cancels the waiting ticket in the same movement boundary; physical re-entry obtains a new sequence, behind those still present (A41). Boarding and alighting must advance that trail physically, without overlaps, pose jumps, or a second walking budget in the same tick. The current ride owns the connector until safe exit; an obstructed exit retains that ownership. The existing stair capacity, committed empty-trip timing, failure-after-safe-exit policy, and one-use wear receipt remain unchanged.
+完整通行组接近本层候梯区后走向当前队尾，到队后按顺序等待。轮到队首后按人数容量整组登梯，轿厢内允许身体重叠。门外按实际身体和扫掠推进并保留同行身份。
 
-The tested handoffs are formation → route → actual landing → ticket → portal movement → riding → portal exit → ordinary walking, plus frozen-world reconstruction during each transport phase. Pure plan checks are separate from actual collision and lifecycle checks.
+现行依据为 `docs/specs/2026-11-13-elevator-directional-queues.md`、任务寻路移动规格与前后队列规格。票制时期的直接登舱、票号、空车承诺和旧绕行用例已退役。当前入口不会接受退役选择器。
 
-## Selected cases
+## 用例入口
 
-Run `tests/acceptance/convoy_transit.gd` with an absolute result path, optionally followed by a comma-separated case list. Each selected case constructs only its own prerequisites.
+`convoy_transit.gd` 接收绝对结果路径及可选的逗号分隔选择器。每个选择器仅构造自身必要前提。
 
-| Selector | Checks |
+| 选择器 | 验证内容 |
 | --- | --- |
-| `cache` | Repeated pure plans build once; rotation, position, envelope, and leader-speed changes invalidate; caller mutation cannot poison canonical plans; separate runtime spaces have separate caches. |
-| `mixed` | Incoming convoy with an ordinary solo waiter, and incoming solo with a waiting convoy, both really clear the exit and finish. |
-| `opposing` | Two complete queues waiting on opposite floors use the same lift without deadlock; real stand-aside cancels ticket 2; the queue returns physically and boards on new ticket 3. Absent queues do not add a fictitious quote prefix. |
-| `retarget` | Change the goal back to the origin floor during riding, preserve the committed ride, then really exit, turn, board again, and return. |
-| `plans` | All four portal rotations, no member overlap, one distance budget across corners, plan/prediction/timing agreement. |
-| `rotations` | Real build/extend for all four orientations of VC01/02/03, operation squares outside shafts, and VC02 two-person round trips with per-tick safety and exact transport times. |
-| `journey` | Actual group request from a distant point on 1F to a real goal on 2F; freeze/rebind during boarding, riding, and alighting; world validation and one leader budget every tick. |
-| `ride` | Legal complete group already at the entrance; actual boarding/riding/alighting; exact 65-tick current-content quote, no teleport, one wear debit. |
-| `blocked` | A real body obstructs the destination; the queue stops and keeps ownership; the blocker really walks away; the ride finishes before a pending failure becomes effective. |
-| `admission` | Leader at the entrance but trail sideways: no ticket, no pose/connector change. |
-| `cancel` | Cancel a waiting group after empty pickup starts; the original empty trip completes without passengers or use receipt. |
-| `stairs` | A two-member group cannot board a one-person stair. |
-| `solo_stairs` | A one-member convoy keeps the original 25-tick stair trip and rebinds its trail on the destination floor. |
-| `solo` | Existing ordinary single-person lift request really reaches its original goal. |
-| `sync_lift` | Actual lift begin and all transition phases publish only the current convoy. A second real moving convoy remains live through transit; current compound geometry, necessary cold/boundary reconciliation, both final arrivals and ownership release are checked. |
-| `sync_stairs` | The equivalent singleton stair begin and actual alight isolation, preserving the unrelated moving convoy and finishing both journeys. |
+| `journey` | 真实跨层组移动，登舱、行驶、离舱期间当前事实冷恢复，每步完整身体和步长 |
+| `stairs` | 两成员组不能进入单人楼梯，失败不改位置或连接状态 |
+| `solo_stairs` | 单成员组保持楼梯工时与目的层尾迹交接 |
+| `solo` | 单人实际乘梯并抵达原目标 |
+| `current_lift` | 两个真实组的候梯、登离舱、到达、完整空间投影和归属释放 |
+| `sync_stairs` | 实际楼梯交接保留另一移动组的当前复合占地与最终到达 |
 
-The admission tests start from explicit legal pre-operation geometry. They do not claim to test gathering from fixture spawn positions. Every motion under test uses the real movement phase and production collision/index code. The frozen-world test reconstructs the simulation from its complete facts; it is not SQLite, process-restart, or Windows persistence coverage.
+`convoy_heading.gd` 的 `ground,zero,blocked` 验证单成员组实际地面位移的朝向、零位移及受阻时姿态不变，并检查地面冷恢复。直接构造门户状态后调用 `HospitalTransit.begin` 的旧电梯朝向用例已删除；当前电梯必须经真实方向队列产生登舱邀请。单人乘梯由 `solo` 和方向电梯用例覆盖，同行跨层及登离舱由 `journey,current_lift` 覆盖。
 
-## Execution
+`convoy_restore.gd` 保留地面队列尾迹、成员间距、保护空隙及非法事实的只读校验。其旧电梯直入阶段子用例已删除；当前跨层冷恢复由 `journey` 和 `directional_elevator_contract.gd` 的多阶段恢复覆盖。
 
-Use the project's supported isolated runtime preparation before invoking this script. Preserve the source identity, engine/native identities, import status, exit code, result JSON, and engine log. A row reporting `ok` is insufficient if the engine logs an error or the process fails.
+方向队列的其他现行专项如下：
 
-`tests/native/convoy_portal_geometry.py` provides a separate backend-independent geometry check. It copies the actual `ConvoyPortal` and `ConvoyTrail` implementations, actual connector/balance data, and current cell-size constant into a small literal typed context. It covers four rotations and three sizes/member configurations plus incompatible cabin, stair, capacity, and overlong-tail rejections. This is a pure-algorithm check, not full-game collision, route, persistence, graphics, or packaging evidence.
+| 入口 | 验证内容 |
+| --- | --- |
+| `directional_elevator_contract.gd` | 无需求停留、方向调度、实际到队 FIFO、先下后上、完整容量和多阶段冷恢复 |
+| `directional_group_fifo.gd` | 五名乘客实际登厢后，患者与家属整组放不下，后面的单人可以放下；电梯照常出发，后续先接完整同行组 |
+| `directional_group_journey.gd` | 完整身体、家属同行及当前楼层的合法路线 |
+| `directional_elevator_rotated.gd` | 三种身体在旋转电梯中的真实排队和登离舱 |
+| `directional_elevator_retarget.gd` | 自然登舱邀请边界上的真实改目标与旧邀请释放 |
+| `landing_journey_queries.gd` / `SPACE-62` | 路径替换、游标和当前路段立即生效；路线发布时不入队；角色实际走到队尾后入队，地块边缘按实际入队顺序登梯；验证取消和冷恢复 |
 
-Larger-body real rotated journeys, arbitrary dense multi-connector traffic, Windows behavior, graphics, and full-game regression are not covered by this focused suite.
+纯计算边界不代表实际完成交通。流程检查必须执行真实移动、排队和登离舱；不通过瞬移、修改步长或伪造完成状态推进。保存恢复检查保留完整事实、随机流、任务、身份和进度。
 
-The publication selectors delegate to production `BodyIndex.update_compound` and record actual region replacement/removal. Captured stack provenance attributes the operation; method names alone are not the evidence. Multiple publications of the current unit remain allowed. An optional third user argument supplies an absolute evidence prefix for legal input, every observed frame and final-world JSON files. These are functional publication assertions, not performance measurements.
+## 验证记录
+
+使用项目支持的隔离运行环境，记录源文件、引擎与原生库身份、入口、选例、前提耗时、测试耗时、完整结果和日志。退出码、断言和引擎日志均须通过。功能选例不代表完整性能、实机渲染或长期稳定性验收。

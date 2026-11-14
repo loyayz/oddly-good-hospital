@@ -41,9 +41,10 @@ func reference_component(start: Vector2i, plots: Dictionary, barriers: Dictionar
 	while cursor<pending.size():
 		var point: Vector2i=pending[cursor]
 		cursor+=1
-		for direction: Vector2i in Structure.DIRS:
+		for direction: Vector2i in [Vector2i.LEFT,Vector2i.UP,Vector2i.RIGHT,Vector2i.DOWN]:
 			var next: Vector2i=point+direction
-			if barriers.has(Structure.edge_key(point,next)): continue
+			var edge: String = Structure.key("x",maxi(point.y,next.y),point.x) if point.y!=next.y else Structure.key("y",maxi(point.x,next.x),point.y)
+			if barriers.has(edge): continue
 			if not Structure.owned(plots,next):
 				closed=false
 				continue
@@ -133,11 +134,13 @@ func run_case() -> Dictionary:
 	for sample: Dictionary in component_cases:
 		var barriers: Dictionary=Structure.units(BuildGeometry.room_walls({"origin":sample.origin,"size":sample.size})) if int(sample.size[0])>0 else {}
 		var before: PackedByteArray=var_to_bytes([plots,barriers])
-		var actual_visited: Dictionary={Vector2i(40,40):true}
-		var original_visited: Dictionary=actual_visited.duplicate()
-		var actual: Dictionary=Structure._component(sample.start,plots,barriers,actual_visited)
-		var expected: Dictionary=reference_component(sample.start,plots,barriers,original_visited)
-		var equal: bool=var_to_bytes(actual)==var_to_bytes(expected) and var_to_bytes(actual_visited)==var_to_bytes(original_visited)
-		checks[sample.id]=equal and actual.cells.size()==sample.cells and actual.closed==sample.closed and var_to_bytes([plots,barriers])==before
-		if not equal and first_difference.is_empty(): first_difference={"component":sample.id,"actual_cells":actual.cells.size(),"expected_cells":expected.cells.size(),"actual_closed":actual.closed,"expected_closed":expected.closed}
+		var edges: Array = BuildGeometry.room_walls({"origin":sample.origin,"size":sample.size}) if int(sample.size[0])>0 else []
+		var actual: Dictionary = PlatformArrivalMath.room_components({"plots":plots.keys(),"wall_edges":edges,"doors":[],"starts":[sample.start]})
+		var expected: Dictionary = reference_component(sample.start,plots,barriers,{})
+		var actual_cells: Array = []
+		for index: int in actual.labels.size():
+			if int(actual.labels[index])==0: actual_cells.append([index%96,index/96])
+		var equal: bool = actual.components.size()==1 and actual_cells==expected.cells and actual.components[0].closed==expected.closed and int(actual.components[0].count)==sample.cells
+		checks[sample.id]=equal and actual_cells.size()==sample.cells and var_to_bytes([plots,barriers])==before
+		if not equal and first_difference.is_empty(): first_difference={"component":sample.id,"actual_cells":actual_cells.size(),"expected_cells":expected.cells.size()}
 	return {"checks":checks,"shape_cases":observations,"component_cases":component_cases.size(),"first_difference":first_difference}

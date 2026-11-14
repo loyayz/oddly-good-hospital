@@ -1,6 +1,8 @@
 extends RefCounted
 
 const CASES: Dictionary = {
+	"CORE-60":"命令所有权：外部嵌套输入/DTO与排队元数据隔离、当前回执幂等及移动坐标捕获",
+	"CORE-59":"快照所有权：坏冻结事实后台拒绝、活跃世界和原提交保持",
 	"CORE-01":"模拟规格§8：空院24800、60包、单地块且无员工房间",
 	"CORE-02":"房间规格§2、模拟规格§8：预设13570、6员工、实际墙门采购与合法初始布局",
 	"CORE-03":"阶段02至03规格§2：冻结副本与世界/会话事实分离",
@@ -14,9 +16,9 @@ const CASES: Dictionary = {
 	"CORE-11":"阶段02至03规格§3：无关修订不锁定，非法目标原子",
 	"CORE-12":"阶段02至03规格§3：运行命令在保存边界排空",
 	"CORE-13":"阶段02至03规格§3：账目幂等及负余额拒绝",
-	"CORE-14":"技术规格§4及统一临床规格§17：原十二随机流与独立registration流",
+	"CORE-14":"技术规格§4；临床、登记与生活需求使用独立且可恢复的随机流",
 	"CORE-15":"实施路线4.2至4.4：完整基础内容和引用",
-	"CORE-16":"实施路线4.3：注册表不可变",
+	"CORE-16":"实施路线4.3：注册表及查询ID不可变，多记录顺序、缺省选择、耗材上界与重载归属",
 	"CORE-17":"实施路线4.4：加载失败保留有效注册表",
 	"CORE-18":"技术规格§5、路线5.1至5.3：真实SQLite保存回读",
 	"CORE-19":"同上：回执属于冻结修订",
@@ -47,16 +49,18 @@ const CASES: Dictionary = {
 	"CORE-44":"技术规格§5规范JSON：String/StringName文本键统一排序，完整值与冷热回读保持",
 	"CORE-45":"技术规格账本：余额与待付负债同源，提交、结算、替换和恢复精确保持",
 	"CORE-46":"技术规格保存保留：完整旧保存点校验、坏档拒绝及有效回退保留",
-	"CORE-47":"技术规格详情投影：原会话顺序、完整文字和余额显示保持",
+	"CORE-47":"体验规格详情投影：选中病例、历史摘要、当前身体、进度与时钟",
 	"CORE-48":"技术规格表现投影：局部只读索引保留姿态优先级与当前事实",
 	"CORE-49":"技术规格流式编解码：跨块UTF-8、64位、坏输入及精确校验和",
 	"CORE-50":"命名前提：生成recipe与祖先依赖、环境失效、无关修改复用、完整事实独立复制及坏缓存拒绝",
-	"CORE-51":"表现签名：当前精确依赖、同修订直接修改和冷热投影一致",
+	"CORE-51":"表现签名：所有者几何通知、局部节点保留和冷热投影一致",
 	"CORE-52":"资源发布：同批一次包围盒、独立及批量绑定、迟到票与当前模型句柄",
 	"CORE-53":"管理界面：方案完整比较、提交复核、窄招聘状态与预览发布",
 	"CORE-54":"导入与预览：复合员工身份最长前缀及不规则阻挡颜色保持",
 	"CORE-55":"默认宿舍与休息室：普通建造锚点一致、真实两床/沙发往返、固定归属与墙门预算",
-	"CORE-56":"Windows主线程性能核：按系统核型选择、重复调用及工作线程拒绝，其他平台保留默认调度"
+	"CORE-56":"Windows主线程性能核：按系统核型选择、重复调用及工作线程拒绝，其他平台保留默认调度",
+	"CORE-57":"当前存档：精确回读、必填入口和运行版本、未知来客算法拒绝，旧JSON目录不导入",
+	"CORE-58":"当前命令回执：完整结果和类型化身份必填，独立坏DTO只读拒绝"
 }
 
 func run(t) -> void:
@@ -65,8 +69,96 @@ func run(t) -> void:
 		t.begin_case(case_id)
 		await call("_case_"+case_id.right(2),t,HospitalContent.new())
 
+func _case_60(t, content: HospitalContent) -> void:
+	var x: Dictionary = _command_fixture(content)
+	var draft: Dictionary = x.payload.duplicate(true)
+	var payload: BusinessPayload = BusinessPayload.new(draft)
+	var command: GameCommand = GameCommand.new("captured-room",x.world.hospital_id,x.world.revision,"build_room",payload,"current")
+	var original: Dictionary = command.to_record()
+	var frozen_tree: bool = payload.record_view().is_read_only() and payload.record_view().origin.is_read_only()
+	draft.origin[0] = 999
+	var exported: Dictionary = payload.to_record()
+	exported.origin[0] = 998
+	x.session.set_speed(1)
+	var queued: CommandResult = x.session.submit(command)
+	command.id = "mutated-id"
+	command.kind = "finance_note"
+	command.typed_payload = BusinessPayload.new({"text":"mutated"})
+	x.sim.drain_commands()
+	var receipt: Dictionary = x.sim.receipt("captured-room")
+	var applied: bool = queued.code=="queued" and receipt.get("accepted",false) and receipt.command.typed_payload.origin==[34,66] and x.world.facts.rooms.size()==1 and x.sim.receipt("mutated-id").is_empty()
+	var before_move: Dictionary = x.world.freeze()
+	var unconfirmed: GameCommand = GameCommand.new("no-position",x.world.hospital_id,x.world.revision,"move_actor",MoveActorPayload.new("actor",1,Vector2i(48,94)))
+	var flat: Dictionary = unconfirmed.to_record()
+	flat.merge(flat.typed_payload)
+	flat.erase("typed_payload")
+	flat.id = "flat-move"
+	var bad_direct: CommandResult = x.sim.apply(unconfirmed)
+	var bad_flat: CommandResult = x.sim.apply(GameCommand.from_record(flat))
+	var current_shape_only: bool = bad_direct.code=="invalid_payload" and bad_flat.code=="invalid_payload" and x.world.freeze()==before_move
+	x.sim.step_nonblocking(1)
+	var before: Dictionary = x.world.freeze()
+	var changed: Dictionary = original.duplicate(true)
+	changed.kind = "finance_note"
+	var conflict: CommandResult = x.sim.apply(GameCommand.from_record(changed))
+	var replay: CommandResult = x.sim.apply(GameCommand.from_record(original))
+	var confirmation: Dictionary = {"kind":"floor","floor_id":1,"cell":[47,93],"height_m":0.0}
+	var move: GameCommand = GameCommand.new("move-copy",x.world.hospital_id,x.world.revision,"move_actor",MoveActorPayload.new("actor",1,Vector2i(48,94),confirmation))
+	var captured: GameCommand = move.capture()
+	move.typed_payload.cell = Vector2i.ZERO
+	move.typed_payload.confirmed_location.cell[0] = 900
+	var coordinates: bool = captured.typed_payload.cell==Vector2i(48,94) and captured.typed_payload.confirmed_location.cell==[47,93]
+	t.check("CORE-60",frozen_tree and applied and current_shape_only and conflict.code=="command_id_conflict" and replay.accepted and replay.code==receipt.code and x.world.freeze()==before and coordinates and x.world.validate(content).is_empty(),{"tree_readonly":frozen_tree,"pending_identity_conflict":conflict.code=="command_id_conflict","queued_input_isolated":applied,"replay_unchanged":replay.accepted and x.world.freeze()==before,"move_capture_isolated":coordinates,"unconfirmed_move_rejected":current_shape_only})
+	x.sim.dispose()
+
+func _case_59(t, content: HospitalContent) -> void:
+	var x: Dictionary = _storage_fixture(content)
+	if x.is_empty(): return
+	var bad: WorldState = WorldState.new(x.world.freeze())
+	bad.facts.rng.erase("registration")
+	var before: Dictionary = bad.freeze()
+	var previous: Array = x.store.list_commits(bad.hospital_id)
+	var started: Dictionary = x.store.begin(bad,"bad-frozen")
+	var receipt: Dictionary = x.store.wait_for_idle() if started.ok else started
+	var current: Array = x.store.list_commits(bad.hospital_id)
+	var restored: Dictionary = x.store.load_commit(bad.hospital_id,x.first_id)
+	t.check("CORE-59",not receipt.get("ok",true) and bad.freeze()==before and current==previous and restored.ok and _same(restored.world.freeze(),x.original),{"rejected":not receipt.get("ok",true),"reason":receipt.get("error","")})
+	_close_storage(x)
+
+func _case_58(t, content: HospitalContent) -> void:
+	var result: Dictionary = preload("res://tests/acceptance/current_command_receipts.gd").new().schema(content)
+	t.check("CORE-58",result.ok,result)
+
 func _case_56(t, _content: HospitalContent) -> void:
 	preload("res://tests/acceptance/windows_thread_policy.gd").new().run(t)
+
+func _case_57(t, content: HospitalContent) -> void:
+	var x: Dictionary=_storage_fixture(content)
+	if x.is_empty():return
+	var checks: Dictionary={"current_sqlite_roundtrip":x.loaded.ok and _same(x.loaded.world.freeze(),x.original)}
+	for kind: String in ["missing_entry","missing_gameplay_version","old_gameplay_version"]:
+		var facts: Dictionary=x.original.duplicate(true)
+		if kind=="old_gameplay_version":facts.gameplay_version=0
+		else:facts.erase("entry" if kind=="missing_entry" else "gameplay_version")
+		var invalid: WorldState=WorldState.new(facts)
+		var before: Dictionary=invalid.freeze()
+		checks[kind+"_rejected_readonly"]=not invalid.validate(content).is_empty() and invalid.freeze()==before
+	var manifest: Dictionary=x.loaded.manifest.duplicate(true)
+	manifest.erase("world_revision")
+	checks.manifest_requires_frozen_revision=not x.store._parse_manifest(JSON.stringify(manifest).to_utf8_buffer(),x.world.hospital_id,x.first_id).ok
+	var old_plan: Dictionary={"day_index":1,"preset":"normal","scale_numerator":1,"shift_capacities":[ArrivalFraction.make(1),ArrivalFraction.make(),ArrivalFraction.make()],"opportunity_count":1,"shift_opportunity_counts":[1,0,0],"schedule_seed":"1","schedule_algorithm":"arrival-slot-v1","next_slot_index":0}
+	checks.unknown_arrival_algorithm_rejected=not ArrivalDayPlan.validate(old_plan).is_empty() and ArrivalDayPlan.slot_tick(old_plan,0)==-1
+	var old_id: String=HospitalSnapshots.uuid()
+	var directory: String=HospitalSnapshots.ROOT.path_join(old_id).path_join("commits").path_join(HospitalSnapshots.uuid())
+	var made: int=DirAccess.make_dir_recursive_absolute(directory)
+	FileAccess.open(directory.path_join("manifest.json"),FileAccess.WRITE).store_string("{}")
+	FileAccess.open(directory.path_join("world.json"),FileAccess.WRITE).store_string("{}")
+	FileAccess.open(directory.path_join("COMMITTED"),FileAccess.WRITE).store_string("unsupported")
+	var issues: Dictionary={}
+	var rows: Array=x.store.list_commits(old_id,issues)
+	checks.old_directory_not_imported=made==OK and rows.is_empty() and not issues.is_empty() and not FileAccess.file_exists(HospitalSnapshots.ROOT.path_join(old_id).path_join(HospitalSnapshots.DATABASE_NAME))
+	t.check("CORE-57",not checks.values().has(false),{"checks":checks})
+	_close_storage(x)
 
 func _case_43(t, content: HospitalContent) -> void:
 	await preload("res://tests/acceptance/scene_pixels.gd").new().run(t,content)
@@ -176,18 +268,31 @@ func _case_07(t, content: HospitalContent) -> void:
 	session.advance(2.0)
 	var suspended: bool = world.sim_tick==0
 	var first: Array[TickResult]=session.advance(0.9)
-	var bounded: bool = not first.is_empty() and first.size()<=8 and world.sim_tick<=8 and session.running_slow
-	for _frame: int in 9:
+	var bounded: bool = (not first.is_empty() or sim.pending()) and first.size()<=8 and world.sim_tick<=8 and session.running_slow
+	for _frame: int in 512:
 		if not session.running_slow: break
 		bounded = bounded and session.advance(0.0).size()<=8
-	t.check("CORE-07",suspended and bounded and world.sim_tick==9)
+	var normal_backlog_drained: bool = world.sim_tick==9
+	# Start a real step and accumulate ordinary work before the process stalls.
+	sim.step_nonblocking(1)
+	session.advance(0.9)
+	if not sim.step_in_progress(): sim.step_nonblocking(1)
+	var interrupted_tick: int = world.sim_tick
+	var interrupted: bool = sim.step_in_progress()
+	session.advance(1.001)
+	for _frame: int in 512:
+		if not sim.step_in_progress(): break
+		session.advance(0.0)
+	session.advance(0.0)
+	var no_catchup: bool = interrupted and not sim.pending() and not session.running_slow and world.sim_tick==interrupted_tick+1
+	t.check("CORE-07",suspended and bounded and normal_backlog_drained and no_catchup,{"normal_backlog_drained":normal_backlog_drained,"interrupted_step_finishes_once":no_catchup})
 	sim.dispose()
 
 func _case_08(t, content: HospitalContent) -> void:
 	var world: WorldState = HospitalFactory.create(HospitalSnapshots.uuid(),"命令",false,content)
 	var sim: HospitalSimulation = HospitalSimulation.new(world,content)
 	var session: GameSession = GameSession.new(sim,"current")
-	var payload: Dictionary = {"floor_id":1,"room_type_id":"gp","origin":[34,66],"size":[4,4]}
+	var payload: Dictionary = {"floor_id":1,"room_type_id":"core:gp","origin":[34,66],"size":[4,4]}
 	var before: Dictionary = world.freeze()
 	var old: CommandResult = session.submit(GameCommand.new("old",world.hospital_id,world.revision,"build_room",BusinessPayload.new(payload),"previous"))
 	var other: CommandResult = session.submit(GameCommand.new("other","other-hospital",world.revision,"build_room",BusinessPayload.new(payload),"current"))
@@ -195,34 +300,12 @@ func _case_08(t, content: HospitalContent) -> void:
 	sim.dispose()
 
 func _case_09(t, content: HospitalContent) -> void:
-	var x: Dictionary = _command_fixture(content)
-	var world: WorldState = x.world
-	var sim: HospitalSimulation = x.sim
-	var session: GameSession = x.session
-	var payload: Dictionary = x.payload
-	var command: GameCommand = GameCommand.new("room",world.hospital_id,world.revision,"build_room",BusinessPayload.new(payload),"current")
-	var built: CommandResult = session.submit(command)
-	var after: Dictionary = world.freeze()
-	var duplicate: CommandResult = session.submit(command)
-	var restored: WorldState = WorldState.new(world.freeze())
-	var second: HospitalSimulation = HospitalSimulation.new(restored,content)
-	var resumed: CommandResult = second.apply(command)
-	t.check("CORE-09",built.accepted and duplicate.accepted and resumed.accepted and world.sim_tick==0 and world.freeze()==after and restored.freeze()==after,built.reason)
-	sim.dispose()
-	second.dispose()
+	var result: Dictionary = preload("res://tests/acceptance/current_command_receipts.gd").new().replay(content)
+	t.check("CORE-09",result.ok,result)
 
 func _case_10(t, content: HospitalContent) -> void:
-	var x: Dictionary = _command_fixture(content,true)
-	var world: WorldState = x.world
-	var sim: HospitalSimulation = x.sim
-	var session: GameSession = x.session
-	var payload: Dictionary = x.payload
-	var after: Dictionary = world.freeze()
-	var changed: Dictionary = payload.duplicate(true)
-	changed.origin = [44,66]
-	var conflict: CommandResult = session.submit(GameCommand.new("room",world.hospital_id,world.revision,"build_room",BusinessPayload.new(changed),"current"))
-	t.check("CORE-10",not conflict.accepted and world.freeze()==after)
-	sim.dispose()
+	var result: Dictionary = preload("res://tests/acceptance/current_command_receipts.gd").new().conflicts(content)
+	t.check("CORE-10",result.ok,result)
 
 func _case_11(t, content: HospitalContent) -> void:
 	var x: Dictionary = _command_fixture(content,true)
@@ -260,11 +343,20 @@ func _case_13(t, content: HospitalContent) -> void:
 	var geometry: int = world.geometry_revision
 	var revision: int = world.revision
 	var entry: LedgerEntry = LedgerEntry.new(world.hospital_id,"acceptance_payment",-10)
+	sim.space._ensure_actor_index(world)
+	var builds: int = sim.space.query_counts.actor_index_builds
 	var paid: CommandResult = HospitalLedger.post(world,entry)
 	HospitalLedger.post(world,entry)
 	var before: Dictionary = world.freeze()
 	var excessive: CommandResult = HospitalLedger.post(world,LedgerEntry.new(world.hospital_id,"excessive",-1000000))
-	t.check("CORE-13",paid.accepted and HospitalLedger.balance(world)==balance-10 and not excessive.accepted and world.freeze()==before and world.geometry_revision==geometry and world.revision==revision+1,{"geometry_unchanged":world.geometry_revision==geometry,"one_actual_fact_revision":world.revision==revision+1})
+	var accounting: bool = paid.accepted and HospitalLedger.balance(world)==balance-10 and not excessive.accepted and world.freeze()==before and world.geometry_revision==geometry and world.revision==revision+1
+	sim.space._ensure_actor_index(world)
+	var current: bool = sim.space.query_counts.actor_index_builds==builds
+	world.touch(false)
+	var later: CommandResult = HospitalLedger.post(world,LedgerEntry.new(world.hospital_id,"acceptance_refund",10))
+	sim.space._ensure_actor_index(world)
+	var stale: bool = later.accepted and sim.space.query_counts.actor_index_builds==builds+1 and HospitalLedger.balance(world)==balance
+	t.check("CORE-13",accounting and current and stale,{"accounting":accounting,"current_bodies_after_payment":current,"stale_bodies_rebuilt_after_refund":stale})
 	sim.dispose()
 
 func _case_41(t, content: HospitalContent) -> void:
@@ -301,37 +393,123 @@ func _case_14(t, content: HospitalContent) -> void:
 	var empty: WorldState = HospitalFactory.create(HospitalSnapshots.uuid(),"空地",false,content)
 	var original_rng: Dictionary = empty.facts.rng.duplicate(true)
 	empty.draw("treatment",10000)
-	var independent: bool = empty.facts.rng.size()==13 and empty.facts.rng.has("registration") and original_rng.treatment!=empty.facts.rng.treatment
+	var independent: bool = empty.facts.rng.size()==14 and empty.facts.rng.has("registration") and original_rng.treatment!=empty.facts.rng.treatment
 	for stream: String in original_rng:
 		if stream!="treatment" and original_rng[stream]!=empty.facts.rng[stream]: independent = false
-	t.check("CORE-14",independent)
+	var restored := WorldState.new(empty.freeze())
+	var before: Dictionary = empty.facts.rng.duplicate(true)
+	var same_draw: bool = empty.draw("amenity",20000)==restored.draw("amenity",20000)
+	var isolated: bool = before.amenity!=empty.facts.rng.amenity and empty.facts.rng==restored.facts.rng
+	for stream: String in before:
+		if stream!="amenity" and before[stream]!=empty.facts.rng[stream]: isolated = false
+	t.check("CORE-14",independent and same_draw and isolated,{"treatment_isolated":independent,"need_draw_restored":same_draw,"need_draw_isolated":isolated})
 
 func _case_15(t, content: HospitalContent) -> void:
 	t.check("CORE-15",content.error.is_empty() and content.catalog.species.size()==80 and content.catalog.diseases.size()==154 and content.catalog.research.size()==38 and content.catalog.build_room_types.size()==9,content.error)
 
 func _case_16(t, content: HospitalContent) -> void:
-	var species: Dictionary = content.definition("species","S49")
+	var species: Dictionary = content.definition("species","core:S49")
 	var original_name: String = species.name
 	var immutable: bool = species.is_read_only() and species.body.is_read_only()
 	if not species.is_read_only(): species.name = "查询副本"
 	if not species.body.is_read_only(): species.body.width_m = 999.0
 	var facilities_readonly: bool = true
 	for collection: String in ContentRegistry.FACILITY_COLLECTIONS:
-		for definition: Dictionary in content.registry.collection(collection):
+		for definition: Dictionary in content.catalog[collection]:
 			var identifier: String = str(definition.get("id",definition.get("definition_id","")))
 			var facility: Dictionary = content.facility_definition(identifier)
-			facilities_readonly = facilities_readonly and facility.is_read_only() and is_same(facility,content.registry.legacy_definition(collection,identifier)) and is_same(facility,content.facility_definition(ContentRegistry.legacy_id(identifier)))
+			facilities_readonly = facilities_readonly and facility.is_read_only() and is_same(facility,content.definition(collection,identifier))
 	facilities_readonly = facilities_readonly and content.facility_definition("absent:FACILITY").is_empty()
-	t.check("CORE-16",facilities_readonly and (immutable or content.definition("species","S49").name==original_name and float(content.definition("species","S49").body.width_m)<999.0),{"facility_views_readonly_and_canonical_aliases":facilities_readonly})
+	var lookup_checks: Dictionary = _content_lookup_boundaries(content)
+	var supply_checks: Dictionary = _supply_bound_boundaries(content)
+	t.check("CORE-16",facilities_readonly and lookup_checks.ok and supply_checks.ok and (immutable or content.definition("species","core:S49").name==original_name and float(content.definition("species","core:S49").body.width_m)<999.0),{"immutable_facility_definitions":facilities_readonly,"content_lookups":lookup_checks,"supply_bound":supply_checks})
+
+func _supply_bound_boundaries(content: HospitalContent) -> Dictionary:
+	# Each input is a complete current core pack. Only the tested legal supply
+	# amount changes; the original pack and all unrelated definitions stay read-only.
+	var directory: String = "user://case-packs/supply-bound-core"
+	var source: String = "res://content/core"
+	var manifest: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(source.path_join("manifest.json")))
+	for entry: Dictionary in manifest.files:
+		var destination: String = directory.path_join(entry.path)
+		DirAccess.make_dir_recursive_absolute(destination.get_base_dir())
+		var copy_error: Error = DirAccess.copy_absolute(ProjectSettings.globalize_path(source.path_join(entry.path)),ProjectSettings.globalize_path(destination))
+		if copy_error!=OK: return {"ok":false,"copy_error":copy_error,"path":entry.path}
+	var profiles: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(source.path_join("profiles.json")))
+	var protocols: Array = JSON.parse_string(FileAccess.get_file_as_string(source.path_join("treatment_protocols.json")))
+	var loaded := HospitalContent.new()
+	var checks: Dictionary = {}
+	for item: Dictionary in [{"source":"disease_profile","units":23},{"source":"clinical_profile","units":29},{"source":"surgery","units":31}]:
+		var candidate_profiles: Dictionary = profiles.duplicate(true)
+		var candidate_protocols: Array = protocols.duplicate(true)
+		if item.source=="disease_profile": candidate_profiles.A.supply_units=item.units
+		for protocol: Dictionary in candidate_protocols:
+			if item.source=="clinical_profile" and protocol.id=="TP_GENTLE": protocol.clinical_profiles.A.supply_units=item.units
+			if item.source=="surgery" and protocol.id=="TP_SURGERY1": protocol.supply_units=item.units
+		var replacements: Dictionary = {"profiles.json":candidate_profiles,"treatment_protocols.json":candidate_protocols}
+		for filename: String in replacements:
+			var file: FileAccess = FileAccess.open(directory.path_join(filename),FileAccess.WRITE)
+			file.store_string(JSON.stringify(replacements[filename],"",true,true))
+			file.close()
+		for entry: Dictionary in manifest.files:
+			if replacements.has(entry.path): entry.sha256=FileAccess.get_sha256(directory.path_join(entry.path))
+		var manifest_file: FileAccess = FileAccess.open(directory.path_join("manifest.json"),FileAccess.WRITE)
+		manifest_file.store_string(JSON.stringify(manifest,"",true,true))
+		manifest_file.close()
+		checks[str(item.source)] = loaded.load_packs(PackedStringArray([directory])) and loaded.treatment_supply_upper_bound()==int(item.units)
+		if not checks[str(item.source)]: return {"ok":false,"checks":checks,"error":loaded.error,"bound":loaded.treatment_supply_upper_bound()}
+	checks.failed_reload_keeps_bound = not loaded.load_packs(PackedStringArray(["res://acceptance-missing-pack"])) and loaded.treatment_supply_upper_bound()==31
+	checks.successful_reload_replaces_bound = loaded.load_packs(PackedStringArray([source])) and loaded.treatment_supply_upper_bound()==content.treatment_supply_upper_bound()
+	return {"ok":checks.values().all(func(passed: Variant)->bool:return bool(passed)),"checks":checks}
+
+func _content_lookup_boundaries(content: HospitalContent) -> Dictionary:
+	var mode: Dictionary = content.registry.definition("diagnostic_modes","core:DM_SPECTRUM").duplicate(true)
+	mode.id = "zz.acceptance.lookups:MODE"
+	var service: Dictionary = content.registry.definition("amenity_services","core:ASV01").duplicate(true)
+	service.id = "zz.acceptance.lookups:SERVICE"
+	var scenes: Array = []
+	for item: Array in [["FALLBACK_FIRST",null],["EXACT_FIRST","core:PP01"],["EXACT_LATER","core:PP01"],["FALLBACK_LAST",null]]:
+		var scene: Dictionary = content.registry.definition("amenity_scenes","core:ASC01").duplicate(true)
+		scene.id = "zz.acceptance.lookups:"+str(item[0])
+		scene.personality_id = item[1]
+		scenes.append(scene)
+	var adapters: Array = []
+	for item: Array in [["RIG_FIRST","lookup_rig",false],["RIG_MATCH","lookup_rig",true],["RIG_LAST","lookup_rig",false],["RIG_NO_TOOL","lookup_no_tool",false]]:
+		var adapter: Dictionary = content.registry.definition("staff_rig_adapters","core:SRA_biped").duplicate(true)
+		adapter.id = "zz.acceptance.lookups:"+str(item[0])
+		adapter.rig = item[1]
+		adapter.roles = ["mechanic"]
+		adapter.actions = ["repair"]
+		adapter.anchors = ["tool"] if item[2] else []
+		adapters.append(adapter)
+	var path: String = _pack("zz.acceptance.lookups",{"diagnostic_modes.json":[mode],"amenity_services.json":[service],"amenity_scenes.json":scenes,"staff_rig_adapters.json":adapters})
+	var loaded := HospitalContent.new(PackedStringArray(["res://content/core",path]))
+	if not loaded.error.is_empty(): return {"ok":false,"error":loaded.error}
+	var modes: Array = loaded.diagnostic_mode_ids("spectrum")
+	var missing_modes: Array = loaded.diagnostic_mode_ids("missing")
+	var selected: Dictionary = loaded.amenity_service("toilet")
+	var checks: Dictionary = {
+		"mode_source_order":modes==["core:DM_SPECTRUM","zz.acceptance.lookups:MODE"],
+		"mode_ids_readonly":modes.is_read_only() and missing_modes.is_empty() and missing_modes.is_read_only(),
+		"first_service_readonly":selected.is_read_only() and is_same(selected,loaded.definition("amenity_services","core:ASV01")),
+		"missing_service":loaded.amenity_service("missing").is_empty(),
+		"first_exact_scene":loaded.amenity_scene("toilet","core:PP01")=="zz.acceptance.lookups:EXACT_FIRST",
+		"last_fallback_scene":loaded.amenity_scene("toilet","core:PP03")=="zz.acceptance.lookups:FALLBACK_LAST",
+		"missing_scene":loaded.amenity_scene("missing","core:PP01").is_empty(),
+		"any_complete_mechanic_adapter":loaded.mechanic_has_tools("lookup_rig") and not loaded.mechanic_has_tools("lookup_no_tool") and not loaded.mechanic_has_tools("missing")
+	}
+	checks.failed_load_keeps_indices = not loaded.load_packs(PackedStringArray(["res://acceptance-missing-pack"])) and loaded.diagnostic_mode_ids("spectrum")==modes and loaded.amenity_scene("toilet","core:PP01")=="zz.acceptance.lookups:EXACT_FIRST" and loaded.mechanic_has_tools("lookup_rig")
+	checks.successful_reload_replaces_indices = loaded.load_packs(PackedStringArray(["res://content/core"])) and loaded.diagnostic_mode_ids("spectrum")==["core:DM_SPECTRUM"] and loaded.amenity_scene("toilet","core:PP01")=="core:ASC01" and not loaded.mechanic_has_tools("lookup_rig")
+	return {"ok":checks.values().all(func(passed: Variant)->bool:return bool(passed)),"checks":checks}
 
 func _case_17(t, content: HospitalContent) -> void:
-	var original_name: String = content.definition("species","S49").name
+	var original_name: String = content.definition("species","core:S49").name
 	var fingerprint: String = content.content_fingerprint
 	var invalid: bool = content.load_packs(PackedStringArray(["res://acceptance-missing-pack"]))
-	t.check("CORE-17",not invalid and content.content_fingerprint==fingerprint and content.definition("species","S49").name==original_name)
+	t.check("CORE-17",not invalid and content.content_fingerprint==fingerprint and content.definition("species","core:S49").name==original_name)
 
 func _case_18(t, content: HospitalContent) -> void:
-	var x: Dictionary = _storage_fixture(content)
+	var x: Dictionary = _storage_fixture(content,true)
 	if x.is_empty(): return
 	var world: WorldState = x.world
 	var original: Dictionary = x.original
@@ -418,9 +596,21 @@ func _case_21(t, content: HospitalContent) -> void:
 	var recovered: Dictionary = store.recover_latest(world.hospital_id)
 	var manifest: Dictionary = loaded.manifest.duplicate(true)
 	var valid_manifest: Dictionary = store._parse_manifest(JSON.stringify(manifest).to_utf8_buffer(),world.hospital_id,first_id)
+	manifest.schema_version = 1.5
+	var fractional_version: Dictionary = store._parse_manifest(JSON.stringify(manifest).to_utf8_buffer(),world.hospital_id,first_id)
+	manifest.schema_version = 1
 	manifest.content_packs = [{"id":"core","version":str(content.catalog.content_version)}]
 	var incomplete_identity: Dictionary = store._parse_manifest(JSON.stringify(manifest).to_utf8_buffer(),world.hospital_id,first_id)
-	t.check("CORE-21",corrupted.ok and not bad.ok and recovered.ok and recovered.manifest.snapshot_id==first_id and valid_manifest.ok and not incomplete_identity.ok and str(incomplete_identity.get("error","")).contains("核心内容版本"),{"bad_world":bad.get("error",""),"incomplete_content_identity":incomplete_identity})
+	opened = store._connect(world.hospital_id)
+	var wrong_format: bool = false
+	if opened.ok:
+		database = opened.database
+		var altered: Dictionary = database.call("execute","PRAGMA application_id=0",[])
+		database.call("close")
+		var issues: Dictionary = {}
+		var rows: Array = store.list_commits(world.hospital_id,issues)
+		wrong_format = altered.ok and rows.is_empty() and issues.has(world.hospital_id) and not store.load_commit(world.hospital_id,first_id).ok and not store.recover_latest(world.hospital_id).ok
+	t.check("CORE-21",corrupted.ok and not bad.ok and recovered.ok and recovered.manifest.snapshot_id==first_id and valid_manifest.ok and not fractional_version.ok and not incomplete_identity.ok and wrong_format,{"bad_world":bad.get("error",""),"incomplete_content_identity":incomplete_identity,"fractional_schema_rejected":not fractional_version.ok,"wrong_database_rejected":wrong_format})
 	_close_storage(x)
 
 func _case_22(t, content: HospitalContent) -> void:
@@ -687,7 +877,31 @@ func _case_35(t, content: HospitalContent) -> void:
 	app._set_ui_scale(2)
 	app._show_panel("research")
 	await t.process_frame
-	t.check("CORE-35",app._ui_scale==2 and app.theme.default_font_size==36 and app._management_scroll.visible and app._management_scroll.get_child_count()>0 and app._simulation.world.freeze()==before)
+	var speed_key := InputEventKey.new()
+	speed_key.keycode = KEY_3
+	speed_key.pressed = true
+	app.get_viewport().gui_release_focus()
+	app.get_viewport().push_input(speed_key,true)
+	var speed_selected: bool = app._session.requested_speed==3
+	var toggle := InputEventKey.new()
+	toggle.keycode = KEY_SPACE
+	toggle.pressed = true
+	app.get_viewport().push_input(toggle,true)
+	var paused: bool = app._session.requested_speed==0
+	toggle.echo = true
+	app.get_viewport().push_input(toggle,true)
+	var repeated_ignored: bool = app._session.requested_speed==0
+	toggle.echo = false
+	app.get_viewport().push_input(toggle,true)
+	var resumed: bool = app._session.requested_speed==3
+	var editor := LineEdit.new()
+	app.add_child(editor)
+	editor.grab_focus()
+	app.get_viewport().push_input(toggle,true)
+	var text_focus: bool = app._session.requested_speed==3
+	editor.free()
+	app._set_speed(0)
+	t.check("CORE-35",app._ui_scale==2 and app.theme.default_font_size==36 and app._management_scroll.visible and app._management_scroll.get_child_count()>0 and speed_selected and paused and repeated_ignored and resumed and text_focus and app._simulation.world.freeze()==before,{"speed":speed_selected,"pause":paused,"resume":resumed,"echo":repeated_ignored,"text_focus":text_focus})
 	await _close_app(t,app)
 
 func _case_36(t, content: HospitalContent) -> void:
@@ -710,13 +924,13 @@ func _case_36(t, content: HospitalContent) -> void:
 	await _close_app(t,app)
 
 func _case_37(t, content: HospitalContent) -> void:
-	var species: Dictionary = content.registry.definition("species","S49").duplicate(true)
+	var species: Dictionary = content.registry.definition("species","core:S49").duplicate(true)
 	species.id = "acceptance.species:SAMPLE"
-	var binding: Dictionary = content.registry.definition("treatment_bindings","B_S49_D37_M37").duplicate(true)
+	var binding: Dictionary = content.registry.definition("treatment_bindings","core:B_S49_D37_M37").duplicate(true)
 	binding.id = "acceptance.species:B_SAMPLE"
 	binding.species_id = species.id
 	var talent: Dictionary = {}
-	for candidate: Dictionary in content.registry.collection("staff_talents"):
+	for candidate: Dictionary in content.catalog.staff_talents:
 		if candidate.species_id!="core:S49": continue
 		talent = candidate.duplicate(true)
 		talent.id = "acceptance.species:T_SAMPLE"
@@ -724,43 +938,49 @@ func _case_37(t, content: HospitalContent) -> void:
 		break
 	var path: String = _pack("acceptance.species",{"species.json":[species],"staff_talents.json":[talent],"treatment_bindings.json":[binding]})
 	var loaded: ContentLoadResult = ContentLoader.new().load_packs(PackedStringArray(["res://content/core",path]))
-	t.check("CORE-37",loaded.accepted and not loaded.registry.resolve_bindings(species.id,"D37").is_empty(),loaded.errors)
+	t.check("CORE-37",loaded.accepted and not loaded.registry.resolve_bindings(species.id,"core:D37").is_empty(),loaded.errors)
 
 func _case_38(t, content: HospitalContent) -> void:
-	var disease: Dictionary = content.registry.definition("diseases","D37").duplicate(true)
+	var disease: Dictionary = content.registry.definition("diseases","core:D37").duplicate(true)
 	disease.id = "acceptance.disease:CASE"
-	var binding: Dictionary = content.registry.definition("treatment_bindings","B_S49_D37_M37").duplicate(true)
+	var binding: Dictionary = content.registry.definition("treatment_bindings","core:B_S49_D37_M37").duplicate(true)
 	binding.id = "acceptance.disease:B_CASE"
 	binding.disease_id = disease.id
 	var plans: Array = []
-	for plan: Dictionary in content.registry.collection("treatment_plans"):
+	for plan: Dictionary in content.catalog.treatment_plans:
 		if plan.disease_id!="core:D37": continue
 		var copy: Dictionary = plan.duplicate(true)
 		copy.id = "acceptance.disease:"+str(plan.id).trim_prefix("core:")
 		copy.disease_id = disease.id
 		plans.append(copy)
-	var unlock: Dictionary = content.registry.definition("research","R01").duplicate(true)
+	var unlock: Dictionary = content.registry.definition("research","core:R01").duplicate(true)
 	unlock.id = "acceptance.disease:R_CASE"
 	unlock.requires = []
 	unlock.disease_ids = [disease.id]
-	var path: String = _pack("acceptance.disease",{"diseases.json":[disease],"treatment_bindings.json":[binding],"treatment_plans.json":plans,"research.json":[unlock]})
+	var files: Dictionary = {"diseases.json":[disease],"treatment_bindings.json":[binding],"treatment_plans.json":plans,"research.json":[unlock]}
+	var path: String = _pack("acceptance.disease",files)
 	var loaded: ContentLoadResult = ContentLoader.new().load_packs(PackedStringArray(["res://content/core",path]))
-	t.check("CORE-38",loaded.accepted and not loaded.registry.resolve_bindings("S49",disease.id).is_empty() and not loaded.registry.resolve_bindings("S49","D37").is_empty(),loaded.errors)
+	files.erase("treatment_bindings.json")
+	_pack("acceptance.disease",files)
+	var unbound: ContentLoadResult = ContentLoader.new().load_packs(PackedStringArray(["res://content/core",path]))
+	t.check("CORE-38",loaded.accepted and not loaded.registry.resolve_bindings("core:S49",disease.id).is_empty() and not loaded.registry.resolve_bindings("core:S49","core:D37").is_empty() and not unbound.accepted and str(unbound.errors).contains("病例适配"),{"complete":loaded.errors,"unbound":unbound.errors})
 
 func _case_39(t, content: HospitalContent) -> void:
-	var species: Dictionary = content.registry.definition("species","S49").duplicate(true)
+	var species: Dictionary = content.registry.definition("species","core:S49").duplicate(true)
 	var all_rejected: bool = not ContentLoader.new().load_packs(PackedStringArray(["res://content/core","res://content/core"])).accepted
 	species.id = "acceptance.duplicate:SAMPLE"
 	var duplicate_path: String = _pack("acceptance.duplicate",{"species.json":[species,species.duplicate(true)]})
 	var wrong_type: String = _pack("acceptance.wrongtype",{"species.json":{}})
 	var unknown: String = _pack("acceptance.unknownfile",{"unregistered.json":[]})
+	var profile: Dictionary = {"base_success":0.9,"min_skill":1,"supply_units":1}
+	var map_collision: String = _pack("acceptance.alias",{"profiles.json":{"P":profile,"acceptance.alias:P":profile}})
 	var reasons: Dictionary = {}
-	for invalid_path: String in [duplicate_path,wrong_type,unknown]:
+	for invalid_path: String in [duplicate_path,wrong_type,unknown,map_collision]:
 		var invalid: ContentLoadResult = ContentLoader.new().load_packs(PackedStringArray(["res://content/core",invalid_path]))
 		all_rejected = all_rejected and not invalid.accepted
 		reasons[invalid_path] = invalid.errors
 	all_rejected = all_rejected and str(reasons[duplicate_path]).contains("重复") and str(reasons[wrong_type]).contains("数组") and str(reasons[unknown]).contains("未注册")
-	t.check("CORE-39",all_rejected,reasons)
+	t.check("CORE-39",all_rejected and str(reasons[map_collision]).contains("重复"),reasons)
 
 func _case_40(t, content: HospitalContent) -> void:
 	var missing: String = _pack("acceptance.missingdep",{},[{"pack_id":"core","version_range":"*"},{"pack_id":"acceptance.absent","version_range":"*"}])
@@ -768,24 +988,31 @@ func _case_40(t, content: HospitalContent) -> void:
 	var cycle_b: String = _pack("acceptance.cycleb",{},[{"pack_id":"core","version_range":"*"},{"pack_id":"acceptance.cyclea","version_range":"*"}])
 	var missing_result: ContentLoadResult = ContentLoader.new().load_packs(PackedStringArray(["res://content/core",missing]))
 	var cycle_result: ContentLoadResult = ContentLoader.new().load_packs(PackedStringArray(["res://content/core",cycle_a,cycle_b]))
-	t.check("CORE-40",not missing_result.accepted and not cycle_result.accepted and str(missing_result.errors).contains("缺少依赖") and str(cycle_result.errors).contains("环"),{"missing":missing_result.errors,"cycle":cycle_result.errors})
+	var reasons: Dictionary = {"missing":missing_result.errors,"cycle":cycle_result.errors}
+	var rejected: bool = not missing_result.accepted and not cycle_result.accepted and str(missing_result.errors).contains("缺少依赖") and str(cycle_result.errors).contains("环")
+	for dependencies: Array in [[{"pack_id":"core","version_range":"*"},"invalid"],[{"pack_id":"core","version_range":"* || bad"}],[{"pack_id":"core","version_range":"* || "}]]:
+		var directory: String = _pack("acceptance.invaliddep",{},dependencies)
+		var result: ContentLoadResult = ContentLoader.new().load_packs(PackedStringArray(["res://content/core",directory]))
+		rejected = rejected and not result.accepted and not result.errors.is_empty()
+		reasons[str(dependencies)] = result.errors
+	t.check("CORE-40",rejected,reasons)
 
 func _command_fixture(content: HospitalContent, built: bool = false) -> Dictionary:
 	var world: WorldState = HospitalFactory.create(HospitalSnapshots.uuid(),"命令输入",false,content)
 	var sim: HospitalSimulation = HospitalSimulation.new(world,content)
 	var session: GameSession = GameSession.new(sim,"current")
-	var payload: Dictionary = {"floor_id":1,"room_type_id":"gp","origin":[34,66],"size":[4,4]}
+	var payload: Dictionary = {"floor_id":1,"room_type_id":"core:gp","origin":[34,66],"size":[4,4]}
 	var command: GameCommand = GameCommand.new("room",world.hospital_id,world.revision,"build_room",BusinessPayload.new(payload),"current")
 	if built: session.submit(command)
 	return {"world":world,"sim":sim,"session":session,"payload":payload}
 
-func _storage_fixture(content: HospitalContent) -> Dictionary:
+func _storage_fixture(content: HospitalContent, preset: bool = false) -> Dictionary:
 	var guard: RefCounted = ClassDB.instantiate("PlatformSessionGuard")
 	if not guard.call("acquire").ok:
 		push_error("Isolated acceptance profile unavailable")
 		return {}
 	var store: HospitalSnapshots = HospitalSnapshots.new(content,guard)
-	var world: WorldState = HospitalFactory.create(HospitalSnapshots.uuid(),"事务医院",false,content)
+	var world: WorldState = HospitalFactory.create(HospitalSnapshots.uuid(),"事务医院",preset,content)
 	var sim: HospitalSimulation = HospitalSimulation.new(world,content)
 	var original: Dictionary = world.freeze()
 	var begin: Dictionary = store.begin(sim,"storage-session")

@@ -6,11 +6,11 @@ A clinical transfer is a front-to-back queue. Its patient remains the leader; th
 
 The previous formation helper picked the first travel segment's heading and blindly placed the nurse behind the patient. At the recorded legal bedside `[46,69]`, the eastward route to `[50,69]` put the nurse at `[44,69]`, beyond the ward wall. The helper returned success although the nurse could never reach that cell. The original source and the staff-release candidate produced identical read-only results; this was a pre-existing formation defect.
 
-The repaired helper prefers the travel heading, then checks the other cardinal alignments at the patient's unchanged real position. Each candidate must have a legal full initial trail outside doorways, a reachable gathering cell, and a route computed from that specific proposed trail. These are read-only projections. Actual actors are not moved by planning. There is no global search for arbitrary assembly sites or new traffic-priority rule.
+The formation helper checks right, down, left and up at the patient's unchanged real position, stopping at the first legal candidate. Each candidate must have a legal full initial trail outside doorways, a reachable gathering cell, and a complete route computed from that specific proposed trail. One isolated world projection owns each candidate's proposed nurse position and convoy move. No additional complete journey is planned merely to rank directions. Actual actors are not moved by planning. There is no global search for arbitrary assembly sites or new traffic-priority rule.
 
 For the recorded case, the legal queue faces west: the patient stays at `[46,69]`, the nurse walks to `[48,69]`. The leader then follows the ordinary safe route through `[46,70]` and along the aisle to the destination. Both actors genuinely move; no pose is reassigned to bypass gathering or transit.
 
-The transport quote reuses the same successful gathering quote and includes the route of the selected formation. Existing source-bed release, final independent bedside handoff, recovery work, receipts and fees retain their owners.
+The formation result contains the selected gathering geometry. Route and gathering quotes validate the candidate without adding unused route payloads to that result. Actual gathering, ordinary convoy dispatch, source-bed release, final independent bedside handoff, recovery work, receipts and fees retain their owners.
 
 ## Selected tests
 
@@ -23,6 +23,8 @@ Run `clinical_transfer_formation.gd` with an absolute output JSON path, a comma-
 The binary input in the evidence archive was produced by the actual `clinical_transfer_bed` command and 100 full simulation steps. Its generating and read-only probe, original-source comparison, exact hash and source identities are retained. It is a boundary input, not a replacement for the tested walking or handoff.
 
 Related regression: `CLIN-25` from freshly built prerequisites (outward transfer, return to the original bed, progress/care preservation, no duplicate wear or fees), `CLIN-20` (surgery-to-bed handoff), `CLIN-28` (ward restoration boundaries), and `clinical_convoy.gd` (quote accounting, actual bedside arrival, malformed-state rejection and equivalent final facts after restore).
+
+`CLIN-40` uses declared legal floor geometry and a real nurse body to block the first zero, one, two, three or all four gathering directions while keeping the actors' original positions legal; each available first direction is selected, and full rejection returns a reason without nurse/group routing or source mutation. It verifies complete read-only facts and random state, unchanged source Move revision, one projection per candidate, one actual nurse route and one complete group route for the selected candidate. `CLIN-39` covers actual walking, gathering, bedside handoff and cold restoration.
 
 ## Observed result and scope
 

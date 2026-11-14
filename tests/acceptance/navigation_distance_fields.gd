@@ -89,7 +89,7 @@ func _literal_field(result: Dictionary, distances: Dictionary, successors: Dicti
 
 func _mask_handoff(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
-	suite._add_actor(sim,"field_subject","S49",[40,80])
+	suite._add_actor(sim,"field_subject","core:S49",[40,80])
 	var world: WorldState = sim.world
 	var actor: Dictionary = world.facts.actors.field_subject
 	var graph: FloorNavigation = sim.space._navigation.graph(sim.space,world,1,actor,[],{})

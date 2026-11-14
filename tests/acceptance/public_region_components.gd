@@ -64,11 +64,11 @@ func _input() -> Dictionary:
 		{"id":"empty","origin":[1,1],"size":[5,5],"cells":[]},
 		{"id":"irregular","origin":[14,2],"size":[3,2],"cells":[[14,2],[15,2],[15,3],[16,3]]},
 	],"facilities":[
-		{"id":"chair","definition":"FUR09","blocks":true,"layout":{"cell":[4,3],"footprint":[1,1],"patient_cell":[4,4]}},
-		{"id":"nonblocking","definition":"FUR19","blocks":false,"layout":{"cell":[8,3],"footprint":[1,1],"patient_cell":[8,3]}},
-		{"id":"outside_part","definition":"FUR09","blocks":true,"layout":{"cell":[-2,30],"footprint":[4,3],"patient_cell":[2,30]}},
-		{"id":"zero_extent","definition":"FUR09","blocks":true,"layout":{"cell":[1,1],"footprint":[0,2],"patient_cell":[1,1]}},
-		{"id":"negative_extent","definition":"FUR09","blocks":true,"layout":{"cell":[1,2],"footprint":[-1,2],"patient_cell":[1,2]}},
+		{"id":"chair","definition":"core:FUR09","blocks":true,"layout":{"cell":[4,3],"footprint":[1,1],"patient_cell":[4,4]}},
+		{"id":"nonblocking","definition":"core:FUR19","blocks":false,"layout":{"cell":[8,3],"footprint":[1,1],"patient_cell":[8,3]}},
+		{"id":"outside_part","definition":"core:FUR09","blocks":true,"layout":{"cell":[-2,30],"footprint":[4,3],"patient_cell":[2,30]}},
+		{"id":"zero_extent","definition":"core:FUR09","blocks":true,"layout":{"cell":[1,1],"footprint":[0,2],"patient_cell":[1,1]}},
+		{"id":"negative_extent","definition":"core:FUR09","blocks":true,"layout":{"cell":[1,2],"footprint":[-1,2],"patient_cell":[1,2]}},
 	],"connectors":[{"cell":[10,10],"footprint":[2,3]}]}
 
 func _one(input: Dictionary, label: String, supported: bool) -> Dictionary:

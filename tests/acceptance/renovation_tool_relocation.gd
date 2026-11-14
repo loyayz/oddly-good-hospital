@@ -3,9 +3,9 @@ extends RefCounted
 # Production commands and real fixed steps; never write arrival/work progress.
 func run(suite) -> Dictionary:
 	var f: Dictionary = suite._new("Renovation pickup follows the current physical tool")
-	if not suite._place(f,"tool","SE02",[46,80]): return {"ok":false,"details":f.errors}
+	if not suite._place(f,"tool","core:SE02",[46,80]): return {"ok":false,"details":f.errors}
 	var cash: int = HospitalLedger.balance(f.w)
-	var ordered: CommandResult = suite._command(f,"renovation_order",{"material_id":"MAT01","floor_id":1,"units":[{"cell":[43,83]}],"allow_waiting":true})
+	var ordered: CommandResult = suite._command(f,"renovation_order",{"material_id":"core:MAT01","floor_id":1,"units":[{"cell":[43,83]}],"allow_waiting":true})
 	if not ordered.accepted: return {"ok":false,"details":ordered.reason}
 	var id: String = ordered.changed_ids[0]
 	suite._work_tick(f,"environment")

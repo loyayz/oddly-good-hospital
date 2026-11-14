@@ -10,12 +10,12 @@ func run_participation(database: HospitalContent, selected: Array = []) -> Dicti
 	return {"ok":not rows.any(func(row: Dictionary)->bool:return not row.get("ok",false)),"cases":rows}
 
 func _participation(mode: String) -> Dictionary:
-	var x: Dictionary = _base()
+	var x: Dictionary = _base(true)
 	var moved: bool = mode in ["inventory","move","first"]
 	var anchor: Array = [55,83] if moved else [47,83]
 	# Legal input position: the nurse must first really reach the original desk.
-	_position(x,"guide_nurse",[anchor[0],81])
-	if mode=="life": _facility(x,"water","FUR17",[54,89])
+	if mode!="life": _position(x,"guide_nurse",[anchor[0],81])
+	if mode=="life": _facility(x,"water","core:FUR17",[54,89])
 	x.m.ensure(x.world)
 	var old: Dictionary = _visit(x,"old",[49,86])
 	var admission: Dictionary = _admit_then_pause(x,old)
@@ -33,8 +33,7 @@ func _participation(mode: String) -> Dictionary:
 	var use_ticks: int = 0
 	var actual_use: bool = mode!="life"
 	if mode=="life":
-		var clock: Dictionary = x.world.facts.waiting_life.clocks.old
-		clock.next_purpose = "water";clock.next_need_tick = x.world.sim_tick
+		x.l._begin_need(x.world,old,"water")
 		for tick: int in 600:
 			_scheduled_step(x)
 			var need: Dictionary = x.world.facts.waiting_life.needs.get(old.id,{})
@@ -53,7 +52,7 @@ func _participation(mode: String) -> Dictionary:
 			var store: CommandResult = simulation.apply(GameCommand.new("participation_store",x.world.hospital_id,x.world.revision,"build_store",BusinessPayload.new({"target_id":"guide"})))
 			commands.append(store.to_record())
 			no_dispatch_between_commands = no_dispatch_between_commands and x.world.sim_tick==paused_tick and x.g.state(x.world,old.id)==old_state and x.world.facts.inventory.build_items.has("guide")
-			var place: CommandResult = simulation.apply(GameCommand.new("participation_place",x.world.hospital_id,x.world.revision,"build_facility",BusinessPayload.new({"inventory_id":"guide","definition_id":"SE01","cell":anchor,"floor_id":1})))
+			var place: CommandResult = simulation.apply(GameCommand.new("participation_place",x.world.hospital_id,x.world.revision,"build_facility",BusinessPayload.new({"inventory_id":"guide","definition_id":"core:SE01","cell":anchor,"floor_id":1})))
 			commands.append(place.to_record())
 		else:
 			var move: CommandResult = simulation.apply(GameCommand.new("participation_move",x.world.hospital_id,x.world.revision,"build_move",BusinessPayload.new({"target_id":"guide","cell":anchor,"floor_id":1})))
@@ -67,7 +66,7 @@ func _participation(mode: String) -> Dictionary:
 	# The boundary input is the new fixed queue's actual tail, not a point
 	# anywhere in the former free-standing area.
 	if mode=="first":
-		var tail: Dictionary=x.g._queue_point(x.world,near.actor_id,"guide",near.id)
+		var tail: Dictionary=x.g._queue_point(x.world,near.actor_id,"guide")
 		if not tail.is_empty():
 			x.world.facts.actors[near.actor_id].location.cell=tail.cell.duplicate()
 			x.world.touch(false)
@@ -86,7 +85,7 @@ func _participation(mode: String) -> Dictionary:
 			x.world.facts.sim_tick += 1;x.world.touch(false)
 			if x.g._desk_usable(x.world,"guide"):break
 		var old_unchanged: bool = x.g.state(x.world,old.id)==old_state and x.world.facts.actors[old.actor_id].location==old_location and not x.world.facts.moves.has(old.actor_id)
-		x.g.prepare(x.world,near,x.world.facts.tickets[near.ticket_id])
+		x.g.advance_waiting(x.world,near,x.world.facts.tickets[near.ticket_id])
 		var near_state: Dictionary = x.g.state(x.world,near.id)
 		live_before_old_prepare = old_unchanged and near_state.get("phase","")=="to_counter"
 		first_prepare = {"old_row_not_processed":old_unchanged,"old_location":old_location,"old_queue_cell":old_state.queue_cell,"new_patient_location":x.world.facts.actors[near.actor_id].location.duplicate(true),"new_state":near_state.duplicate(true)}
@@ -144,10 +143,10 @@ func _participation(mode: String) -> Dictionary:
 			for j: int in range(i+1,ids.size()): no_overlap = no_overlap and not x.space.body_rectangle(x.world.facts.actors[ids[i]]).intersects(x.space.body_rectangle(x.world.facts.actors[ids[j]]),false)
 		if trace.is_empty() or trace.back().old_phase!=a.get("phase","") or trace.back().near_phase!=b.get("phase",""):
 			trace.append({"tick":x.world.sim_tick,"old_phase":a.get("phase",""),"near_phase":b.get("phase",""),"old_away":away,"old_seq":a.get("queue_seq",-1),"near_seq":b.get("queue_seq",-1),"near_reason":near.waiting_reason})
-		if a.get("phase","")=="ready" and b.get("phase","")=="ready": break
+		if not a.receipts.is_empty() and not b.receipts.is_empty(): break
 	var final_a: Dictionary = x.g.state(x.world,old.id)
 	var final_b: Dictionary = x.g.state(x.world,near.id)
-	var complete: bool = final_a.get("phase","")=="ready" and final_b.get("phase","")=="ready" and final_a.receipts.size()==1 and final_b.receipts.size()==1
+	var complete: bool = final_a.receipts.size()==1 and final_b.receipts.size()==1
 	var same_ticket: bool = x.world.facts.visits[old.id].ticket_id==old_ticket and x.world.facts.tickets.has(old_ticket)
 	var wait_kept: bool = same_ticket and int(x.world.facts.tickets[old_ticket].waited_ticks)>=old_waited
 	var expected_order: bool = first_service==("old" if mode=="same" else "near")

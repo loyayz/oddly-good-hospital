@@ -14,10 +14,10 @@ func run(t, database: HospitalContent, selected: Array = []) -> void:
 	_dispose_simulations()
 
 func _remembered_patient(c: Dictionary) -> Dictionary:
-	var identity: Dictionary=c.sim.services.arrivals._new_identity(c.world,"S13")
+	var identity: Dictionary=c.sim.services.arrivals._new_identity(c.world,"core:S13")
 	identity.remembered=true
 	c.world.facts.residents[identity.id]=identity
-	var result: CommandResult=_command(c,"clinical_arrive",{"arrival_key":"followup-original","binding_id":"B_S13_D09_M09","resident_id":identity.id,"name":identity.name,"personality_id":identity.personality_id,"expression":"clear"})
+	var result: CommandResult=_command(c,"clinical_arrive",{"arrival_key":"followup-original","binding_id":"core:B_S13_D09_M09","resident_id":identity.id,"name":identity.name,"personality_id":identity.personality_id,"expression":"clear"})
 	if not result.accepted: return {}
 	c.visit_id=result.changed_ids[0]
 	var actor: Dictionary=c.world.facts.actors[flow_visit(c).actor_id]
@@ -38,14 +38,14 @@ func _natural_again(c: Dictionary, resident_id: String) -> Dictionary:
 		var next: Dictionary=flow_restore(input)
 		var service: HospitalArrivalService=next.sim.services.arrivals
 		for disease: Dictionary in _content.catalog.diseases:
-			service.execute(next.world,"arrivals_weight",{"disease_id":disease.id,"weight":1 if disease.id=="D09" else 0})
+			service.execute(next.world,"arrivals_weight",{"disease_id":disease.id,"weight":1 if disease.id=="core:D09" else 0})
 		service.execute(next.world,"arrivals_intake",{"open":true})
 		var generator:=RandomNumberGenerator.new()
 		generator.seed=seed_value
 		next.world.facts.rng.arrival={"algorithm":"godot-pcg32-4.7.2","seed_decimal":str(seed_value),"state_decimal":str(generator.state)}
 		var day: int=next.world.sim_tick/WorldState.TICKS_PER_DAY+1
 		var one: Dictionary={"n":"1","d":"1"}
-		next.world.facts.arrivals.plan={"day_index":day,"preset":"normal","scale_numerator":1,"shift_capacities":[one.duplicate(),one.duplicate(),one.duplicate()],"opportunity_count":1,"shift_opportunity_counts":[1,0,0],"schedule_seed":"1","schedule_algorithm":"arrival-slot-v1","next_slot_index":0,"held_capacity_fraction":one.duplicate(),"held_scale_numerator":1}
+		next.world.facts.arrivals.plan={"day_index":day,"preset":"normal","scale_numerator":1,"shift_capacities":[one.duplicate(),one.duplicate(),one.duplicate()],"opportunity_count":1,"shift_opportunity_counts":[1,0,0],"schedule_seed":"1","schedule_algorithm":"arrival-load-slot-v1","next_slot_index":0,"held_capacity_fraction":one.duplicate(),"held_scale_numerator":1}
 		service.arrivals(next.world)
 		for visit: Dictionary in next.world.facts.visits.values():
 			if not input.facts.visits.has(visit.id) and next.world.facts.actors[visit.actor_id].get("resident_id","")==resident_id:
@@ -83,21 +83,21 @@ func _followup(t) -> void:
 	var early: Dictionary=_eligible_later(c,departed+36000-1)
 	flow_uniform_arrival(early.world,1999)
 	var rng: Dictionary=early.world.facts.rng.arrival.duplicate(true)
-	checks.before_two_days_rejected=early.sim.services.arrivals._returning_resident(early.world,"S13","B_S13_D09_M09").is_empty() and early.world.facts.rng.arrival==rng
+	checks.before_two_days_rejected=early.sim.services.arrivals._returning_resident(early.world,"core:S13","core:B_S13_D09_M09").is_empty() and early.world.facts.rng.arrival==rng
 	for roll: int in [1999,2000]:
 		var boundary: Dictionary=_eligible_later(c,departed+36000)
 		flow_uniform_arrival(boundary.world,roll)
-		var selected: Dictionary=boundary.sim.services.arrivals._returning_resident(boundary.world,"S13","B_S13_D09_M09")
+		var selected: Dictionary=boundary.sim.services.arrivals._returning_resident(boundary.world,"core:S13","core:B_S13_D09_M09")
 		checks["twenty_percent_"+str(roll)]=(not selected.is_empty() and selected.id==resident.id) if roll==1999 else selected.is_empty()
 	var incompatible: Dictionary=_eligible_later(c,departed+36000)
-	checks.incompatible_rejected=incompatible.sim.services.arrivals._returning_resident(incompatible.world,"S49","B_S49_D37_M37").is_empty()
+	checks.incompatible_rejected=incompatible.sim.services.arrivals._returning_resident(incompatible.world,"core:S49","core:B_S49_D37_M37").is_empty()
 	var at_day_end: int=((departed+36000)/18000)*18000+17999
 	var future: Dictionary=_eligible_later(c,at_day_end)
 	var next: Dictionary=_natural_again(future,str(resident.id))
 	checks.merge(_fresh_checks(next,old_visit,resident))
 	if not next.is_empty():
 		flow_uniform_arrival(next.world,1999)
-		checks.in_hospital_identity_exclusive=next.sim.services.arrivals._returning_resident(next.world,"S13","B_S13_D09_M09").is_empty()
+		checks.in_hospital_identity_exclusive=next.sim.services.arrivals._returning_resident(next.world,"core:S13","core:B_S13_D09_M09").is_empty()
 	flow_check(t,"FOLLOWUP-01",checks,next if not next.is_empty() else c,{"naming_verification":"玩家名称由内容/界面静态检查另行验证"})
 
 func _after_complaint(t) -> void:
@@ -105,7 +105,7 @@ func _after_complaint(t) -> void:
 	var checks: Dictionary={"actual_second_exit_boundary":not base.is_empty()}
 	if base.is_empty(): flow_check(t,"CLFLOW-28",checks);return
 	var c: Dictionary=flow_outside_return_input(base,2)
-	var resident: Dictionary=c.sim.services.arrivals._new_identity(c.world,"S13")
+	var resident: Dictionary=c.sim.services.arrivals._new_identity(c.world,"core:S13")
 	resident.remembered=true
 	resident.current_actor_id=""
 	c.world.facts.residents[resident.id]=resident
@@ -125,7 +125,7 @@ func _after_complaint(t) -> void:
 	var old_complaint: Dictionary=flow_visit(c).get("continuation_complaint",{}).duplicate(true)
 	checks.closed_original=flow_visit(c).continuation.stage=="finished" and not old_complaint.is_empty() and resident.last_visit_id==old
 	flow_uniform_arrival(c.world,1999)
-	checks.no_immediate_revival=c.sim.services.arrivals._returning_resident(c.world,"S13","B_S13_D09_M09").is_empty()
+	checks.no_immediate_revival=c.sim.services.arrivals._returning_resident(c.world,"core:S13","core:B_S13_D09_M09").is_empty()
 	var tick: int=((int(resident.last_departure_tick)+36000)/18000)*18000+17999
 	var next: Dictionary=_natural_again(_eligible_later(c,tick),str(resident.id))
 	checks.merge(_fresh_checks(next,old,resident))

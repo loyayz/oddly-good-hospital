@@ -70,8 +70,8 @@ func _observe(pair: Dictionary, world: WorldState, floor_id: int, target: Array,
 
 func run_case(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._transit_fixture()
-	suite._add_actor(sim,ACTOR,"S49",[44.25,80.25])
-	suite._add_actor(sim,OTHER,"S49",[42.25,80.25])
+	suite._add_actor(sim,ACTOR,"core:S49",[44.25,80.25])
+	suite._add_actor(sim,OTHER,"core:S49",[42.25,80.25])
 	var world: WorldState = sim.world
 	var pair: Dictionary = _pair(suite.content)
 	var actual: SubjectProbe = pair.actual.navigation
@@ -120,7 +120,7 @@ func run_case(suite: RefCounted) -> Dictionary:
 	_end(pair)
 	var original_actor: Dictionary = world.facts.actors[ACTOR].duplicate(true)
 	world.facts.actors[ACTOR].location.cell = [42.75,80.25]
-	world.facts.actors[ACTOR].species_id = "S50"
+	world.facts.actors[ACTOR].species_id = "core:S50"
 	world.facts.actors[ACTOR].facing = PI*0.5
 	prior = actual.preparations
 	_begin(pair,world)

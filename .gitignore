@@ -8,10 +8,10 @@ art-source/.godot/
 *.blend1
 __pycache__/
 *.pyc
+.idea
 content/core/locale/*.translation
 game/platform/linux/bin/
 /docs/product-design.html
 
 # Local performance verification artifacts
 /perf-results/
-/tools/performance/workbench-20261107/

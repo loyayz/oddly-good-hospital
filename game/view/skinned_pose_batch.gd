@@ -22,8 +22,6 @@ var _current_page: int = 0
 var _page_width: int = 0
 var _page_height: int = 0
 var _bone_count: int = 0
-var _uploaded_bytes: int = 0
-var _publish_count: int = 0
 
 func bind_sources(meshes: Array[MeshInstance3D], skeletons: Array[Skeleton3D]) -> String:
 	clear_sources()
@@ -95,7 +93,6 @@ func bind_sources(meshes: Array[MeshInstance3D], skeletons: Array[Skeleton3D]) -
 		image.fill(Color(0, 0, 0, 0))
 		_images.append(image)
 		_textures.append(ImageTexture.create_from_image(image))
-	_uploaded_bytes = _page_width * _page_height * 16 * 2
 	_material = ShaderMaterial.new()
 	_material.shader = POSE_SHADER if standard.cull_mode == BaseMaterial3D.CULL_BACK else DOUBLE_SIDED_SHADER
 	_material.set_shader_parameter("albedo_color", standard.albedo_color)
@@ -162,8 +159,6 @@ func publish(visible_bounds: AABB) -> bool:
 	_instances.visible = true
 	for source: MeshInstance3D in _sources:
 		source.visible = false
-	_uploaded_bytes += _page_width * _page_height * 16
-	_publish_count += 1
 	return true
 
 func clear_sources() -> void:
@@ -186,12 +181,6 @@ func clear_sources() -> void:
 	_page_width = 0
 	_page_height = 0
 	_bone_count = 0
-	_uploaded_bytes = 0
-	_publish_count = 0
-
-func resource_usage() -> Dictionary:
-	var bytes: int = _page_width * _page_height * 16
-	return {"members": _sources.size(), "bones": _bone_count, "page_width": _page_width, "page_height": _page_height, "format": "RGBAF", "gpu_current_and_staging_bytes": bytes * 2, "cpu_current_and_staging_bytes": bytes * 2, "full_page_uploaded_bytes_including_initialization": _uploaded_bytes, "publish_count": _publish_count, "prepared_surfaces": 1 if _instances != null else 0, "driver_upload_temporaries": "not exposed by Godot; process/video peaks remain separate evidence"}
 
 func _exit_tree() -> void:
 	_suspend()

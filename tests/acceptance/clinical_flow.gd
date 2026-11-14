@@ -21,7 +21,7 @@ const CASES: Dictionary={
 	"CLFLOW-18":"统一规格§15.3；术前不刷恢复，术后护理与恢复齐全才结算",
 	"CLFLOW-19":"统一规格§16.1；新来客真实入院后按楼层等权选择导诊",
 	"CLFLOW-20":"统一规格§16.1；无导诊合法等待，恢复后真实移动",
-	"CLFLOW-21":"统一规格§16.2；四类缺项随机换层，可重返旧层不预搜",
+	"CLFLOW-21":"统一规格§16.2；四类缺项无目的地时就近等候，有异层目的地由当前导诊台直接安排",
 	"CLFLOW-22":"统一规格§16.2；个体缺项让过，后续继续且不刷工时",
 	"CLFLOW-23":"统一规格§16.3；在途冻结目的台，到达后才重选",
 	"CLFLOW-24":"统一规格§16.2；普通设施须导诊，住院手术层例外",
@@ -67,7 +67,7 @@ func _case_01(t) -> void:
 	var rng: Dictionary=zero.world.facts.rng.treatment.duplicate(true)
 	await flow_steps(t,zero,5)
 	checks.zero_rejected=_session(zero,"gp").is_empty() and zero.world.facts.rng.treatment==rng
-	checks.no_score_data=not _content.balance.has("diagnosis_threshold") and not _content.balance.tests.spectrum.has("confidence") and not _content.catalog.profiles.A.has("gp_confidence") and not flow_visit(base).has("evidence_by_source")
+	checks.no_score_data=not _content.balance.has("diagnosis_threshold") and not _content.balance.tests.spectrum.has("confidence") and not _content.catalog.profiles["core:A"].has("gp_confidence") and not flow_visit(base).has("evidence_by_source")
 	flow_check(t,"CLFLOW-01",checks)
 
 func _case_02(t) -> void:
@@ -75,7 +75,7 @@ func _case_02(t) -> void:
 	var checks: Dictionary={"legal_gp_boundary":not c.is_empty()}
 	if c.is_empty(): flow_check(t,"CLFLOW-02",checks);return
 	var pending_world: Dictionary=c.world.freeze()
-	var rejected: CommandResult=c.sim.clinic.execute(c.world,"clinical_select_plan",{"visit_id":c.visit_id,"plan_id":"P_D09_COMMON"})
+	var rejected: CommandResult=c.sim.clinic.execute(c.world,"clinical_select_plan",{"visit_id":c.visit_id,"plan_id":"core:P_D09_COMMON"})
 	checks.no_plan_before_diagnosis=not rejected.accepted and rejected.code=="diagnosis_pending" and c.world.freeze()==pending_world
 	flow_exact_draw(c.world,"treatment",0)
 	_tick(c)
@@ -130,9 +130,9 @@ func _case_03(t) -> void:
 		for choice: int in ([0,1] if dual else [0]):
 			var c: Dictionary=flow_restore(flow_freeze(base))
 			if dual:
-				for research_id: String in ["R02","R11"]:
+				for research_id: String in ["core:R02","core:R11"]:
 					if not research_id in c.world.facts.research: c.world.facts.research.append(research_id)
-			else: c.world.facts.research.erase("R11")
+			else: c.world.facts.research.erase("core:R11")
 			flow_exact_draw(c.world,"treatment",choice,2 if dual else 1)
 			var units: int=_units_used(c)
 			var started: bool=await flow_until(t,c,func()->bool:return not flow_exam_session(c).is_empty(),2400)
@@ -165,7 +165,7 @@ func _case_04(t) -> void:
 		checks[prefix+"_exam_done"]=await flow_until(t,c,func()->bool:return flow_visit(c).diagnosis.exam_completed,500)
 		var prior: Dictionary=flow_existing_gp_queue(c,str(original.facility_id))
 		var original_room: String=str(c.world.facts.facilities[original.facility_id].room_id)
-		c.sim.services.floor_guidance.prepare(c.world,flow_visit(c),c.world.facts.tickets[flow_visit(c).ticket_id])
+		c.sim.services.floor_guidance.advance_waiting(c.world,flow_visit(c),c.world.facts.tickets[flow_visit(c).ticket_id])
 		var order: Array=c.world.facts.floor_guidance.clinic_queues[original_room].visit_ids
 		checks[prefix+"_fifo_tail"]=order.has(prior.id) and order.has(c.visit_id) and order.find(prior.id)<order.find(c.visit_id)
 		# The previous patient chooses to leave; its body still exits through
@@ -253,7 +253,7 @@ func _case_06(t) -> void:
 		prepared.entry_move=entry_move.duplicate(true)
 		prepared.entry_staff=c.world.facts.staff[doctor].duplicate(true)
 		var at_counter: bool=false
-		for desk_id: String in c.world.facility_ids("SE01"):
+		for desk_id: String in c.world.facility_ids("core:SE01"):
 			var post: Dictionary=c.sim.space.guidance_patient_post(c.world,desk_id,str(flow_visit(c).actor_id))
 			if not post.is_empty() and c.sim.space.at(c.world,str(flow_visit(c).actor_id),int(c.world.facts.facilities[desk_id].floor_id),post.cell): at_counter=true
 		checks["before_counter_service_"+str(at_turn)]=not at_counter and flow_guide(c).get("phase","")!="working" and _session(c,"consult").is_empty() and flow_visit(c).attempt_ids.is_empty()
@@ -383,7 +383,7 @@ func _case_09(t) -> void:
 		var actor: Dictionary=c.world.facts.actors[flow_visit(c).actor_id]
 		var move: Dictionary=c.world.facts.moves.get(str(actor.id),{})
 		var guide: Dictionary=flow_guide(c)
-		if actor.location.kind!="floor" or not guide.has("queue_trip") or move.get("floor_guidance_key","")!=guide.get("request_key","missing") or c.world.facts.waiting_life.needs.has(c.visit_id): return
+		if actor.location.kind!="floor" or guide.get("phase","")!="seek" or move.get("floor_guidance_key","")!=guide.get("request_key","missing") or c.world.facts.waiting_life.needs.has(c.visit_id): return
 		var travelled: Array=move.get("travelled",[])
 		if travelled.is_empty() or travelled[0].get("cell",[])==actor.location.cell: return
 		journey.observed=true
@@ -404,14 +404,14 @@ func _case_10(t) -> void:
 			# C gentle treatment needs level 3 under the unchanged rule. This
 			# qualified worker and its prerequisite research are initial input.
 			c.world.facts.staff[c.doctors[1]].abilities.treatment=3
-			c.world.facts.research=["R02","R11","R07"]
+			c.world.facts.research=["core:R02","core:R11","core:R07"]
 			c.world.touch(false)
-			checks.gentle_has_no_ward_research=not "R33" in c.world.facts.research
+			checks.gentle_has_no_ward_research=not "core:R33" in c.world.facts.research
 		flow_exact_draw(c.world,"treatment",9999)
-		var admitted: bool=_arrive(c,"B_S22_D14_M14" if gentle else "B_S13_D09_M09","P_D14_COMMON" if gentle else "P_D09_COMMON")
+		var admitted: bool=_arrive(c,"core:B_S22_D14_M14" if gentle else "core:B_S13_D09_M09","core:P_D14_COMMON" if gentle else "core:P_D09_COMMON")
 		var diagnosed: bool=admitted and await flow_until(t,c,func()->bool:return flow_visit(c).diagnosis.get("state","")=="diagnosed",2400)
 		if gentle and diagnosed:
-			var selection: CommandResult=_command(c,"clinical_select_plan",{"visit_id":c.visit_id,"plan_id":"P_D14_GENTLE"})
+			var selection: CommandResult=_command(c,"clinical_select_plan",{"visit_id":c.visit_id,"plan_id":"core:P_D14_GENTLE"})
 			selections.gentle=selection.to_record()
 			checks.gentle_selected=selection.accepted
 		flow_exact_draw(c.world,"treatment",0)
@@ -420,14 +420,14 @@ func _case_10(t) -> void:
 		checks["one_initial_fee_"+str(gentle)]=_income(c,"consultation")==20 and _income(c,"gp")==5
 		var actual_plan: String=""
 		if flow_visit(c).attempt_ids.size()==1: actual_plan=str(c.world.facts.attempts[flow_visit(c).attempt_ids[0]].plan_id)
-		checks["actual_plan_"+str(gentle)]=actual_plan==("P_D14_GENTLE" if gentle else "P_D09_COMMON")
+		checks["actual_plan_"+str(gentle)]=actual_plan==("core:P_D14_GENTLE" if gentle else "core:P_D09_COMMON")
 		selections["performed_gentle" if gentle else "performed_common"]={"plan_id":actual_plan,"income":_income(c),"ward_income":_income(c,"ward"),"supply_units":_units_used(c),"final_phase":flow_visit(c).phase}
 		if not checks["gentle" if gentle else "common"] or not checks["one_initial_fee_"+str(gentle)] or gentle and not checks.get("gentle_selected",false): failures["gentle" if gentle else "common"]=flow_diagnostic(c)
 	var direct: Dictionary=flow_context()
 	direct.world.facts.ledger.opening_balance=1000000
-	var room: CommandResult=_command(direct,"build_room",{"id":"flow_direct_gp","room_type_id":"gp","floor_id":1,"origin":[33,65],"size":[14,10],"door":{"definition_id":"DR04","edge":"south","offset":3}})
-	var table: CommandResult=_command(direct,"build_facility",{"id":"flow_direct_table","definition_id":"FUR02","floor_id":1,"cell":[35,67],"room_id":"flow_direct_gp"})
-	var machine: CommandResult=_command(direct,"build_facility",{"id":"flow_direct_machine","definition_id":"M09","floor_id":1,"cell":[40,67],"room_id":"flow_direct_gp"})
+	var room: CommandResult=_command(direct,"build_room",{"id":"flow_direct_gp","room_type_id":"core:gp","floor_id":1,"origin":[33,65],"size":[14,10],"door":{"definition_id":"core:DR04","edge":"south","offset":3}})
+	var table: CommandResult=_command(direct,"build_facility",{"id":"flow_direct_table","definition_id":"core:FUR02","floor_id":1,"cell":[35,67],"room_id":"flow_direct_gp"})
+	var machine: CommandResult=_command(direct,"build_facility",{"id":"flow_direct_machine","definition_id":"core:M09","floor_id":1,"cell":[40,67],"room_id":"flow_direct_gp"})
 	var doctor: String=direct.doctors[0]
 	checks.direct_room_input=room.accepted and table.accepted and machine.accepted and flow_schedule(direct,doctor,"outpatient","flow_direct_gp")
 	flow_exact_draw(direct.world,"treatment",9999)
@@ -444,17 +444,17 @@ func _case_11(t) -> void:
 	var c: Dictionary=await flow_boundary(t,"diagnosed")
 	var checks: Dictionary={"diagnosed_boundary":not c.is_empty()}
 	if c.is_empty(): flow_check(t,"CLFLOW-11",checks);return
-	checks.first_manual=_command(c,"clinical_select_plan",{"visit_id":c.visit_id,"plan_id":"P_D09_GENTLE"}).accepted
+	checks.first_manual=_command(c,"clinical_select_plan",{"visit_id":c.visit_id,"plan_id":"core:P_D09_GENTLE"}).accepted
 	flow_exact_draw(c.world,"treatment",9999)
 	checks.first_started=await flow_until(t,c,func()->bool:return not _session(c,"outpatient").is_empty(),2200)
 	checks.first_finished=await flow_until(t,c,func()->bool:return flow_visit(c).attempt_ids.size()==1 and _session(c,"outpatient").is_empty() and str(flow_visit(c).phase).begins_with("wait_"),1500)
 	checks.auto_reselected=flow_visit(c).plan_decision.get("source","")=="doctor"
-	checks.second_manual=_command(c,"clinical_select_plan",{"visit_id":c.visit_id,"plan_id":"P_D09_COMMON"}).accepted
+	checks.second_manual=_command(c,"clinical_select_plan",{"visit_id":c.visit_id,"plan_id":"core:P_D09_COMMON"}).accepted
 	var history: Dictionary=flow_visit(c).diagnosis.duplicate(true)
 	var initial: int=_income(c,"consultation")+_income(c,"gp")
 	flow_exact_draw(c.world,"treatment",0)
 	checks.second_started=await flow_until(t,c,func()->bool:return flow_visit(c).attempt_ids.size()==2,2400)
-	if flow_visit(c).attempt_ids.size()==2: checks.player_override=not c.world.facts.attempts[flow_visit(c).attempt_ids[0]].result and c.world.facts.attempts[flow_visit(c).attempt_ids[1]].plan_id=="P_D09_COMMON"
+	if flow_visit(c).attempt_ids.size()==2: checks.player_override=not c.world.facts.attempts[flow_visit(c).attempt_ids[0]].result and c.world.facts.attempts[flow_visit(c).attempt_ids[1]].plan_id=="core:P_D09_COMMON"
 	checks.no_diagnostic_repeat=flow_visit(c).diagnosis==history and _income(c,"consultation")+_income(c,"gp")==initial and int(c.started.get("gp",0))==1 and int(c.started.get("consult",0))==0
 	flow_check(t,"CLFLOW-11",checks,c)
 

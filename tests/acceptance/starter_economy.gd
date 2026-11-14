@@ -18,7 +18,7 @@ func run_case(world: WorldState, content: HospitalContent) -> Dictionary:
 			hiring += int(price.hire)
 	var construction: int = 0
 	for row: Dictionary in content.balance.starter_purchase: construction += int(row.amount)
-	var supply_cost: int = int(content.balance.supplies.initial_purchase_units)*int(content.definition("medical_supplies","SUP01").unit_price)
+	var supply_cost: int = int(content.balance.supplies.initial_purchase_units)*int(content.definition("medical_supplies","core:SUP01").unit_price)
 	var paid: Dictionary = {"construction":0,"hiring":0,"supplies":0}
 	for entry: Dictionary in world.facts.ledger.entries.values():
 		if str(entry.component).begins_with("starter_build_"): paid.construction -= int(entry.amount)
@@ -33,8 +33,8 @@ func run_case(world: WorldState, content: HospitalContent) -> Dictionary:
 	var worst_risk_multiplier: float = float(content.balance.equipment.risk_multipliers.max())
 	for facility: Dictionary in world.facts.facilities.values():
 		var definition_id: String = facility.definition_id
-		if definition_id.begins_with("M") or definition_id in ["FUR02","FUR05","EQ01","EQ05"]: service_stations += 1
-		if definition_id=="FUR09": seats += 1
+		if not content.definition("machines",definition_id).is_empty() or definition_id in ["core:FUR02","core:FUR05","core:EQ01","core:EQ05"]: service_stations += 1
+		if definition_id=="core:FUR09": seats += 1
 		if not definition_id in content.balance.equipment.maintained_definition_ids: continue
 		var definition: Dictionary = content.facility_definition(definition_id)
 		for category: Dictionary in content.balance.equipment.classes:

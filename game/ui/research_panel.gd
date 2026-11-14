@@ -41,7 +41,7 @@ func build_controls() -> void:
 	_details = note("")
 	var desks: Array = [{"id":"","name":"自动选择共享研究桌"}]
 	for entry: Dictionary in entity_choices("facilities"):
-		if simulation.world.facts.facilities[entry.id].definition_id=="FUR05":
+		if simulation.world.facts.facilities[entry.id].definition_id=="core:FUR05":
 			desks.append(entry)
 	_desk = choice("桌位偏好",desks)
 	var workers: Array = [{"id":"","name":"自动选择实际当班研究员"}]
@@ -96,13 +96,14 @@ func _process(delta: float) -> void:
 func _populate_research() -> void:
 	_research.clear()
 	var filter: String = selected(_filter)
+	var trail: bool = not simulation.content.definition("research_trails",filter).is_empty()
 	var allowed: Array = []
 	if filter=="todo":
 		allowed = simulation.world.facts.research_progress.todo
-	elif filter.begins_with("RT"):
+	elif trail:
 		allowed = simulation.services.research.trail_research(filter)
 	var definitions: Array = simulation.content.catalog.research.duplicate()
-	if filter=="todo" or filter.begins_with("RT"):
+	if filter=="todo" or trail:
 		definitions = []
 		for id: String in allowed:
 			definitions.append(simulation.content.definition("research",id))
@@ -128,8 +129,8 @@ func _refresh_quote() -> void:
 		_details.text = "待办只是计划，可随时回到全部课题。"
 		return
 	_quote = simulation.services.research.preview(simulation.world,id,selected(_desk),_community.button_pressed,selected(_worker))
-	var total: float = float(_quote.get("total_work_milli",0))*WorldState.TICK_SECONDS/1000.0
-	_quote_label.text = "本次费用 %d · 冻结标准工作量 %.1f 秒\n%s" % [int(_quote.get("cost",0)),total,str(_quote.get("reason",""))]
+	var total_ticks: float = float(_quote.get("total_work_milli",0))/1000.0
+	_quote_label.text = "本次费用 %d · 标准工作量 %s\n%s" % [int(_quote.get("cost",0)),hospital_duration(total_ticks),str(_quote.get("reason",""))]
 	if _quote.has("cost"):
 		_quote_label.text += "\n"+payment_summary(int(_quote.cost))
 	if not _quote.get("resource_ready",false):
@@ -181,19 +182,6 @@ func _show_readiness() -> void:
 	for ready: Dictionary in simulation.services.research.reception_readiness(simulation.world,id):
 		lines.append("%s · %s：%s" % [simulation.content.definition("diseases",ready.disease_id).name,
 			simulation.content.definition("species",ready.species_id).name,"可自然来院，实际诊疗条件逐步检查" if ready.ok else ready.reason])
-		for plan: Dictionary in ready.plans:
-			if not plan.get("ok",false):
-				lines.append(str(simulation.content.definition("treatment_plans",plan.plan_id).name)+"："+str(plan.reason))
-		if ready.ok:
-			for plan: Dictionary in ready.plans:
-				if not plan.get("ok",false):
-					continue
-				var team: PackedStringArray = []
-				for staff_id: String in plan.get("staff_ids",[]):
-					if simulation.world.facts.staff.has(staff_id):
-						team.append("%s %d币/日" % [simulation.world.facts.actors[staff_id].name,simulation.services.finance.wage(simulation.world.facts.staff[staff_id])])
-				if not team.is_empty():
-					lines.append("当前可用团队："+"、".join(team))
 	if lines.is_empty():
 		lines.append("本课题开放建设或学习选项，没有新增病例；操作仍沿用对应页面的实际条件。")
 	_readiness.text = "\n".join(lines)
@@ -208,7 +196,7 @@ func _status() -> String:
 		if source.kind=="diagnosis":
 			lines.append(str(source.case_name)+" · "+str(simulation.content.definition("diseases",source.disease_id).name))
 	elif progress.mail.has(id):
-		lines.append("简报将在 %.1f 模拟秒后到达；重复请求不会改期" % (maxi(0,int(progress.mail[id])-simulation.world.sim_tick)*WorldState.TICK_SECONDS))
+		lines.append("简报距离到达还有 %s" % hospital_duration(maxi(0,int(progress.mail[id])-simulation.world.sim_tick)))
 	else:
 		lines.append("资料尚未具备")
 	var job: Dictionary = simulation.services.research.active_job(simulation.world,id)

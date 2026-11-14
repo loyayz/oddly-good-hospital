@@ -26,7 +26,7 @@
     },
     {
       "path": "build_room_types.json",
-      "sha256": "332750b09f407efe281fc8d8c3086bd64692b5a7dd23e261f8900e6add579e36"
+      "sha256": "1c064e75eeec3556a42f19fc30697fcd80b9bb5da3e11baa3d83f6c7ea693dee"
     },
     {
       "path": "chair_variants.json",
@@ -82,7 +82,7 @@
     },
     {
       "path": "diagnostic_modes.json",
-      "sha256": "7a4038cc4f6489f50ad4a4b97720b528a7d2601a8eca0e18f6544e19f7ae0d65"
+      "sha256": "283268affb5784ec4975467723ef8ac4a2d9c2d6eb779bc36a748ee1e45ba7b3"
     },
     {
       "path": "diagnostic_work_styles.json",
@@ -106,7 +106,7 @@
     },
     {
       "path": "doors.json",
-      "sha256": "34f4172d0dee93c463b60b3334ca602e66179d1847526ef36a4762be5aa3db71"
+      "sha256": "f027c3e98caf2fd510a6a373443c6e43ec3a950ac4785a63948470e97b6cb846"
     },
     {
       "path": "ease_rules.json",
@@ -154,7 +154,7 @@
     },
     {
       "path": "hospital_situations.json",
-      "sha256": "a8f16a3e74f1d2b9a78d65444e0b29e21bc9e4d218888210570f8343789a26e2"
+      "sha256": "b2d70ef687e04b3000a7c908caa17f0c1434129bf7b66568e19e09dadf1e49aa"
     },
     {
       "path": "incident_contexts.json",
@@ -182,7 +182,7 @@
     },
     {
       "path": "locale/zh_CN.csv",
-      "sha256": "2c9b22c56d346c6dea41fde3d66bc74f3d85a00f5c98398dcf1d319691984a70"
+      "sha256": "8598d39265d24f4f884b5e2f9b0ea226d05975b29c9cb4242d14fa86d59156fe"
     },
     {
       "path": "machines.json",
@@ -250,7 +250,7 @@
     },
     {
       "path": "remodel_guides.json",
-      "sha256": "ce4268b3e199f85290a467c8d8523b54f2a166d03d08b525dee8bd9566977839"
+      "sha256": "31f7fcf6f9cd8231968d15d6f907d1a04b48d9a53f5b9dbc8ccdce12b43abfc6"
     },
     {
       "path": "renovation_materials.json",
@@ -274,11 +274,11 @@
     },
     {
       "path": "rules.json",
-      "sha256": "642a1651c8cf69c9c523a07bbea7552791f36a79ecd750558b1529eb92622c09"
+      "sha256": "cc6e7c4efc3000e6ac0ea5048d61e162aee573d4a681d6e1501d825ac4e27d85"
     },
     {
       "path": "service_equipment.json",
-      "sha256": "2d0812b0785adc88ca24e691979212d193a95fc40d45c3dd0ff5b0710f3b80fd"
+      "sha256": "4be3a744d49723ef4c9c0b70305ecb11e4c7fadf1bec56f6c91f9a0713784f28"
     },
     {
       "path": "specialties.json",
@@ -286,7 +286,7 @@
     },
     {
       "path": "species.json",
-      "sha256": "cfa4c06adeb95d7a6479018b0ba6e773c12c6b7ae46b3620f41a3c6826759d90"
+      "sha256": "1f5b32ccfa4bc99c259bc97dca3af079216533a493f0b6d4311b88234b0cb7a6"
     },
     {
       "path": "species_gifts.json",
@@ -326,7 +326,7 @@
     },
     {
       "path": "staff_talents.json",
-      "sha256": "f5ed397dc574c8f82d8accef77b3fe4a50566b7965da1da79f8b4f9ec631f215"
+      "sha256": "0f22d2c2b00818bab3cadee2bec4b32efcc2e946fe9f7c1f24785c11bb22b929"
     },
     {
       "path": "staff_work_styles.json",
@@ -370,7 +370,7 @@
     },
     {
       "path": "treatment_bindings.json",
-      "sha256": "f7852103655d47ab103975a8f286cf68a31c76d68fe14ebf58a88476e9cb77b8"
+      "sha256": "c6af77b91c9344d09b32d4fa7cc6737ae40bff0256faab3ac523c7a0d2559ca7"
     },
     {
       "path": "treatment_plans.json",
@@ -394,7 +394,7 @@
     },
     {
       "path": "vertical_connectors.json",
-      "sha256": "ea08f076bbbbdea1d8bd1eaebafa67cb74215bacd27bede12287d6b81fe6a7cd"
+      "sha256": "2fbabf7e24c0f168ac7aa54ec56e5dffd9838a74e733416d8f80fc7ded4655a5"
     },
     {
       "path": "visitor_cues.json",

@@ -2,7 +2,7 @@ extends SceneTree
 func _initialize() -> void:call_deferred("run")
 func run() -> void:
 	var args: PackedStringArray=OS.get_cmdline_user_args()
-	if args.size()<2:push_error("Output JSON and explicit OUTPATIENT/SURGERY/LIVE/RESTORE selectors required");quit(2);return
+	if args.size()<2:push_error("Output JSON and explicit OUTPATIENT/SURGERY/RESTORE/NIGHT-HANDOFF selectors required");quit(2);return
 	if FileAccess.file_exists(args[0]):push_error("Preserve existing clinical chain evidence; choose a new output path");quit(2);return
 	var result: Dictionary=await preload("res://tests/acceptance/clinical_full_chain.gd").new().run_selected(self,Array(args.slice(1)))
 	var file: FileAccess=FileAccess.open(args[0],FileAccess.WRITE)

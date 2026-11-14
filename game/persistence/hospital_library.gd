@@ -72,9 +72,6 @@ func scan_page(cursor: Dictionary = {},limit: int = 12,query: String = "",recycl
 	return {"ok":true,"records":records,"errors":errors,"cursor":{"generation":generation,"index":index},"done":index>=_scan_ids.size()}
 
 func _latest_manifest(hospital_id: String) -> Dictionary:
-	var imported: Dictionary = snapshots._legacy_import(hospital_id)
-	if not imported.ok:
-		return imported
 	var opened: Dictionary = snapshots._connect(hospital_id)
 	if not opened.ok:
 		return opened
@@ -399,7 +396,7 @@ static func _typed_instance_map(path: Array[String]) -> bool:
 	if path.size()==1:
 		return owner in ["wait_departures","adaptations","doctor_desks"]
 	if owner=="waiting_life" and path.size()==2:
-		return field in ["seats","needs","clocks","toilet_queues"]
+		return field in ["seats","needs","toilet_queues"]
 	if owner=="floor_guidance" and path.size()==2:
 		return field in ["visits","desks","releases","clinic_queues"]
 	if owner=="staff_life" and path.size()==2:

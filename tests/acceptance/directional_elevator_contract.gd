@@ -6,7 +6,7 @@ var suite = Cases.new()
 func _initialize()->void:call_deferred("run")
 func fixture()->HospitalSimulation:
  var s:HospitalSimulation=suite._fixture();suite._history_height(s,4)
- suite._command(s,"connector_build",{"definition_id":"VC02","floor_id":1,"cell":[36,72]})
+ suite._command(s,"connector_build",{"definition_id":"core:VC03","floor_id":1,"cell":[36,69]})
  for floor:int in [2,3,4]:suite._command(s,"connector_extend",{"connection_id":suite._connection(s),"floor_id":floor})
  return s
 func tokens(w:WorldState)->bool:
@@ -30,7 +30,7 @@ func journey(name:String, inputs:Array, initial_floor:int, targets:Dictionary, m
  var errors:Array=[];var events:Array=[];var last:Dictionary={};var boarded:Dictionary={};var landed:Dictionary={};var max_riders:int=0;var actual_arrivals:Dictionary={}
  for input:Dictionary in inputs:
   input.destination_cell=[45+2*inputs.find(input),82]
-  suite._add_actor(s,input.id,"S49",input.cell,input.floor)
+  suite._add_actor(s,input.id,"core:S49",input.cell,input.floor)
   var reason:String=s.space.request_move(s.world,input.id,int(targets[input.id]),input.destination_cell)
   if not reason.is_empty():errors.append({"request":input.id,"reason":reason})
  var initial_validation:String=s.world.validate(suite.content)
@@ -58,14 +58,14 @@ func journey(name:String, inputs:Array, initial_floor:int, targets:Dictionary, m
  if name=="multi_destination":checks.shared_cabin=max_riders>=2;checks.ascending_drop_order=landed.has("near") and landed.has("far") and int(landed.near.tick)<int(landed.far.tick)
  if name=="opposite_calls_extreme":checks.farthest_then_reverse_pickup=boarded.has("upper") and boarded.has("middle") and int(boarded.upper)<int(boarded.middle)
  if name=="drop_before_pickup":checks.first_out_then_in=landed.has("drop") and boarded.has("pickup") and int(landed.drop.tick)<int(boarded.pickup);checks.through_rider_preserved=landed.has("through") and int(landed.through.floor)==3
- if name=="cabin_capacity":checks.physical_capacity_respected=max_riders<=9;checks.multiple_trips=boarded.size()==10 and max_riders<10
+ if name=="cabin_capacity":checks.six_person_capacity_reached=max_riders==6;checks.multiple_trips=boarded.size()==10 and max_riders<10
  if name=="arrival_fifo":
   checks.actual_arrival_not_request=actual_arrivals.has("late_request") and actual_arrivals.has("early_request") and int(actual_arrivals.late_request)<int(actual_arrivals.early_request)
   checks.boarding_fifo=boarded.has("late_request") and boarded.has("early_request") and int(boarded.late_request)<int(boarded.early_request)
  var ok:bool=checks.values().all(func(v:bool)->bool:return v)
  var r:Dictionary={"case":name,"ok":ok,"checks":checks,"errors":errors,"steps":steps,"events":events,"actual_arrivals":actual_arrivals,"max_riders":max_riders,"final_connector":c.duplicate(true),"final_moves":s.world.facts.moves.duplicate(true),"final_actors":s.world.facts.actors.duplicate(true),"source":"Legal historical floor/input positions; all queueing and journeys are real movement"};s.dispose();return r
 func directions()->Dictionary:
- var c:Dictionary={"floor_id":3,"direction":0,"passenger_groups":[],"landing_queues":{"1:1":[{"actor_id":"lower"}],"4:-1":[{"actor_id":"upper"}]},"unavailable_heads":{}}
+ var c:Dictionary={"floor_id":3,"direction":0,"passenger_groups":[],"landing_queues":{"1:1":[{"actor_id":"lower"}],"4:-1":[{"actor_id":"upper"}]}}
  var checks:Dictionary={"nearest_up":LiftController.choose_direction(c)==1}
  c.landing_queues={"2:1":[{"actor_id":"lower"}],"4:-1":[{"actor_id":"upper"}]}
  checks.equal_distance_fixed_up=LiftController.choose_direction(c)==1
@@ -81,7 +81,7 @@ func cold_groups()->Dictionary:
  var specs:Array=[{"id":"near","cell":[42,80],"to":2,"goal":[45,82]},{"id":"far","cell":[44,82],"to":3,"goal":[47,82]}]
  var errors:Array=[];var snapshots:Dictionary={};var details:Array=[];var final_reference:Dictionary={}
  for a:Dictionary in specs:
-  suite._add_actor(s,a.id,"S49",a.cell,1)
+  suite._add_actor(s,a.id,"core:S49",a.cell,1)
   var reason:String=s.space.request_move(s.world,a.id,a.to,a.goal)
   if not reason.is_empty():errors.append(reason)
  for i:int in 600:
@@ -89,7 +89,8 @@ func cold_groups()->Dictionary:
   var v:String=s.world.validate(suite.content)
   if not v.is_empty():errors.append(v);break
   if c.passenger_groups.size()>=2 and c.phase in ["boarding","riding","alighting","idle"] and not snapshots.has(c.phase):snapshots[c.phase]=s.world.freeze()
-  if snapshots.size()==4:break
+  if c.has("door_approach") and not snapshots.has("door_approach"):snapshots.door_approach=s.world.freeze()
+  if snapshots.size()==5:break
  s.dispose()
  for phase:String in snapshots:
   var source:Dictionary=snapshots[phase]
@@ -107,7 +108,7 @@ func cold_groups()->Dictionary:
   var same_final:bool=final_reference==world.freeze()
   details.append({"phase":phase,"same_complete_final_state":same_final,"exact_facts_rng_events":exact,"initial_tick":source.get("sim_tick",-1),"complete":complete,"validation":reason,"steps":steps,"no_tokens":not tokens(world)})
   restored.dispose()
- var ok:bool=errors.is_empty() and snapshots.size()==4 and details.all(func(d:Dictionary)->bool:return d.same_complete_final_state and d.exact_facts_rng_events and d.complete and d.validation.is_empty() and d.no_tokens)
+ var ok:bool=errors.is_empty() and snapshots.size()==5 and details.all(func(d:Dictionary)->bool:return d.same_complete_final_state and d.exact_facts_rng_events and d.complete and d.validation.is_empty() and d.no_tokens)
  return {"case":"multi_group_cold_phases","ok":ok,"errors":errors,"actual_phases":snapshots.keys(),"details":details}
 func run()->void:
  suite.content=HospitalContent.new();var args:=OS.get_cmdline_user_args();var rows:Array=[]

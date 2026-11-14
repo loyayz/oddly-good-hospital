@@ -24,7 +24,7 @@ func run_case(suite: RefCounted) -> Dictionary:
 		for column: int in 4:
 			var reply: CommandResult = suite._command(sim,"build_room",suite._room("unit_wall_%d_%d"%[row,column],[35+7*column,67+7*row]))
 			built = built and reply.accepted
-	suite._add_actor(sim,"unit_wall_actor","S49",[33,93])
+	suite._add_actor(sim,"unit_wall_actor","core:S49",[33,93])
 	var actor: Dictionary = sim.world.facts.actors.unit_wall_actor
 	var validation: String = sim.world.validate(suite.content)
 	var before: Dictionary = sim.world.freeze()

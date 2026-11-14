@@ -33,7 +33,7 @@ func run() -> void:
   var quotes: Array=sim.clinic.compare_plans(world,visit.id)
   save(label+"-quotes",quotes)
   for quote: Dictionary in quotes:
-   if quote.plan_id=="P_D09_SURGERY": continue
+   if quote.plan_id=="core:P_D09_SURGERY": continue
    check(label+"_current_"+str(quote.plan_id),quote.ok==row[2] and quote.structural_ok==row[3] and quote.reason==row[4],quote)
    var structural: Dictionary=sim.clinic.plan_quote(world,visit.id,quote.plan_id,{"structural_only":true,"ignore_supplies":true})
    check(label+"_structural_"+str(quote.plan_id),structural.ok==row[3] and structural.structural_ok==row[3] and (structural.reason==row[4] if label=="missing" else structural.reason.is_empty()),structural)

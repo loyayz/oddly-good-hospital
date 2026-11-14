@@ -14,7 +14,7 @@
 | `wide160` | 120 / 32 / 8 | 1 | `wide` |
 | `tall640` | 480 / 128 / 32 | 1、10、1000、10000 | `tall` |
 
-原 `tools/performance/fixture.gd` 的 64 间房、128 个服务对象和 1200 件 FUR18 道具全部保留。高楼保留从 1 到 10000 的连续结构和原电梯，仅表中四层布置活动内容。准备器使用同一原 `HospitalFactory._add_facility`，在初始合法已建布局边界为家属增加 8 / 16 / 32 个公共 FUR09 座位。候选仅限1楼下方 `y=90` 公共走廊的39个间隔位置，入口附近留空。原 `BuildService._facility_position` 独立校验定义、研究、公共归属、拥有地、实际身体、设施、连接器、适配预约、垃圾及门口；等候格另验公共归属和实际占地，原到场所有者再验完整路线。此输入不用于证明建造提交或全院建造安全流程，不能删除原道具腾位置。
+原 `tests/fixtures/hospital_population.gd` 的 64 间房、128 个服务对象和 1200 件 FUR18 道具全部保留。高楼保留从 1 到 10000 的连续结构和原电梯，仅表中四层布置活动内容。准备器使用同一原 `HospitalFactory._add_facility`，在初始合法已建布局边界为家属增加 8 / 16 / 32 个公共 FUR09 座位。候选仅限1楼下方 `y=90` 公共走廊的39个间隔位置，入口附近留空。原 `BuildService._facility_position` 独立校验定义、研究、公共归属、拥有地、实际身体、设施、连接器、适配预约、垃圾及门口；等候格另验公共归属和实际占地，原到场所有者再验完整路线。此输入不用于证明建造提交或全院建造安全流程，不能删除原道具腾位置。
 
 原诊断 Fixture 的 `bench_visitor_*` 没有到访记录和业务所有者，不能计为正式访客。准备器只移除确认无员工、就诊、家属、移动及 VisitorStay 所有者的这些占位 Actor，保留患者和员工数量，以需求中的家属档案补足原 5% 组成。家属属于原 `HospitalVisitors` 的 `companion` profile：必须关联实际 Visit，`relative_of` 指向患者，物种与患者一致，一次就诊最多一名，真实入口有空间，实际公共等候位和路线可达。复用真实步骤来源时，所有原陪诊意图、RNG和待到场请求均保留，仅按原 `(request_tick, id)` 顺序将既有合法请求交给 `_admit`，实际到场达到目标即停。剩余请求保留为后续正常经营负载，manifest记录待到场请求前后数量；不能取消请求锁定人数。原请求不足时拒绝该来源，重新使用尚未执行原步骤的新Fixture初始边界；只有该新边界可指定已知陪诊意图并由原 `_request` 建立请求。原 `_admit` 创建Actor、抽取人格并建立VisitorStay，原流程执行移动、等候和离院。脚本不写VisitorStay，不把家属伪称普通探访者，也不证明随机陪诊概率或扫描周期。
 
@@ -28,28 +28,28 @@
 
 ```powershell
 # 五种基础输入；每种负载独立构造。
-pwsh -File tools/performance/acceptance/fixtures/Prepare-Inputs.ps1 `
+pwsh -File perf-work/tools/acceptance/fixtures/Prepare-Inputs.ps1 `
   -Godot C:/tools/Godot.exe -Project C:/prepared/tool-project `
   -OutputDirectory C:/evidence/formal-inputs -Mode Base
 
 # 首个160可复用同内容、同布局、同人数且已有真实当天冻结计划的来源。
-pwsh -File tools/performance/acceptance/fixtures/Prepare-Inputs.ps1 `
+pwsh -File perf-work/tools/acceptance/fixtures/Prepare-Inputs.ps1 `
   -Godot C:/tools/Godot.exe -Project C:/prepared/tool-project `
   -OutputDirectory C:/evidence/first-160 -Mode Base -CaseId 160four `
   -SourceInput C:/evidence/native/steps.json.after.bin
 
 # 依赖已成功的160four和320four；仅推进真实临床/日界前提，并保留两个原医院。
-pwsh -File tools/performance/acceptance/fixtures/Prepare-Inputs.ps1 `
+pwsh -File perf-work/tools/acceptance/fixtures/Prepare-Inputs.ps1 `
   -Godot C:/tools/Godot.exe -Project C:/prepared/tool-project `
   -OutputDirectory C:/evidence/formal-inputs -Mode Boundaries
 
 # 64/128MiB离线合法历史，单独安排内存、磁盘和时间预算。
-pwsh -File tools/performance/acceptance/fixtures/Prepare-Inputs.ps1 `
+pwsh -File perf-work/tools/acceptance/fixtures/Prepare-Inputs.ps1 `
   -Godot C:/tools/Godot.exe -Project C:/prepared/tool-project `
   -OutputDirectory C:/evidence/formal-inputs -Mode History
 
 # 仅展开配置，不启动游戏；输入和成功manifest缺失或哈希改变即失败。
-pwsh -File tools/performance/acceptance/fixtures/Expand-Scenarios.ps1 `
+pwsh -File perf-work/tools/acceptance/fixtures/Expand-Scenarios.ps1 `
   -InputDirectory C:/evidence/formal-inputs `
   -ScenarioDirectory C:/evidence/formal-scenarios `
   -EvidenceDirectory C:/evidence/formal-captures
@@ -61,7 +61,7 @@ pwsh -File tools/performance/acceptance/fixtures/Expand-Scenarios.ps1 `
 
 ```powershell
 & C:/tools/Godot.exe --headless --path C:/prepared/tool-project `
-  --script res://tools/performance/acceptance/fixtures/prepare_inputs.gd -- `
+  --script res://perf-work/tools/acceptance/fixtures/prepare_inputs.gd -- `
   --case=160four --source-input=C:/evidence/native/steps.json.after.bin `
   --output-dir=C:/evidence/first-160 --maximum-steps=4000 --maximum-real-seconds=1800
 ```
@@ -160,7 +160,7 @@ RESOURCES160使用原view_rebind进行完整当前视图重建，不能称为不
 
 ```powershell
 # 在PowerShell 7会话执行；各目录可不同，只选择当前已生成并成功核验的正式组。
-& ./tools/performance/acceptance/fixtures/Expand-Extra-Scenarios.ps1 `
+& ./perf-work/tools/acceptance/fixtures/Expand-Extra-Scenarios.ps1 `
   -InputDirectory C:/evidence/operation-inputs `
   -BaseInputDirectory C:/evidence/formal-inputs `
   -BoundaryInputDirectory C:/evidence/named-boundaries `
@@ -176,25 +176,25 @@ RESOURCES160使用原view_rebind进行完整当前视图重建，不能称为不
 
 ```powershell
 # 首个稳定性前提；b对应320four，仍须独立合法来源。
-pwsh -File tools/performance/acceptance/fixtures/Prepare-Operations.ps1 `
+pwsh -File perf-work/tools/acceptance/fixtures/Prepare-Operations.ps1 `
   -Godot C:/tools/Godot.exe -Project C:/prepared/tool-project `
   -InputDirectory C:/evidence/formal-inputs -OutputDirectory C:/evidence/operation-inputs `
   -CaseId stability_a
 
 # 原九块5F施工，可能跨日；不在脚本中缩短任何工时。
-pwsh -File tools/performance/acceptance/fixtures/Prepare-Operations.ps1 `
+pwsh -File perf-work/tools/acceptance/fixtures/Prepare-Operations.ps1 `
   -Godot C:/tools/Godot.exe -Project C:/prepared/tool-project `
   -InputDirectory C:/evidence/formal-inputs -OutputDirectory C:/evidence/operation-inputs `
   -CaseId maximum_upper -MaximumSteps 40000 -MaximumRealSeconds 3600
 
 # 原tall640两个最大矩形的独立完整正确性预检，不采集性能。
-pwsh -File tools/performance/acceptance/fixtures/Prepare-Operations.ps1 `
+pwsh -File perf-work/tools/acceptance/fixtures/Prepare-Operations.ps1 `
   -Godot C:/tools/Godot.exe -Project C:/prepared/tool-project `
   -InputDirectory C:/evidence/formal-inputs -OutputDirectory C:/evidence/operation-inputs `
   -CaseId preview_tall
 
 # 展开某一当前可用场景；STABILITY另需已成功生成的stability_b。
-pwsh -File tools/performance/acceptance/fixtures/Expand-Extra-Scenarios.ps1 `
+pwsh -File perf-work/tools/acceptance/fixtures/Expand-Extra-Scenarios.ps1 `
   -InputDirectory C:/evidence/operation-inputs -BaseInputDirectory C:/evidence/formal-inputs `
   -ScenarioDirectory C:/evidence/extra-scenarios -EvidenceDirectory C:/evidence/formal-captures `
   -GroupId STABILITY

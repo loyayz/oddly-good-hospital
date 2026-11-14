@@ -35,10 +35,6 @@
     "related_content": [
       {
         "collection": "vertical_connectors",
-        "definition_id": "VC02"
-      },
-      {
-        "collection": "vertical_connectors",
         "definition_id": "VC03"
       }
     ],

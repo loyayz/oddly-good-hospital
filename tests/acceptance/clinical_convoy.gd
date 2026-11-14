@@ -129,9 +129,9 @@ func _restore_checks(world: WorldState, primary: String) -> Dictionary:
  # The door envelope schema is checked before geometry is reconstructed.
  # A fabricated malformed envelope must not crash restore, irrespective of
  # whether this particular mid-route frame has reached an expanded door.
- for probe: Variant in [[],{}, {"size":1}, {"size":1,"height":0}, {"size":1.5,"height":2}, {"size":1,"height":INF}, {"size":1,"height":2,"extra":true}]:
+ for probe: Variant in [[],{},0,-1,1.5,INF,"1"]:
   var altered: WorldState=WorldState.new(original.duplicate(true))
-  altered.facts.adaptations["invalid_convoy_door"]={"kind":"door","owner_id":primary,"actor_id":primary,"floor_id":1,"staff_ids":[],"regions":[],"span":1,"clear_height_m":2.0,"clear_width_m":1.5,"convoy_envelope":probe}
+  altered.facts.adaptations["invalid_convoy_door"]={"kind":"door","owner_id":primary,"actor_id":primary,"floor_id":1,"staff_ids":[],"regions":[],"span":1,"clear_width_m":1.5,"convoy_size":probe}
   var error: String=altered._validate_shapes()
   outcomes["door_"+str(outcomes.size())]=error
   passed=passed and error=="门展开队列包络无效"

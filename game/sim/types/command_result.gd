@@ -19,5 +19,5 @@ func to_record() -> Dictionary:
 
 static func from_record(record: Dictionary) -> CommandResult:
 	var changed: Array[String] = []
-	changed.assign(record.get("changed_ids",[]))
-	return CommandResult.new(record.accepted,str(record.get("code","applied" if record.accepted else "rejected")),str(record.get("reason","")),changed,int(record.get("new_revision",0)))
+	changed.assign(record.changed_ids)
+	return CommandResult.new(record.accepted,str(record.code),str(record.reason),changed,int(record.new_revision))

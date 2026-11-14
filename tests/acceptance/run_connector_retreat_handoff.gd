@@ -1,49 +1,161 @@
 extends SceneTree
-func _initialize() -> void: call_deferred("_run")
-func _save(path: String, value: Variant) -> void:
-	var f:=FileAccess.open(path,FileAccess.WRITE);f.store_var(value,false);f.close()
+
+const SpaceCases = preload("res://tests/acceptance/space.gd")
+
+class ContactRecorder extends HospitalMovement:
+	var contact_count: int = 0
+
+	func _local_collision(world: WorldState, actor: Dictionary, movement: Dictionary, contact: MotionResult) -> void:
+		if actor.id=="walker" and contact.blocker_actor_ids.has("waiting"):
+			contact_count += 1
+		super._local_collision(world,actor,movement,contact)
+
+var suite = SpaceCases.new()
+
+func _initialize() -> void:
+	call_deferred("_run")
+
 func _run() -> void:
-	var args:=OS.get_cmdline_user_args();var out: String=args[1]
-	var f:=FileAccess.open(args[2],FileAccess.READ);var facts: Dictionary=f.get_var(false);f.close()
-	var world:=WorldState.new(facts);var content:=HospitalContent.new();var sim:=HospitalSimulation.new(world,content)
-	var exact: bool=world.freeze()==facts
-	var original_position: Dictionary=world.facts.actors.maintenance_contractor_00000276.location.duplicate(true)
-	var original: Dictionary=world.facts.moves.maintenance_contractor_00000276.duplicate(true)
-	var before226: Dictionary=world.facts.moves.maintenance_contractor_00000226.duplicate(true)
-	_save(out+"/preWorld.bin",facts)
-	var rows: Array=[];var events: Array=[];var checks: Dictionary={"cold_input_exact":exact,"restore_equal":true,"owners_preserved":true,"step_budget":true}
-	var restored: HospitalSimulation=null;var cold: WorldState=null
-	for n: int in range(80):
-		var positions: Dictionary={}
-		for id: String in ["maintenance_contractor_00000226","maintenance_contractor_00000276"]:positions[id]=world.facts.actors[id].location.duplicate(true)
-		var tick: TickResult=sim.step();var ordered: Array=[]
-		for e: SimEvent in tick.facts:ordered.append(e.to_record())
-		events.append(ordered)
-		var move: Dictionary=world.facts.moves.get("maintenance_contractor_00000276",{})
-		for key: String in ["request_sequence","owner_job_id","target_floor","target_cell"]:
-			if move.get(key)!=original.get(key):checks.owners_preserved=false
-		for id: String in positions:
-			var now: Dictionary=world.facts.actors[id].location
-			if now.kind=="floor" and positions[id].kind=="floor" and now.floor_id==positions[id].floor_id:
-				if ConvoyTrail.point(now.cell).distance_to(ConvoyTrail.point(positions[id].cell))>0.2001:checks.step_budget=false
-		rows.append({"tick":world.sim_tick,"actor226":world.facts.actors.maintenance_contractor_00000226.duplicate(true),"actor276":world.facts.actors.maintenance_contractor_00000276.duplicate(true),"move226":world.facts.moves.maintenance_contractor_00000226.duplicate(true),"move276":move.duplicate(true),"lift":world.facts.connectors.benchmark_lift.duplicate(true)})
-		if n==0:
-			var saved: Dictionary=world.freeze();_save(out+"/handoff.bin",saved)
-			checks.waypoint_issued=move.has("route_waypoint") or move.get("route_pending",false)
-			checks.original_continuation=move.get("route_waypoint",{}).get("continuation",[])==original.path.slice(int(original.cursor))
-			checks.retreat_intent_preserved=world.facts.moves.maintenance_contractor_00000226.get("local_move",{})==before226.local_move
-			cold=WorldState.new(saved);restored=HospitalSimulation.new(cold,content)
-			checks.restore_equal=checks.restore_equal and cold.freeze()==saved
-		else:
-			var ct: TickResult=restored.step();var ce: Array=[]
-			for e: SimEvent in ct.facts:ce.append(e.to_record())
-			checks.restore_equal=checks.restore_equal and cold.freeze()==world.freeze() and ce==ordered
-		if world.facts.connectors.benchmark_lift.get("trip_sequence",-1)!=65 and ConvoyTrail.point(world.facts.actors.maintenance_contractor_00000226.location.get("cell",[86.4,44])).distance_to(Vector2(86.3999938964844,44))>1.0:break
-	checks.trip65_cleared=world.facts.connectors.benchmark_lift.get("trip_sequence",-1)!=65
-	checks.worker276_moved=world.facts.actors.maintenance_contractor_00000276.location!=original_position
-	_save(out+"/final.bin",world.freeze());_save(out+"/events.bin",events);_save(out+"/frames.bin",rows)
-	var passed: bool=true
-	for value: Variant in checks.values():passed=passed and bool(value)
-	f=FileAccess.open(out+"/result.json",FileAccess.WRITE);f.store_string(JSON.stringify({"passed":passed,"checks":checks,"steps":rows.size(),"tick":world.sim_tick,"last":rows[-1]},"\t"));f.close()
-	sim.dispose();if restored!=null:restored.dispose()
-	quit(0 if passed else 1)
+	suite.content = HospitalContent.new()
+	var rows: Array = [_case(false),_case(true),_occupied_approach()]
+	var ok: bool = rows.all(func(row: Dictionary) -> bool: return row.ok)
+	var report: Dictionary = {"ok":ok,"rows":rows}
+	var args: PackedStringArray = OS.get_cmdline_user_args()
+	if not args.is_empty():
+		FileAccess.open(args[0],FileAccess.WRITE).store_string(JSON.stringify(report,"\t"))
+	print(JSON.stringify(report))
+	quit(0 if ok else 1)
+
+func _case(queued: bool) -> Dictionary:
+	var sim: HospitalSimulation = suite._transit_fixture() if queued else suite._fixture()
+	var world: WorldState = sim.world
+	var recorder := ContactRecorder.new(sim.space)
+	sim.space.movement = recorder
+	var wait_position := Vector2(44,82)
+	var lift: Dictionary = {}
+	if queued:
+		lift = _hold_lift_above(sim)
+		wait_position = LiftLandingQueue.queue_edge(sim.space,lift,1)+Vector2.DOWN
+	suite._add_actor(sim,"waiting","core:S49",[wait_position.x,wait_position.y])
+	if queued:
+		var request: String = sim.space.request_move(world,"waiting",2,[46,84])
+		if not request.is_empty():
+			sim.dispose()
+			return {"ok":false,"case":"queued","request":request}
+		for tick: int in 60:
+			suite._movement_tick(sim)
+			if sim.space.lift_landings.queued("waiting") and HospitalTransit.waiting(world,world.facts.moves.waiting): break
+		if not sim.space.lift_landings.queued("waiting") or not HospitalTransit.waiting(world,world.facts.moves.waiting):
+			var movement: Dictionary = world.facts.moves.waiting.duplicate(true)
+			sim.dispose()
+			return {"ok":false,"case":"queued","reason":"No stationary elevator queue entry","movement":movement}
+
+	var stationary: Dictionary = world.facts.actors.waiting.duplicate(true)
+	var stationary_move: Dictionary = world.facts.moves.get("waiting",{}).duplicate(true)
+	var queue_order: Dictionary = lift.get("landing_queues",{}).duplicate(true)
+	var waiting_cell: Array = stationary.location.cell
+	var start: Array = [float(waiting_cell[0])-0.6,waiting_cell[1]]
+	var goal: Array = [floorf(start[0])-1.0,start[1]]
+	suite._add_actor(sim,"walker","core:S49",start)
+	var walker: Dictionary = world.facts.actors.walker
+	# Legal pre-contact input for an existing one-cell retreat. The blocking
+	# body and the following return to the original goal use real movement.
+	var sequence: int = int(world.facts.get("move_request_next",0))+1
+	world.facts["move_request_next"] = sequence
+	world.facts.moves["walker"] = {
+		"actor_id":"walker","path":[_point(goal)],"cursor":0,
+		"travelled":[_point(start)],"blocked_since":-1,
+		"request_sequence":sequence,"target_floor":1,"target_cell":goal,
+		"local_move":{"origin":start.duplicate(),"target":_point([start[0]+1.0,start[1]]),"retreat":true},
+	}
+	var initial: String = world.validate(suite.content)
+	var stationary_unchanged: bool = true
+	var order_unchanged: bool = true
+	var safe_steps: bool = true
+	for tick: int in 100:
+		var before: Vector2 = ConvoyTrail.point(walker.location.cell)
+		suite._movement_tick(sim)
+		var movement: Dictionary = world.facts.moves.get("walker",{})
+		stationary_unchanged = stationary_unchanged and world.facts.actors.waiting==stationary and world.facts.moves.get("waiting",{})==stationary_move
+		stationary_unchanged = stationary_unchanged and lift.get("landing_queues",{})==queue_order
+		order_unchanged = order_unchanged and (movement.is_empty() or movement.request_sequence==sequence and movement.target_cell==goal)
+		var after: Vector2 = ConvoyTrail.point(walker.location.cell)
+		safe_steps = safe_steps and before.distance_to(after)<=sim.space.walking_speed(walker)*WorldState.TICK_SECONDS+0.0001
+		safe_steps = safe_steps and not sim.space.body_rectangle(walker).intersects(sim.space.body_rectangle(world.facts.actors.waiting),false)
+		if movement.is_empty(): break
+	var arrived: bool = not world.facts.moves.has("walker") and sim.space.at(world,"walker",1,goal)
+	var final: String = world.validate(suite.content)
+	var checks: Dictionary = {
+		"legal_input":initial.is_empty(),"actual_retreat_contact":recorder.contact_count>0,
+		"stationary_body_and_journey_unchanged":stationary_unchanged,"original_goal_and_order":order_unchanged,
+		"safe_steps":safe_steps,"walker_reaches_goal":arrived,"legal_final":final.is_empty(),
+	}
+	var result: Dictionary = {
+		"ok":not checks.values().has(false),"case":"queued" if queued else "standing","checks":checks,
+		"initial_validation":initial,"final_validation":final,"contacts":recorder.contact_count,
+		"walker":walker.duplicate(true),"waiting_before":stationary,"waiting_after":world.facts.actors.waiting.duplicate(true),
+	}
+	sim.dispose()
+	return result
+
+func _occupied_approach() -> Dictionary:
+	var sim: HospitalSimulation = suite._transit_fixture()
+	var world: WorldState = sim.world
+	var recorder := ContactRecorder.new(sim.space)
+	sim.space.movement = recorder
+	var lift: Dictionary = _hold_lift_above(sim)
+	var approach: Vector2 = ConvoyTrail.point(lift.anchor)+Vector2(8,4)
+	var target: Array = [approach.x,approach.y]
+	var start: Array = [approach.x-0.6,approach.y]
+	suite._add_actor(sim,"waiting","core:S49",target)
+	suite._add_actor(sim,"walker","core:S49",start)
+	# A standing body occupies the floor leg's end. Contact must never
+	# become queue arrival before the walker actually completes that leg.
+	var ride: Dictionary = {"kind":"connector","connector_id":lift.id,"from":1,"to":2}
+	world.facts["move_request_next"] = 1
+	world.facts.moves["walker"] = {
+		"actor_id":"walker","path":[_point(target),ride],"cursor":0,
+		"travelled":[_point(start)],"blocked_since":-1,"request_sequence":1,
+		"target_floor":2,"target_cell":[46,84],
+		"local_move":{"origin":start.duplicate(),"target":_point(target),"rejoin":{"index":0,"cell":target.duplicate()}},
+	}
+	var stationary: Dictionary = world.facts.actors.waiting.duplicate(true)
+	var initial: String = world.validate(suite.content)
+	suite._movement_tick(sim)
+	var made_contact: bool = recorder.contact_count==1
+	var no_admission_on_contact: bool=true
+	for tick: int in 15:
+		no_admission_on_contact=no_admission_on_contact and not sim.space.lift_landings.queued("walker") and world.facts.actors.waiting==stationary
+		suite._movement_tick(sim)
+	var clears: String=sim.space.request_floor_move(world,"waiting",1,[approach.x+4.0,approach.y])
+	for tick: int in 240:
+		if sim.space.lift_landings.queued("walker"): break
+		suite._movement_tick(sim)
+	var movement: Dictionary = world.facts.moves.get("walker",{})
+	var line: Array = lift.landing_queues.get("1:1",[])
+	var point: Dictionary = LiftLandingQueue._queue_points(sim.space,world,lift,1,1,line).get("walker",{})
+	var final: String = world.validate(suite.content)
+	var checks: Dictionary = {
+		"legal_input":initial.is_empty(),"actual_contact":made_contact,
+		"no_admission_until_the_route_finishes":no_admission_on_contact,"blocker_walks_clear":clears.is_empty() and not world.facts.moves.has("waiting"),
+		"joins_at_real_position":not point.is_empty() and sim.space.at(world,"walker",1,point.cell),
+		"original_ride_and_request":HospitalTransit.journey(movement)==ride and not movement.has("local_move") and movement.get("request_sequence")==1 and movement.get("target_floor")==2 and movement.get("target_cell")==[46,84],
+		"legal_final":final.is_empty(),
+	}
+	var result: Dictionary = {"case":"occupied_approach","ok":not checks.values().has(false),"checks":checks,
+		"initial_validation":initial,"final_validation":final,"move":movement.duplicate(true),"walker":world.facts.actors.walker.location.duplicate(),"lift_floor":lift.floor_id}
+	sim.dispose()
+	return result
+
+func _hold_lift_above(sim: HospitalSimulation) -> Dictionary:
+	const START_FLOOR: int = 20
+	var connector_id: String = suite._connection(sim)
+	suite._history_height(sim,START_FLOOR)
+	for floor_id: int in range(3,START_FLOOR+1):
+		suite._command(sim,"connector_extend",{"connection_id":connector_id,"floor_id":floor_id})
+	var lift: Dictionary = sim.world.facts.connectors[connector_id]
+	lift.floor_id=START_FLOOR
+	return lift
+
+func _point(cell: Array) -> Dictionary:
+	return {"kind":"floor","floor_id":1,"cell":cell.duplicate()}

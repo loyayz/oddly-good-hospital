@@ -9,7 +9,7 @@ class FullReservationSpace extends HospitalSpace:
 			var reservation: Dictionary = world.facts.adaptations[id]
 			# A nursing bed's real body blocks passage; its extra work
 			# posts remain placement/use claims. Keep the full-scan oracle.
-			var soft_bed: bool = reservation.kind=="facility" and world.facts.facilities.get(reservation.get("facility_id",""),{}).get("definition_id","")=="EQ05"
+			var soft_bed: bool = reservation.kind=="facility" and world.facts.facilities.get(reservation.get("facility_id",""),{}).get("definition_id","")=="core:EQ05"
 			for ordinal: int in reservation.regions.size():
 				var area: Array = reservation.regions[ordinal]
 				result.append({"reservation":reservation,"reservation_id":id,"rect":Rect2(float(area[0]),float(area[1]),float(area[2]),float(area[3])),"blocks_passage":ordinal==0 or not soft_bed})
@@ -24,7 +24,6 @@ func _dispose(builder: RefCounted) -> void:
 	for simulation: HospitalSimulation in builder._live: simulation.dispose()
 
 func run_indices(content: HospitalContent) -> Dictionary:
-	var started: int = Time.get_ticks_usec()
 	var builder: RefCounted = _builder(content)
 	var f: Dictionary = builder._new("可重建运营观察索引")
 	var world: WorldState = f.w
@@ -38,6 +37,11 @@ func run_indices(content: HospitalContent) -> Dictionary:
 	records.first.consumed = false
 	world.fact_record_changed("boundary","first")
 	checks.rewrite_reenters = world.pending_fact_ids("a","boundary",records)==["first"]
+	var removed_records: Dictionary = {"released":{"state":"working"}}
+	world.pending_fact_ids("release","erasure",removed_records)
+	removed_records.erase("released")
+	world.fact_record_changed("erasure","released")
+	checks.erasure_published_once = world.pending_fact_ids("release","erasure",removed_records)==["released"] and world.pending_fact_ids("release","erasure",removed_records).is_empty()
 	var replaced: Dictionary = {"replacement":{"consumed":false},"other":{"consumed":false}}
 	checks.same_count_replacement = world.pending_fact_ids("a","boundary",replaced)==["replacement","other"]
 	checks.observation_readonly = world.freeze()==before
@@ -49,17 +53,19 @@ func run_indices(content: HospitalContent) -> Dictionary:
 	checks.live_owner_isolation = world.pending_fact_ids("owned_first","owned",records,first_owner)==["first","second"] and world.pending_fact_ids("owned_second","owned",records,second_owner)==["first","second"]
 	first_owner = null
 	world.fact_record_changed("owned","first")
+	world.finish_visits()
 	checks.dead_owner_pruned = world._pending_sources.size()==observer_count+1 and world.pending_fact_ids("owned_second","owned",records,second_owner)==["first"]
 	second_owner = null
 	world.fact_record_changed("owned","first")
+	world.finish_visits()
 	checks.all_owned_observers_released = world._pending_sources.size()==observer_count
 	var finance: FinanceService = f.s.services.finance
 	checks.base_operating_rate = finance.operating_rate(world)==800
-	var placed: bool = builder._place(f,"indexed_seat","FUR05",[42,80])
+	var placed: bool = builder._place(f,"indexed_seat","core:FUR05",[42,80])
 	checks.formal_build_rate = placed and finance.operating_rate(world)==960 and finance.operating_rate(world)==960
 	var stored: CommandResult = builder._command(f,"build_store",{"target_id":"indexed_seat"})
 	checks.formal_inventory_rate = stored.accepted and finance.operating_rate(world)==800
-	var ordered: CommandResult = builder._command(f,"renovation_order",{"material_id":"MAT01","floor_id":1,"units":[{"cell":[44,80]}],"allow_waiting":true})
+	var ordered: CommandResult = builder._command(f,"renovation_order",{"material_id":"core:MAT01","floor_id":1,"units":[{"cell":[44,80]}],"allow_waiting":true})
 	if not ordered.accepted:
 		_dispose(builder)
 		return {"ok":false,"details":{"setup":ordered.reason,"checks":checks}}
@@ -85,7 +91,7 @@ func run_indices(content: HospitalContent) -> Dictionary:
 	checks.terminal_retained = cancelled.accepted and world.active_operation_ids("environment","orders",["completed","cancelled"]).is_empty() and world.facts.environment.orders.has(order_id)
 	var restored_f: Dictionary = builder._restore(f)
 	checks.terminal_restore = restored_f.w.active_operation_ids("environment","orders",["completed","cancelled"]).is_empty() and restored_f.w.ledger_owner_ids([unit_id])==owned and restored_f.s.services.finance.operating_rate(restored_f.w)==800
-	var chairs: bool = builder._place(f,"remodel_seat_a","FUR05",[46,80]) and builder._place(f,"remodel_seat_b","FUR05",[50,80])
+	var chairs: bool = builder._place(f,"remodel_seat_a","core:FUR05",[46,80]) and builder._place(f,"remodel_seat_b","core:FUR05",[50,80])
 	var first: CommandResult = builder._command(f,"remodel_prepare",{"commands":[{"kind":"build_move","target_id":"remodel_seat_a","floor_id":1,"cell":[46,84]}]})
 	var second: CommandResult = builder._command(f,"remodel_prepare",{"commands":[{"kind":"build_move","target_id":"remodel_seat_b","floor_id":1,"cell":[50,84]}]})
 	checks.remodel_setup = chairs and first.accepted and second.accepted
@@ -100,7 +106,7 @@ func run_indices(content: HospitalContent) -> Dictionary:
 		var release: CommandResult = builder._command(f,"remodel_cancel",{"order_id":first_id})
 		checks.cancel_invalidates_members = release.accepted and not HospitalRemodel.blocked(world,"remodel_seat_a") and HospitalRemodel.blocked(world,"remodel_seat_b") and world.facts.remodels.has(first_id)
 	_dispose(builder)
-	return {"ok":not checks.values().has(false),"details":{"checks":checks,"validation":valid,"elapsed_including_fixture_us":Time.get_ticks_usec()-started}}
+	return {"ok":not checks.values().has(false),"details":{"checks":checks,"validation":valid}}
 
 func run_routes(content: HospitalContent) -> Dictionary:
 	var builder: RefCounted = _builder(content)
@@ -111,8 +117,9 @@ func run_routes(content: HospitalContent) -> Dictionary:
 	f.w.facts.actors.route_blocker.location.floor_id = 2
 	f.w.facts.floors.overrides["2"] = {"plots":[[1,2]],"blocked":[],"doors":[],"paths":[]}
 	f.w.facts.floors.completed_top_floor[HospitalSpace.plot_key([1,2])] = 2
-	f.w.facts.floors.height_intervals.append({"first":2,"last":2,"height_m":float(content.balance.floors.clear_height_m)})
-	f.w.facts.connectors.query_lift = {"id":"query_lift","definition_id":"VC02","first_floor":1,"last_floor":2,"cell":[50,82],"footprint":[4,4],"rotation":0,"anchor":[51,86],"repair_cell":[49,83],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"ticket_next":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
+
+	f.w.facts.connectors.query_lift = {"id":"query_lift","definition_id":"core:VC03","first_floor":1,"last_floor":2,"cell":[50,79],"footprint":[7,7],"rotation":0,"anchor":[50,86],"repair_cell":[57,86],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
+	LiftController.initialize(f.w.facts.connectors.query_lift)
 	var base: Dictionary = f.w.freeze()
 	var results: Array = []
 	var passed: bool = true
@@ -122,7 +129,7 @@ func run_routes(content: HospitalContent) -> Dictionary:
 		if condition=="fractional": world.facts.actors.route_cleaner.location.cell = [40.25,80.0]
 		if condition in ["reservation","authorized"]:
 			# A legal reservation boundary, not fabricated movement or work.
-			HospitalFactory._add_facility(world,{"id":"query_support","definition_id":"FUR05","anchor":[55,81],"size":content.facility_definition("FUR05").footprint,"room_id":null},content)
+			HospitalFactory._add_facility(world,{"id":"query_support","definition_id":"core:FUR05","anchor":[55,81],"size":content.facility_definition("core:FUR05").footprint,"room_id":null},content)
 			var facility: Dictionary = world.facts.facilities.query_support
 			facility.floor_id = 2
 			world.facts.adaptations.query_support = {"kind":"facility","facility_id":"query_support","owner_id":"route_blocker","actor_id":"route_blocker","staff_ids":["route_cleaner"] if condition=="authorized" else [],"floor_id":2,"regions":[[55,81,3,3]],"footprint":facility.footprint.duplicate(),"patient_cell":facility.patient_cell.duplicate(),"operator_cells":facility.operator_cells.duplicate(true),"repair_cell":facility.repair_cell.duplicate()}
@@ -192,24 +199,16 @@ func run_routes(content: HospitalContent) -> Dictionary:
 func run_spawns(content: HospitalContent) -> Dictionary:
 	var builder: RefCounted = _builder(content)
 	var f: Dictionary = builder._new("地污来源完整占用边界")
-	var placed: bool = builder._place(f,"ground_chair","FUR05",[42,80]) and builder._place(f,"ground_bin","FUR18",[50,80])
+	var placed: bool = builder._place(f,"ground_chair","core:FUR05",[42,80]) and builder._place(f,"ground_bin","core:FUR18",[50,80])
 	var environment: HospitalEnvironment = f.s.services.environment
 	var before: Dictionary = f.w.freeze()
 	var checked: int = 0
 	var equal: bool = placed
-	var started: int = Time.get_ticks_usec()
 	var view: Dictionary = environment._ground_spawn_view(f.w,1)
-	var view_build_us: int = Time.get_ticks_usec()-started
-	var indexed_us: int = 0
-	var full_us: int = 0
 	for x: int in range(38,55):
 		for y: int in range(76,87):
-			started = Time.get_ticks_usec()
 			var indexed: bool = environment._ground_spawn_legal(f.w,1,[x,y],view)
-			indexed_us += Time.get_ticks_usec()-started
-			started = Time.get_ticks_usec()
 			var full: bool = _ground_full(f.w,f.s.space,1,[x,y])
-			full_us += Time.get_ticks_usec()-started
 			equal = equal and indexed==full
 			checked += 1
 	equal = equal and f.w.freeze()==before
@@ -218,12 +217,12 @@ func run_spawns(content: HospitalContent) -> Dictionary:
 		for y: int in range(76,85):
 			if _ground_full(f.w,f.s.space,1,[x,y]): candidates.append({"cell":[x,y],"distance":absi(x-42)+absi(y-80)})
 	candidates.sort_custom(func(a: Dictionary,b: Dictionary) -> bool: return a.distance<b.distance if a.distance!=b.distance else (a.cell[0]<b.cell[0] if a.cell[0]!=b.cell[0] else a.cell[1]<b.cell[1]))
-	var id: String = environment.spawn_dirt(f.w,"CL01","ground_source","ground_source:scatter",1,[42,80])
+	var id: String = environment.spawn_dirt(f.w,"core:CL01","ground_source","ground_source:scatter",1,[42,80])
 	equal = equal and not id.is_empty() and not candidates.is_empty() and f.w.facts.environment.dirt[id].cell==candidates[0].cell
-	var duplicate: String = environment.spawn_dirt(f.w,"CL01","ground_source","ground_source:scatter",1,[42,80])
+	var duplicate: String = environment.spawn_dirt(f.w,"core:CL01","ground_source","ground_source:scatter",1,[42,80])
 	equal = equal and duplicate==id and f.w.facts.environment.dirt.size()==1
 	_dispose(builder)
-	return {"ok":equal,"details":{"checked_cells":checked,"view_build_us":view_build_us,"indexed_cell_query_us":indexed_us,"full_cell_query_us":full_us,"full_occupancy_and_nearest_tie_order_equal":equal}}
+	return {"ok":equal,"details":{"checked_cells":checked,"full_occupancy_and_nearest_tie_order_equal":equal}}
 
 func _ground_full(world: WorldState, space: HospitalSpace, floor_id: int, cell: Array) -> bool:
 	if not space.owned(world,floor_id,Vector2i(int(cell[0]),int(cell[1]))): return false

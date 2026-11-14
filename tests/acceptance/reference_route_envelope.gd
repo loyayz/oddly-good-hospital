@@ -1,9 +1,9 @@
 extends RefCounted
 
-const SMALL: String = "B_S06_D04_M04"
-const WIDE_TURN: String = "B_S11_D07_M07"
-const TALL: String = "B_S08_D04_M04"
-const HUMAN: String = "B_S49_D23_M23"
+const SMALL: String = "core:B_S06_D04_M04"
+const WIDE_TURN: String = "core:B_S11_D07_M07"
+const TALL: String = "core:B_S08_D04_M04"
+const HUMAN: String = "core:B_S49_D23_M23"
 const PATIENT: String = "reference_patient"
 const ESCORT: String = "reference_escort"
 const START: Array = [45,72]
@@ -42,9 +42,9 @@ func run_case(t, database: HospitalContent) -> void:
 		{"name":"primary_binding","inputs":[small,large],"expected":[true,false]},
 		{"name":"member_binding","inputs":[small_escort,large_escort],"expected":[true,false]},
 		{"name":"front_back_spacing","inputs":[nearby,distant],"expected":[true,true]},
-		{"name":"primary_height","inputs":[short_primary,tall_primary],"expected":[true,false]},
-		{"name":"member_height","inputs":[short_member,tall_member],"expected":[true,false]},
-		{"name":"single_posture","inputs":[single_lying,single_standing],"expected":[true,false]}]
+		{"name":"primary_height","inputs":[short_primary,tall_primary],"expected":[true,true]},
+		{"name":"member_height","inputs":[short_member,tall_member],"expected":[true,true]},
+		{"name":"single_posture","inputs":[single_lying,single_standing],"expected":[true,true]}]
 	var correct: bool = true
 	var observations: Array = []
 	for scenario: Dictionary in scenarios:
@@ -128,10 +128,7 @@ func _world(input: Dictionary) -> WorldState:
 		cell[1] -= float(input.get("extra_spacing",0.0))
 		world.facts.actors[ESCORT].location.cell = cell
 	if input.get("floor_leg",false):
-		# A prospective floor leg is also queried before a transit passenger has
-		# arrived. Actors remain on the legal high-ceiling source floor; nobody
-		# is placed standing inside the three-metre destination ceiling.
-		world.facts.floors.height_intervals.append({"first":2,"last":2,"height_m":3.0})
+		# A prospective query uses the owned destination floor.
 		world.facts.floors.overrides["2"] = {"plots":[[1,2]],"blocked":[],"doors":[],"paths":[]}
 	world.touch()
 	return world

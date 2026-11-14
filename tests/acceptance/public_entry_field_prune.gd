@@ -33,6 +33,7 @@ class NavigationProbe extends HospitalNavigation:
 class OutsideActual extends ActualAreas:
 	func _entry_geometry_view(world: WorldState, actor: Dictionary, area: Dictionary) -> Dictionary:
 		var result: Dictionary = super._entry_geometry_view(world,actor,area).duplicate()
+		if not area.has("cells"): return result
 		# This test explicitly consumes the complete safety candidate set.
 		_prepare_order_geometry(result)
 		result.cells = result.cells.duplicate()
@@ -45,6 +46,7 @@ class OutsideActual extends ActualAreas:
 class OutsideBaseline extends BaselineAreas:
 	func _entry_geometry_view(world: WorldState, actor: Dictionary, area: Dictionary) -> Dictionary:
 		var result: Dictionary = super._entry_geometry_view(world,actor,area).duplicate()
+		if not area.has("cells"): return result
 		# This test explicitly consumes the complete safety candidate set.
 		_prepare_order_geometry(result)
 		result.cells = result.cells.duplicate()

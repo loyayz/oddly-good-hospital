@@ -13,26 +13,14 @@ func _init(database: HospitalContent, geometry: HospitalSpace) -> void:
 	content = database
 	space = geometry
 
-func ensure(world: WorldState) -> void:
+func ensure(world: WorldState, staff_ids: Array = []) -> void:
 	if not world.facts.has("staff_schedule"):
 		world.facts.staff_schedule = {"day":world.sim_tick/WorldState.TICKS_PER_DAY,"handoffs":{},"applications":{}}
-	for staff: Dictionary in world.facts.staff.values():
+	for id: String in (world.ids("staff") if staff_ids.is_empty() else staff_ids):
+		var staff: Dictionary = world.facts.staff[id]
 		if not staff.has("schedule"):
-			if staff.get("shifts") is Array:
-				var migrated: Array = []
-				for source_value: Variant in staff.shifts:
-					if not source_value is Dictionary:
-						migrated.append(source_value)
-						continue
-					var source: Dictionary = source_value
-					var pools: Variant = source.get("pools",source.get("pool",[]))
-					if pools is Array:
-						pools = pools.duplicate(true)
-					migrated.append({"kind":source.get("kind",""),"pools":pools,"locked":false})
-				staff.schedule = migrated
-			else:
-				var duty: String = "outpatient" if staff.role=="doctor" else "work"
-				staff.schedule = [{"kind":duty,"pools":[],"locked":false},{"kind":duty,"pools":[],"locked":false},{"kind":"rest","pools":[],"locked":false}]
+			var duty: String = "outpatient" if staff.role=="doctor" else "work"
+			staff.schedule = [{"kind":duty,"pools":[],"locked":false},{"kind":duty,"pools":[],"locked":false},{"kind":"rest","pools":[],"locked":false}]
 		for key: String in STAFF_DEFAULTS:
 			if not staff.has(key): staff[key] = STAFF_DEFAULTS[key]
 		if not staff.has("schedule_overrides"): staff.schedule_overrides = {}
@@ -40,7 +28,6 @@ func ensure(world: WorldState) -> void:
 		if not staff.has("schedule_day"): staff.schedule_day = world.sim_tick/WorldState.TICKS_PER_DAY
 
 func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandResult:
-	ensure(world)
 	if kind=="apply_schedule":
 		return _apply(world,payload)
 	var staff_id: String = str(payload.get("staff_id",""))
@@ -52,6 +39,7 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 		if slot<0 or slot>=int(content.balance.schedule.shifts_per_day):
 			return _result(world,false,"invalid_shift","班次无效")
 		staff.schedule[slot].locked = bool(payload.get("locked",true))
+		world.fact_record_changed("staff_availability",str(staff.id))
 		return _result(world,true,"applied","",[staff_id])
 	if kind=="plan_leave":
 		var days: int = int(payload.get("days",1))
@@ -77,43 +65,49 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 	return _result(world,false,"unknown_command","未知排班命令")
 
 func boundaries(world: WorldState) -> void:
-	ensure(world)
 	_worked.clear()
 	var fatigue_limit: float = float(content.balance.wellbeing.fatigue_stop_new_work)
 	var shifts_per_day: int = int(content.balance.schedule.shifts_per_day)
 	var day: int = world.sim_tick/WorldState.TICKS_PER_DAY
 	var slot: int = shift_index(world)
 	world.facts.staff_schedule.day = day
+	var slot_key: String = str(slot)
 	var busy: Dictionary = Development.busy_view(world)
 	for staff_id: String in world.ids("staff"):
 		var staff: Dictionary = world.facts.staff[staff_id]
 		if staff.get("departed",false):
-			staff.on_shift = false
-			staff.block_new_work = true
+			if staff.on_shift or not staff.block_new_work:
+				staff.on_shift = false
+				staff.block_new_work = true
+				world.fact_record_changed("staff_availability",staff_id)
 			continue
-		_roll_day(staff,_day_state(world,staff))
-		var schedule: Dictionary = assignment(world,staff_id,slot,day)
-		staff.scheduled_kind = schedule.kind
-		var occupied: bool = Development.safe_busy(world,staff_id,busy)
+		if int(staff.schedule_day)!=day: _roll_day(staff,_day_state(world,staff))
+		var schedule: Dictionary = _assignment(staff,slot,day,slot_key)
+		if staff.scheduled_kind!=schedule.kind:
+			staff.scheduled_kind = schedule.kind
+			world.fact_record_changed("staff_availability",staff_id)
 		var life_phase: String = str(staff.get("life_task",{}).get("phase","idle"))
 		if staff.role=="doctor" and float(staff.fatigue)>=fatigue_limit and staff.leave_plan.is_empty():
 			staff.leave_plan = {"kind":"automatic","state":"planned","requested_start_tick":world.sim_tick,"days":0,"actual_start_tick":-1,"end_tick":-1,"recalled":false}
 		var leave_due: bool = not staff.leave_plan.is_empty() and world.sim_tick>=int(staff.leave_plan.requested_start_tick)
-		var needs_rest: bool = schedule.kind=="rest" or int(staff.rest_debt_ticks)>0 or leave_due
+		var needs_rest: bool = schedule.kind=="rest" or int(staff.rest_debt_ticks)>0 or leave_due or staff.get("dismissal_requested",false)
 		if staff.role=="doctor" and float(staff.fatigue)>=fatigue_limit:
 			needs_rest = true
-		if needs_rest and occupied:
-			staff.block_new_work = true
+		if needs_rest and Development.safe_busy(world,staff_id,busy):
+			if not staff.block_new_work:
+				staff.block_new_work = true
+				world.fact_record_changed("staff_availability",staff_id)
 			staff.schedule_reason = "正在安全交接，完成当前服务后休息"
 			if schedule.kind=="rest":
 				staff.rest_debt_ticks += 1
 				staff.overtime_ticks += 1
 			continue
-		staff.on_shift = not needs_rest
-		staff.block_new_work = needs_rest or life_phase!="idle" or (schedule.kind=="training" and not str(staff.get("training_job_id","")).is_empty()) or not staff.get("base_task",{}).is_empty()
+		var blocked: bool = needs_rest or life_phase!="idle" or (schedule.kind=="training" and not str(staff.get("training_job_id","")).is_empty())
+		if staff.on_shift!=(not needs_rest) or staff.block_new_work!=blocked:
+			staff.on_shift = not needs_rest
+			staff.block_new_work = blocked
+			world.fact_record_changed("staff_availability",staff_id)
 		staff.schedule_reason = "休假等待真实离院" if leave_due else ("补休中" if int(staff.rest_debt_ticks)>0 else ("休息班" if schedule.kind=="rest" else ""))
-		if needs_rest and staff.role=="nurse" and staff.has("base_prepared"):
-			staff.base_prepared = false
 		staff.last_schedule_slot = day*shifts_per_day+slot
 
 func dispatch(world: WorldState) -> void:
@@ -148,9 +142,9 @@ func dispatch(world: WorldState) -> void:
 				if not related_stays[related_ward].has(related.nurse_id): related_stays[related_ward][related.nurse_id] = []
 				if related_stays[related_ward][related.nurse_id].size()<int(content.balance.clinical.beds_per_nurse):
 					related_stays[related_ward][related.nurse_id].append(related_id)
-			for candidate_id: String in world.ids("staff"):
+			for candidate_id: String in world.staff_ids("nurse"):
 				var candidate: Dictionary = world.facts.staff[candidate_id]
-				if candidate.role!="nurse" or not candidate.on_shift or candidate.block_new_work or int(candidate.abilities.get("care",0))<1: continue
+				if not candidate.on_shift or candidate.block_new_work or int(candidate.abilities.get("care",0))<1: continue
 				var assigned: Dictionary=assignment(world,candidate_id,shift_index(world))
 				var candidate_ward: String = str(assigned.pools[0]) if assigned.kind=="work" and not assigned.pools.is_empty() else ""
 				if not nurses_by_ward.has(candidate_ward): nurses_by_ward[candidate_ward] = []
@@ -178,10 +172,14 @@ func dispatch(world: WorldState) -> void:
 				space.grant_facility_access(world,str(world.facts.ward_stays[related_id].bed_id),candidate_id)
 			world.facts.staff_schedule.handoffs[ward_id] = {"id":"handoff_"+ward_id+"_"+str(world.sim_tick),"old_id":old_id,"new_id":candidate_id,"ward_id":ward_id,
 				"stay_ids":stay_ids.duplicate(),"floor_id":layout.floor_id,"cell":position,"remaining_ticks":ceili(float(content.balance.hospital_situations.nursing_handoff_seconds)/WorldState.TICK_SECONDS),"phase":"travel"}
+			world.fact_record_changed("staff_schedule",ward_id)
 			candidate.block_new_work = true
+			world.fact_record_changed("staff_availability",str(candidate.id))
 			break
 	for handoff: Dictionary in world.facts.staff_schedule.handoffs.values():
-		world.facts.staff[handoff.new_id].block_new_work = true
+		if not world.facts.staff[handoff.new_id].block_new_work:
+			world.facts.staff[handoff.new_id].block_new_work = true
+			world.fact_record_changed("staff_availability",str(handoff.new_id))
 		if not space.at(world,handoff.new_id,int(handoff.floor_id),handoff.cell):
 			handoff.phase = "travel"
 			space.request_move(world,handoff.new_id,int(handoff.floor_id),handoff.cell)
@@ -198,7 +196,7 @@ func _handoff_candidate(world: WorldState, stay_ids: Array, staff_id: String) ->
 			var facts: Dictionary = world.facts.duplicate()
 			facts.adaptations = world.facts.adaptations.duplicate()
 			candidate = WorldState.new(facts)
-		candidate.facts.adaptations[bed_id] = reservation.duplicate(true)
+		candidate.put("adaptations",bed_id,reservation.duplicate(true))
 		space.grant_facility_access(candidate,bed_id,staff_id)
 	return candidate
 
@@ -208,6 +206,7 @@ func advance(world: WorldState) -> void:
 		var nurse: Dictionary = world.facts.staff[handoff.new_id]
 		if not nurse.on_shift or nurse.get("life_task",{}).get("phase","idle")!="idle":
 			world.facts.staff_schedule.handoffs.erase(ward_id)
+			world.fact_record_changed("staff_schedule",ward_id)
 			continue
 		if handoff.phase!="working":
 			continue
@@ -218,9 +217,12 @@ func advance(world: WorldState) -> void:
 		for stay_id: String in handoff.stay_ids:
 			if world.facts.ward_stays.has(stay_id) and world.facts.ward_stays[stay_id].nurse_id==handoff.old_id:
 				world.facts.ward_stays[stay_id].nurse_id = handoff.new_id
+				world.fact_record_changed("ward_stays",stay_id)
 		nurse.ward_id = ward_id
 		nurse.block_new_work = false
+		world.fact_record_changed("staff_availability",str(nurse.id))
 		world.facts.staff_schedule.handoffs.erase(ward_id)
+		world.fact_record_changed("staff_schedule",ward_id)
 
 func suggestion(world: WorldState) -> Dictionary:
 	var basis: Dictionary = _basis(world)
@@ -238,7 +240,7 @@ func suggestion(world: WorldState) -> Dictionary:
 				var pools: Array=proposed[slot].pools.duplicate()
 				var kind: String="rest" if slot==rest_slot else "outpatient"
 				if kind=="rest": pools=[]
-				elif not pools.is_empty() and world.facts.rooms.get(str(pools[0]),{}).get("kind","")=="operating_room": kind="surgery"
+				elif not pools.is_empty() and world.facts.rooms.get(str(pools[0]),{}).get("kind","")=="core:operating_room": kind="surgery"
 				proposed[slot] = {"kind":kind,"pools":pools,"locked":false}
 		if _template_error(proposed).is_empty() and _room_template_error(world,staff,proposed).is_empty() and _continuity_error(world,staff,proposed).is_empty() and proposed!=staff.schedule:
 			changes.append({"staff_id":id,"schedule":proposed})
@@ -259,7 +261,7 @@ func room_coverage(world: WorldState, changes: Array = []) -> Array:
 	var result: Array=[]
 	for id: String in world.ids("rooms"):
 		var room: Dictionary=world.facts.rooms[id]
-		if not room.get("structure_valid",true) or not room.kind in ["gp","treatment","operating_room","ward","research"]: continue
+		if not room.get("structure_valid",true) or not room.kind in ["core:gp","core:treatment","core:operating_room","core:ward","core:research"]: continue
 		result.append({"room_id":id,"floor_id":int(room.floor_id),"purpose":room.kind,"open":room.get("open_intent",true),"shifts":assigned.get(id,{})})
 	return result
 
@@ -297,21 +299,21 @@ func coverage(world: WorldState, changes: Array = []) -> Array:
 				if int(staff.abilities.get("surgery",0))>=1: row.nurse_surgery += 1
 			elif row.has(staff.role):
 				row[staff.role] += 1
-		if _has_facility(world,"SE01") and int(row.care)==0:
+		if _has_facility(world,"core:SE01") and int(row.care)==0:
 			row.gaps.append("导诊无排班合资格护士")
-		if _has_facility(world,"SE01") and int(row.care)==1:
+		if _has_facility(world,"core:SE01") and int(row.care)==1:
 			row.gaps.append("导诊与临床护理共用护士，不能同时保证")
-		if _has_facility(world,"EQ01") and int(row.nurse_surgery)==0:
+		if _has_facility(world,"core:EQ01") and int(row.nurse_surgery)==0:
 			row.gaps.append("手术无排班合资格护士")
 		if int(row.outpatient)==0:
 			row.gaps.append("缺初诊/门诊医生")
-		if _has_facility(world,"EQ01") and int(row.surgeon)<2:
+		if _has_facility(world,"core:EQ01") and int(row.surgeon)<2:
 			row.gaps.append("手术缺两名互异合资格医生")
-		if _has_facility(world,"EQ05") and int(row.ward_nurse)==0:
+		if _has_facility(world,"core:EQ05") and int(row.ward_nurse)==0:
 			row.gaps.append("病房缺护理排班资格")
 		var desks: int = 0
 		for facility: Dictionary in world.facts.facilities.values():
-			if facility.definition_id=="FUR05" and not facility.failed:
+			if facility.definition_id=="core:FUR05" and not facility.failed:
 				desks += 1
 		if int(row.training)>desks:
 			row.gaps.append("培训研究桌不足")
@@ -335,59 +337,26 @@ func _preview_leave_overlap(world: WorldState, staff: Dictionary, slot: int) -> 
 	return leave_start<start+ticks and leave_end>start
 
 func assignment(world: WorldState, staff_id: String, slot: int, day: int = -1) -> Dictionary:
-	var staff: Dictionary = world.facts.staff[staff_id]
 	if day<0:
 		day = world.sim_tick/WorldState.TICKS_PER_DAY
-	if int(staff.get("schedule_day",-1))==day and staff.get("schedule_overrides",{}).has(str(slot)):
-		return staff.schedule_overrides[str(slot)]
+	return _assignment(world.facts.staff[staff_id],slot,day,str(slot))
+
+func _assignment(staff: Dictionary, slot: int, day: int, slot_key: String) -> Dictionary:
+	if int(staff.get("schedule_day",-1))==day:
+		var overrides: Dictionary = staff.get("schedule_overrides",{})
+		if overrides.has(slot_key): return overrides[slot_key]
 	return staff.schedule[slot]
 
-func available_ticks(world: WorldState, staff_id: String, slot: int, day: int = -1) -> int:
-	if not world.facts.staff.has(staff_id) or slot<0 or slot>=int(content.balance.schedule.shifts_per_day):
-		return 0
-	if day<0:
-		day = world.sim_tick/WorldState.TICKS_PER_DAY
-	var staff: Dictionary = world.facts.staff[staff_id]
-	var shift_ticks: int = ceili(float(content.balance.schedule.shift_seconds)/WorldState.TICK_SECONDS)
-	var entry: Dictionary = assignment(world,staff_id,slot,day)
-	if entry.kind in ["rest","training"]:
-		return 0
-	var start: int = day*WorldState.TICKS_PER_DAY+slot*shift_ticks
-	var finish: int = start+shift_ticks
-	var budget: int = finish-maxi(start,world.sim_tick)
-	if budget<=0:
-		return 0
-	var leave: Dictionary = staff.get("leave_plan",{})
-	if not leave.is_empty():
-		var leave_start: int = int(leave.actual_start_tick) if int(leave.actual_start_tick)>=0 else int(leave.requested_start_tick)
-		var leave_end: int = int(leave.end_tick) if int(leave.end_tick)>=0 else leave_start+int(leave.days)*WorldState.TICKS_PER_DAY
-		if leave.kind=="automatic":
-			leave_end = leave_start+ceili(maxf(0,float(staff.fatigue)-float(content.balance.wellbeing.long_rest_end_fatigue))/float(content.balance.wellbeing.fatigue_leave_per_second)/WorldState.TICK_SECONDS)
-		budget -= maxi(0,mini(finish,leave_end)-maxi(maxi(start,world.sim_tick),leave_start))
-	if start<=world.sim_tick and world.sim_tick<finish:
-		var rest_ticks: int = int(staff.get("rest_debt_ticks",0))
-		if staff.get("rest_obligation",false) or float(staff.get("energy",100))<=float(content.balance.wellbeing.recreation_max_energy_priority):
-			var rest_rate: float = float(content.balance.wellbeing.energy_tea_per_second)
-			var life: Dictionary = staff.get("life_task",{})
-			if not str(life.get("facility_id","")).is_empty():
-				rest_rate = float(content.balance.wellbeing.energy_rest_per_second)
-			rest_ticks = maxi(rest_ticks,ceili(maxf(0,float(content.balance.schedule.compensatory_rest_target_energy)-float(staff.energy))/rest_rate/WorldState.TICK_SECONDS))
-		budget -= maxi(rest_ticks,int(staff.get("sleep_remaining_ticks",0)))
-		if not staff.get("life_task",{}).is_empty() and staff.life_task.get("kind","")=="recreation":
-			budget -= int(staff.life_task.get("remaining_ticks",0))
-	return maxi(0,budget)
-
-func window_ticks(world: WorldState, staff_id: String, kind: String, pools: Array = []) -> int:
+func assigned_room_staff(world: WorldState) -> Dictionary:
+	var rooms: Dictionary = {}
+	var staff_table: Dictionary = world.facts.staff
 	var slot: int = shift_index(world)
-	var ticks: int = ceili(float(content.balance.schedule.shift_seconds)/WorldState.TICK_SECONDS)
-	var current: Dictionary = assignment(world,staff_id,slot)
-	if current.kind!=kind or (not pools.is_empty() and current.pools!=pools):
-		return 0
-	var result: int = ticks-world.sim_tick%ticks
-	var following: Dictionary = assignment(world,staff_id,(slot+1)%int(content.balance.schedule.shifts_per_day),world.sim_tick/WorldState.TICKS_PER_DAY+(1 if slot==int(content.balance.schedule.shifts_per_day)-1 else 0))
-	if following.kind==kind and following.pools==current.pools:
-		result += ticks
-	return result
+	var day: int = world.sim_tick/WorldState.TICKS_PER_DAY
+	var slot_key: String = str(slot)
+	for staff_id: String in world.ids("staff"):
+		var duty: Dictionary = _assignment(staff_table[staff_id],slot,day,slot_key)
+		for room_id: String in duty.get("pools",[]): rooms.get_or_add(room_id,[]).append(staff_id)
+	return rooms
 
 func shift_index(world: WorldState) -> int:
 	return (world.sim_tick/ceili(float(content.balance.schedule.shift_seconds)/WorldState.TICK_SECONDS))%int(content.balance.schedule.shifts_per_day)
@@ -409,7 +378,7 @@ func validate(world: WorldState) -> String:
 		if not error.is_empty(): return error
 		if not staff.get("rest_debt_ticks") is int or int(staff.rest_debt_ticks)<0 or not staff.get("schedule_overrides") is Dictionary or not staff.get("leave_plan") is Dictionary:
 			return "排班休息债或休假结构无效"
-		if staff.has("previous_day_work_tail") and (not staff.previous_day_work_tail is int or int(staff.previous_day_work_tail)<0 or int(staff.previous_day_work_tail)>int(content.balance.schedule.max_consecutive_work_shifts)):
+		if not staff.get("previous_day_work_tail") is int or int(staff.previous_day_work_tail)<0 or int(staff.previous_day_work_tail)>int(content.balance.schedule.max_consecutive_work_shifts):
 			return "前日连续工作班次统计无效"
 		var leave: Dictionary = staff.leave_plan
 		if not leave.is_empty() and (not leave.get("kind","") in ["voluntary","automatic"] or not leave.get("state","") in ["planned","active","returning"] or not leave.get("requested_start_tick") is int or not leave.get("actual_start_tick") is int or not leave.get("end_tick") is int):
@@ -427,7 +396,7 @@ func validate(world: WorldState) -> String:
 
 func _apply(world: WorldState, payload: Dictionary) -> CommandResult:
 	var expected: Dictionary = payload.get("basis",{})
-	if not expected.is_empty() and expected!=_basis(world):
+	if not expected.is_empty() and expected!=_basis(world,false):
 		return _result(world,false,"material_change","班表、资格或休假依据已经变化")
 	var changes: Array = payload.get("changes",[])
 	if changes.is_empty():
@@ -458,17 +427,18 @@ func _apply(world: WorldState, payload: Dictionary) -> CommandResult:
 			if not staff.schedule_overrides.has(str(slot)):
 				staff.schedule_overrides[str(slot)] = staff.schedule[slot].duplicate(true)
 		staff.schedule = change.schedule.duplicate(true)
+		world.fact_record_changed("staff_availability",str(staff.id))
 	if not str(payload.get("id","")).is_empty():
 		world.facts.staff_schedule.applications[str(payload.id)] = world.sim_tick
 	return _result(world,true,"applied","",seen.keys())
 
-func _basis(world: WorldState) -> Dictionary:
+func _basis(world: WorldState, snapshot: bool = true) -> Dictionary:
 	var result: Dictionary = {}
 	for id: String in world.ids("staff"):
 		var staff: Dictionary = world.facts.staff[id]
 		var day_state: Dictionary = _day_state(world,staff)
-		result[id] = {"departed":staff.get("departed",false),"role":staff.role,"schedule":staff.get("schedule",[]).duplicate(true),"schedule_overrides":day_state.overrides.duplicate(true),"schedule_day":day_state.day,"previous_day_work_tail":day_state.previous_day_work_tail,"abilities":staff.abilities.duplicate(true),"certificates":staff.get("certificates",[]).duplicate(),"title_id":staff.title_id,"leave_plan":staff.get("leave_plan",{}).duplicate(true)}
-	return result
+		result[id] = {"departed":staff.get("departed",false),"role":staff.role,"schedule":staff.get("schedule",[]),"schedule_overrides":day_state.overrides,"schedule_day":day_state.day,"previous_day_work_tail":day_state.previous_day_work_tail,"abilities":staff.abilities,"certificates":staff.get("certificates",[]),"title_id":staff.title_id,"leave_plan":staff.get("leave_plan",{})}
+	return result.duplicate(true) if snapshot else result
 
 func _day_state(world: WorldState, staff: Dictionary) -> Dictionary:
 	var day: int = world.sim_tick/WorldState.TICKS_PER_DAY
@@ -544,11 +514,11 @@ func _room_template_error(world: WorldState, staff: Dictionary, schedule: Array)
 		var room: Dictionary=world.facts.rooms.get(str(entry.pools[0]),{})
 		if room.is_empty() or not room.get("structure_valid",true): return "班表只能选择实际合法房间"
 		var allowed: bool=false
-		if room.kind=="gp": allowed=staff.role=="doctor" and entry.kind=="outpatient"
-		elif room.kind=="treatment": allowed=staff.role in ["doctor","nurse"] and entry.kind==("outpatient" if staff.role=="doctor" else "work")
-		elif room.kind=="operating_room": allowed=staff.role in ["doctor","nurse"] and entry.kind==("surgery" if staff.role=="doctor" else "work")
-		elif room.kind=="ward": allowed=staff.role=="nurse" and entry.kind=="work"
-		elif room.kind=="research": allowed=staff.role=="researcher" and entry.kind=="work"
+		if room.kind=="core:gp": allowed=staff.role=="doctor" and entry.kind=="outpatient"
+		elif room.kind=="core:treatment": allowed=staff.role in ["doctor","nurse"] and entry.kind==("outpatient" if staff.role=="doctor" else "work")
+		elif room.kind=="core:operating_room": allowed=staff.role in ["doctor","nurse"] and entry.kind==("surgery" if staff.role=="doctor" else "work")
+		elif room.kind=="core:ward": allowed=staff.role=="nurse" and entry.kind=="work"
+		elif room.kind=="core:research": allowed=staff.role=="researcher" and entry.kind=="work"
 		if not allowed: return "该房间用途与员工岗位或班次不符"
 	return ""
 
@@ -564,7 +534,7 @@ func _room_capacity_error(world: WorldState, changes: Array) -> String:
 			var entry: Dictionary=schedule[slot]
 			if entry.pools.is_empty(): continue
 			var room_id: String=str(entry.pools[0])
-			if world.facts.rooms.get(room_id,{}).get("kind","")!="gp": continue
+			if world.facts.rooms.get(room_id,{}).get("kind","")!="core:gp": continue
 			var key: String=room_id+":"+str(slot)
 			if slots.has(key): return "门诊室每班只能安排一名医生"
 			slots[key]=staff_id

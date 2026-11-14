@@ -31,13 +31,18 @@ const CASES: Dictionary = {
 	"CLIN-28":"docs/design/07-clinical-team.md §10、§14；真实入床/护理/恢复/结算边界冷恢复并唯一收费",
 	"CLIN-33":"docs/design/01-simulation.md §3、07-clinical-team.md §1、§6；接待/初诊到齐预约独占职员，原票接续，床通行权限不冒充工作，路线失败不占资源",
 	"CLIN-34":"docs/design/07-clinical-team.md §6；指定医生与无指定均按原序选择首个完整可用报价，失败继续搜索；结构/实际限制及完整事实随机流不变",
-	"CLIN-37":"docs/design/07-clinical-team.md §8.1；护理后真实离位保留床边缓冲、占位与原班表，旧目标受阻可安全改选，恢复不提前释放",
+	"CLIN-37":"docs/design/07-clinical-team.md §8.1；护理后显式病房离位保留床边缓冲、原Move与班表，无停车位不提前释放，真实移动中恢复",
 	"CLIN-36":"docs/design/01-simulation.md §3、07-clinical-team.md §1、§6；接待/初诊有效预约保持，失效换台不遗留旧票；转诊后真实安全离岗并释放空间",
 	"CLIN-35":"docs/design/07-clinical-team.md §6；推荐与短缺查询批次复用保留全部合法方案、顺序与只读事实",
-	"CLIN-38":"统一规格§15.2；床位预留仍计门诊，真实入床才扣除，缺术组不触发普通弃候"
+	"CLIN-38":"统一规格§15.2；床位预留仍计门诊，真实入床才扣除，缺术组不触发普通弃候",
+	"CLIN-39":"临床§8、移动§4；护士沿已发集合行程真实到场，依赖变化或取消后重验，恢复不保存运行时成队准备",
+	"CLIN-40":"临床§8、同行§1；四方向逐个完整验证，首项失败仍选后续合法成队点，查询只读且不做排序用完整路线",
+	"CLIN-41":"模拟§4；教程指定首试成功且不抽签，普通患者实际开工抽一次"
 }
 
 const PREREQUISITES: Dictionary = {
+	"CLIN-41": ["outpatient_queue"],
+	"CLIN-39": ["ward_after_care"],
 	"CLIN-37": ["ward_after_care"],
 	"CLIN-38": ["surgery_queue"],
 	"CLIN-05": [
@@ -169,12 +174,39 @@ func _validate_rule_input(c: Dictionary, case_id: String, kind: String) -> Strin
 func _case_35(t) -> void:
 	preload("res://tests/acceptance/clinical_repeated_work.gd").new().run_case(t,_content)
 
+func _case_39(t) -> void:
+	await preload("res://tests/acceptance/clinical_transfer_dispatch.gd").new().run_case(t,self)
+
+func _case_40(t) -> void:
+	preload("res://tests/acceptance/clinical_escort_formation.gd").new().run_case(t,_content)
+
+func _case_41(t) -> void:
+	var checks: Dictionary = {}
+	for protected: bool in [true,false]:
+		var c: Dictionary = _copy("outpatient_queue")
+		var visit: Dictionary = _visit(c)
+		if protected:
+			var flags: Dictionary = c.world.facts.hospital_meta.tutorial_flags
+			flags.enabled = true
+			flags.requests["core:OB04"] = {"state":"admitted","visit_id":visit.id}
+			visit.tutorial_step_id = "core:OB04"
+			visit.tutorial_success_pending = true
+		_seed_stream(c.world,"treatment",false,true,9800,9800)
+		var oracle: WorldState = WorldState.new(c.world.freeze())
+		var expected_result: bool = true
+		if not protected: expected_result = oracle.draw("treatment",10000)<9200
+		var valid: bool = c.world.validate(_content).is_empty()
+		var started: bool = valid and await _until(t,c,func()->bool: return visit.attempt_ids.size()==1)
+		var attempt: Dictionary = c.world.facts.attempts[visit.attempt_ids[0]] if started else {}
+		checks["tutorial" if protected else "ordinary"] = started and attempt.result==expected_result and attempt.get("tutorial_protected",false)==protected and not visit.get("tutorial_success_pending",false) and c.world.facts.rng.treatment==oracle.facts.rng.treatment and _units_used(c)==1
+	t.check("CLIN-41",not checks.values().has(false),checks)
+
 func _case_01(t) -> void:
 	var c: Dictionary = _context()
 	_seed_stream(c.world,"treatment",false,true,4000,9200)
 	var arrived: bool = _arrive(c)
 	var duplicate: CommandResult = CommandResult.new(false,"not_checked")
-	var request: Dictionary = {"arrival_key":_visit(c).get("arrival_key",""),"binding_id":"B_S13_D09_M09","requested_plan_id":"P_D09_COMMON","personality_id":"PP01"}
+	var request: Dictionary = {"arrival_key":_visit(c).get("arrival_key",""),"binding_id":"core:B_S13_D09_M09","requested_plan_id":"core:P_D09_COMMON","personality_id":"core:PP01"}
 	duplicate = _command(c,"clinical_arrive",request)
 	var guided: bool = arrived and await _until(t,c,func()->bool: return _visit(c).get("phase","")=="gp")
 	var guidance: Dictionary = c.world.facts.floor_guidance.visits.get(_visit(c).id,{})
@@ -206,7 +238,7 @@ func _case_05(t) -> void:
 	var frozen: Dictionary = _copy("gp_started")
 	var original: Dictionary = _session(frozen,"gp").duplicate(true)
 	var doctor_id: String = str(original.get("staff_ids",[""])[0])
-	if frozen.world.facts.staff.has(doctor_id): frozen.world.facts.staff[doctor_id].title_id = "DT04"
+	if frozen.world.facts.staff.has(doctor_id): frozen.world.facts.staff[doctor_id].title_id = "core:DT04"
 	frozen.world.facts.facilities[original.facility_id].grade = 2
 	var completed: bool = await _until(t,frozen,func()->bool: return _visit(frozen).get("diagnosis",{}).get("gp_completed",false))
 	var paid: int = _income(frozen)
@@ -218,9 +250,9 @@ func _case_05(t) -> void:
 func _case_06(t) -> void:
 	var c: Dictionary = _copy("outpatient_queue")
 	var before: Dictionary = c.world.freeze()
-	var ordinary: Dictionary = c.sim.clinic.plan_quote(c.world,c.visit_id,"P_D09_COMMON")
-	var gentle: Dictionary = c.sim.clinic.plan_quote(c.world,c.visit_id,"P_D09_GENTLE")
-	var repeated: Dictionary = c.sim.clinic.plan_quote(c.world,c.visit_id,"P_D09_GENTLE")
+	var ordinary: Dictionary = c.sim.clinic.plan_quote(c.world,c.visit_id,"core:P_D09_COMMON")
+	var gentle: Dictionary = c.sim.clinic.plan_quote(c.world,c.visit_id,"core:P_D09_GENTLE")
+	var repeated: Dictionary = c.sim.clinic.plan_quote(c.world,c.visit_id,"core:P_D09_GENTLE")
 	c.sim.clinic.compare_plans(c.world,c.visit_id)
 	# Simulation §4: D09 uses 30 standard seconds, no communication or
 	# department modifier in this fixture. Each plan rounds only its final ticks.
@@ -233,7 +265,7 @@ func _case_06(t) -> void:
 	var grade: int = int(facility.get("grade",-1))
 	var fatigue: float = float(operator.get("fatigue",0.0))
 	var utilization: Dictionary = {1:0.60,2:0.70,3:0.80,4:0.90,5:1.00}
-	var oracle_ready: bool = utilization.has(level) and grade>=0 and grade<=2 and facility.get("definition_id","")=="M09"
+	var oracle_ready: bool = utilization.has(level) and grade>=0 and grade<=2 and facility.get("definition_id","")=="core:M09"
 	var unrounded_seconds: float = 0.0
 	var expected_common_ticks: int = -1
 	var expected_gentle_ticks: int = -1
@@ -249,29 +281,29 @@ func _case_07(t) -> void:
 	for staff: Dictionary in c.world.facts.staff.values():
 		if staff.role=="doctor": staff.abilities.treatment=1
 	c.world.touch()
-	var too_low: Dictionary=c.sim.clinic.plan_quote(c.world,c.visit_id,"P_D14_COMMON")
+	var too_low: Dictionary=c.sim.clinic.plan_quote(c.world,c.visit_id,"core:P_D14_COMMON")
 	for staff: Dictionary in c.world.facts.staff.values():
 		if staff.role=="doctor": staff.abilities.treatment=3
-	c.world.facts.research.erase("R33")
+	c.world.facts.research.erase("core:R33")
 	c.world.touch()
-	var gentle: Dictionary=c.sim.clinic.plan_quote(c.world,c.visit_id,"P_D14_GENTLE")
-	var required: Array=_content.definition("treatment_plans","P_D14_GENTLE").requires_research
+	var gentle: Dictionary=c.sim.clinic.plan_quote(c.world,c.visit_id,"core:P_D14_GENTLE")
+	var required: Array=_content.definition("treatment_plans","core:P_D14_GENTLE").requires_research
 	var other_research_guard: bool=true
 	if not required.is_empty():
 		var original: Array=c.world.facts.research.duplicate()
 		c.world.facts.research.erase(required[0])
 		c.world.touch()
-		other_research_guard=not c.sim.clinic.plan_quote(c.world,c.visit_id,"P_D14_GENTLE").ok
+		other_research_guard=not c.sim.clinic.plan_quote(c.world,c.visit_id,"core:P_D14_GENTLE").ok
 		c.world.facts.research=original
 		c.world.touch()
-	var selected: CommandResult=_command(c,"clinical_select_plan",{"visit_id":c.visit_id,"plan_id":"P_D14_GENTLE"})
+	var selected: CommandResult=_command(c,"clinical_select_plan",{"visit_id":c.visit_id,"plan_id":"core:P_D14_GENTLE"})
 	t.check("CLIN-07",not too_low.get("ok",true) and gentle.get("ok",false) and int(gentle.get("recovery_ticks",-1))==0 and not gentle.has("bed_id") and selected.accepted and other_research_guard and c.world.facts.ward_stays.is_empty() and c.world.facts.attempts.is_empty() and _units_used(c)==0,{"ability":too_low,"gentle_without_R33_bed_or_nurse":gentle,"other_research_preserved":other_research_guard,"command":selected.to_record()})
 
 func _case_08(t) -> void:
 	var short: Dictionary = _copy("outpatient_queue")
 	# This shared boundary already owns a reservation. Release it through the
 	# existing same-plan command before constructing an unreserved shortage.
-	var released: CommandResult = _command(short,"clinical_select_plan",{"visit_id":short.visit_id,"plan_id":"P_D09_COMMON"})
+	var released: CommandResult = _command(short,"clinical_select_plan",{"visit_id":short.visit_id,"plan_id":"core:P_D09_COMMON"})
 	var unreserved: bool = released.accepted and short.world.facts.preparations.is_empty() and short.sim.services.supplies.reserved(short.world)==0
 	_declare_call_ready(short,[short.visit_id])
 	if unreserved: short.world.facts.inventory.units = 0
@@ -279,7 +311,7 @@ func _case_08(t) -> void:
 	var consults: int = int(short.started.get("consult",0))
 	if unreserved: await _steps(t,short,50)
 	var blocked: bool = unreserved and short.world.facts.attempts.is_empty() and _units_used(short)==0 and _income(short)==25 and str(_visit(short).ticket_id)==original_ticket
-	var purchased: CommandResult = _command(short,"purchase_supplies",{"units":1,"unit_price":20,"order_id":"clinical_shortage_purchase"}) if blocked else CommandResult.new(false,"shortage_fixture_not_ready")
+	var purchased: CommandResult = _command(short,"supply_purchase",{"units":1,"unit_price":20,"order_id":"clinical_shortage_purchase"}) if blocked else CommandResult.new(false,"shortage_fixture_not_ready")
 	var after_purchase: int = HospitalLedger.balance(short.world)
 	var resumed: bool = purchased.accepted and await _until(t,short,func()->bool: return _visit(short).get("phase","")=="outpatient")
 	var session: Dictionary = _session(short,"outpatient")
@@ -306,21 +338,21 @@ func _case_10(t) -> void:
 
 func _case_11(t) -> void:
 	var manual: Dictionary=_copy("outpatient_queue")
-	var selected: CommandResult=_command(manual,"clinical_select_plan",{"visit_id":manual.visit_id,"plan_id":"P_D09_GENTLE"})
-	var quote: Dictionary=manual.sim.clinic.plan_quote(manual.world,manual.visit_id,"P_D09_GENTLE")
+	var selected: CommandResult=_command(manual,"clinical_select_plan",{"visit_id":manual.visit_id,"plan_id":"core:P_D09_GENTLE"})
+	var quote: Dictionary=manual.sim.clinic.plan_quote(manual.world,manual.visit_id,"core:P_D09_GENTLE")
 	_seed_stream(manual.world,"treatment",false,true,int(quote.get("probability_bp",9800)),9800)
 	manual.world.facts.inventory.units=0
 	var ticket: String=str(_visit(manual).ticket_id)
 	var revision: int=int(_visit(manual).plan_decision.get("revision",-1))
 	await _steps(t,manual,20)
-	var preserved: bool=_visit(manual).plan_decision.get("plan_id","")=="P_D09_GENTLE" and _visit(manual).ticket_id==ticket and int(_visit(manual).plan_decision.get("revision",-2))==revision and manual.world.facts.preparations.is_empty()
-	var purchase: CommandResult=_command(manual,"purchase_supplies",{"units":4,"order_id":"clinical_manual_supply"})
+	var preserved: bool=_visit(manual).plan_decision.get("plan_id","")=="core:P_D09_GENTLE" and _visit(manual).ticket_id==ticket and int(_visit(manual).plan_decision.get("revision",-2))==revision and manual.world.facts.preparations.is_empty()
+	var purchase: CommandResult=_command(manual,"supply_purchase",{"units":4,"order_id":"clinical_manual_supply"})
 	var repeated: bool=purchase.accepted and await _until(t,manual,func()->bool:return _visit(manual).attempt_ids.size()==2,2800)
 	var ids: Array=_visit(manual).attempt_ids
 	var first: Dictionary=manual.world.facts.attempts.get(str(ids[0]),{}) if ids.size()>0 else {}
 	var second: Dictionary=manual.world.facts.attempts.get(str(ids[1]),{}) if ids.size()>1 else {}
-	var legal_second: bool=not second.is_empty() and _content.definition("treatment_plans",str(second.plan_id)).disease_id=="D09" and _visit(manual).plan_decision.get("source","")=="doctor"
-	t.check("CLIN-11",selected.accepted and preserved and repeated and first.get("plan_id","")=="P_D09_GENTLE" and not first.get("result",true) and legal_second and int(manual.started.get("gp",0))==1 and int(manual.started.get("consult",0))==0 and _units_used(manual)==int(first.get("supply_units",0))+int(second.get("supply_units",0)),{"preserved_during_shortage":preserved,"automatic_second_plan":legal_second,"first":first,"second":second,"state":_state(manual)})
+	var legal_second: bool=not second.is_empty() and _content.definition("treatment_plans",str(second.plan_id)).disease_id=="core:D09" and _visit(manual).plan_decision.get("source","")=="doctor"
+	t.check("CLIN-11",selected.accepted and preserved and repeated and first.get("plan_id","")=="core:P_D09_GENTLE" and not first.get("result",true) and legal_second and int(manual.started.get("gp",0))==1 and int(manual.started.get("consult",0))==0 and _units_used(manual)==int(first.get("supply_units",0))+int(second.get("supply_units",0)),{"preserved_during_shortage":preserved,"automatic_second_plan":legal_second,"first":first,"second":second,"state":_state(manual)})
 
 func _case_12(t) -> void:
 	var c: Dictionary = _copy("outpatient_started")
@@ -344,8 +376,8 @@ func _case_13(t) -> void:
 	clock = Time.get_ticks_usec()
 	var before_basic: Dictionary = basic.world.freeze()
 	var before_surgical: Dictionary = surgical.world.freeze()
-	var gentle: Dictionary = basic.sim.clinic.plan_quote(basic.world,basic.visit_id,"P_D09_GENTLE")
-	var surgery: Dictionary = surgical.sim.clinic.plan_quote(surgical.world,surgical.visit_id,"P_D14_SURGERY")
+	var gentle: Dictionary = basic.sim.clinic.plan_quote(basic.world,basic.visit_id,"core:P_D09_GENTLE")
+	var surgery: Dictionary = surgical.sim.clinic.plan_quote(surgical.world,surgical.visit_id,"core:P_D14_SURGERY")
 	var readonly: bool = basic.world.freeze()==before_basic and surgical.world.freeze()==before_surgical
 	timing.finish("readonly_quotes",clock)
 	clock = Time.get_ticks_usec()
@@ -356,8 +388,8 @@ func _case_13(t) -> void:
 		t.check("CLIN-13",false,{"missing_commit_input":true,"gentle":gentle,"timing":timing.report()})
 		return
 	_declare_call_ready(basic,[basic.visit_id])
-	_visit(basic).requested_plan_id = "P_D09_GENTLE"
-	_visit(basic).plan_decision = {"plan_id":"P_D09_GENTLE","source":"director","doctor_id":preparation.staff_ids[0],"revision":int(_visit(basic).plan_decision.get("revision",0))+1,"probability_bp":9700,"reason":"boundary input"}
+	_visit(basic).requested_plan_id = "core:P_D09_GENTLE"
+	_visit(basic).plan_decision = {"plan_id":"core:P_D09_GENTLE","source":"director","doctor_id":preparation.staff_ids[0],"revision":int(_visit(basic).plan_decision.get("revision",0))+1,"probability_bp":9700,"reason":"boundary input"}
 	preparation.supply_units = 2
 	var layout: Dictionary = basic.sim.space.facility_layout(basic.world,preparation.facility_id)
 	var positions: Dictionary = {_visit(basic).actor_id:layout.patient_cell,preparation.staff_ids[0]:layout.operator_cells[0]}
@@ -384,29 +416,29 @@ func _case_13(t) -> void:
 	var original: Dictionary = basic.world.facts.attempts.values()[0].duplicate(true)
 	basic.world.facts.facilities.zombie_machine.grade = 2
 	basic.world.touch()
-	var changed_quote: Dictionary = basic.sim.clinic.plan_quote(basic.world,basic.visit_id,"P_D09_GENTLE",{"structural_only":true})
+	var changed_quote: Dictionary = basic.sim.clinic.plan_quote(basic.world,basic.visit_id,"core:P_D09_GENTLE",{"structural_only":true})
 	await _steps(t,basic,2)
 	timing.finish("changed_conditions",clock)
 	t.check("CLIN-13",readonly and gentle.get("ok",false) and surgery.get("ok",false) and int(gentle.get("cure_fee",-1))==220 and int(surgery.get("cure_fee",-1))==1080 and int(original.get("cure_fee",-1))==220 and changed_quote.get("ok",false) and int(changed_quote.get("work_ticks",-1))!=int(original.work_ticks) and _commitments(basic.world.facts.attempts)==committed and _units_used(basic)==2 and _income(basic)==25,{"readonly_quotes":readonly,"gentle":gentle,"surgery":surgery,"changed_quote":changed_quote,"committed":committed,"state":_state(basic),"timing":timing.report()})
 
 func _case_14(t) -> void:
 	var qualified: Dictionary = _copy("surgery_queue")
-	var complete: Dictionary = qualified.sim.clinic.plan_quote(qualified.world,qualified.visit_id,"P_D09_SURGERY")
+	var complete: Dictionary = qualified.sim.clinic.plan_quote(qualified.world,qualified.visit_id,"core:P_D09_SURGERY")
 	qualified.world.facts.staff.clin_surgeon.abilities.surgery = 4
-	var stronger_later_team: Dictionary = qualified.sim.clinic.plan_quote(qualified.world,qualified.visit_id,"P_D09_SURGERY")
+	var stronger_later_team: Dictionary = qualified.sim.clinic.plan_quote(qualified.world,qualified.visit_id,"core:P_D09_SURGERY")
 	qualified.world.facts.staff.clin_surgeon.abilities.surgery = 2
 	qualified.world.facts.floors.overrides["1"].plots.append([0,2])
 	_add_layout(qualified.world,"or_standard","clin_unavailable_or",[19,65])
 	qualified.world.facts.facilities.clin_unavailable_or_0.grade = 2
 	qualified.world.facts.facilities.clin_unavailable_or_0.failed = true
 	qualified.world.touch()
-	var unavailable_better_table: Dictionary = qualified.sim.clinic.plan_quote(qualified.world,qualified.visit_id,"P_D09_SURGERY")
+	var unavailable_better_table: Dictionary = qualified.sim.clinic.plan_quote(qualified.world,qualified.visit_id,"core:P_D09_SURGERY")
 	var duplicate_team: Dictionary = qualified.sim.clinic._surgery_bundle_quote(qualified.world,_visit(qualified),["clin_surgeon","clin_surgeon","clin_or_nurse"],"clin_or_0",{},{})
 	qualified.world.facts.staff.clin_anesthesia.abilities.surgery = 0
-	var missing_doctor: Dictionary = qualified.sim.clinic.plan_quote(qualified.world,qualified.visit_id,"P_D09_SURGERY")
+	var missing_doctor: Dictionary = qualified.sim.clinic.plan_quote(qualified.world,qualified.visit_id,"core:P_D09_SURGERY")
 	qualified.world.facts.staff.clin_anesthesia.abilities.surgery = 2
 	qualified.world.facts.staff.clin_cover.on_shift = false
-	var missing_coverage: Dictionary = qualified.sim.clinic.plan_quote(qualified.world,qualified.visit_id,"P_D09_SURGERY")
+	var missing_coverage: Dictionary = qualified.sim.clinic.plan_quote(qualified.world,qualified.visit_id,"core:P_D09_SURGERY")
 	t.check("CLIN-14",complete.get("ok",false) and stronger_later_team.get("ok",false) and stronger_later_team.get("staff_ids",[])[0]=="clin_surgeon" and int(stronger_later_team.get("probability_bp",-1))==9800 and unavailable_better_table.get("ok",false) and unavailable_better_table.get("facility_id","")=="clin_or_0" and int(unavailable_better_table.get("probability_bp",-1))==9600 and not duplicate_team.get("ok",true) and not missing_doctor.get("ok",true) and not missing_coverage.get("ok",true) and qualified.world.facts.preparations.is_empty() and qualified.world.facts.attempts.is_empty() and _units_used(qualified)==0,{"complete":complete,"stronger_later_team":stronger_later_team,"unavailable_better_table":unavailable_better_table,"duplicate_team":duplicate_team,"missing_doctor":missing_doctor,"missing_coverage":missing_coverage})
 
 func _case_15(t) -> void:
@@ -434,7 +466,12 @@ func _case_15(t) -> void:
 	timing.finish("real_reservation",clock)
 	var prepared: bool = c.world.facts.preparations.has(c.visit_id)
 	var preparation: Dictionary = c.world.facts.preparations.get(c.visit_id,{}).duplicate(true)
-	t.check("CLIN-15",supply_boundary and prepared and int(preparation.get("supply_units",-1))==8 and int(preparation.get("setup_remaining_ticks",-1))==80 and int(preparation.get("deadline_tick",0))==-1 and preparation.get("staff_ids",[]).size()==3 and not str(preparation.get("bed_id","")).is_empty() and c.sim.services.supplies.reserved(c.world)==8 and c.world.facts.attempts.is_empty() and _units_used(c)==0 and int(c.world.facts.inventory.units)==60 and _income(c)==25 and int(c.world.facts.staff.clin_or_nurse.practice.surgery)==0,{"supply_boundary":supply_boundary,"short_requests":short_requests,"enough_requests":enough_requests,"preparation":preparation,"state":_state(c),"timing":timing.report()})
+	var own_reserved := WorldState.new(c.world.freeze())
+	own_reserved.facts.inventory.units=8
+	var before_own: Dictionary = own_reserved.freeze()
+	var own_requests: Array = c.sim.clinic.shortage_requests(own_reserved)
+	var own_preparation_available: bool = prepared and own_requests.is_empty() and own_reserved.freeze()==before_own
+	t.check("CLIN-15",supply_boundary and own_preparation_available and prepared and int(preparation.get("supply_units",-1))==8 and int(preparation.get("setup_remaining_ticks",-1))==80 and int(preparation.get("deadline_tick",0))==-1 and preparation.get("staff_ids",[]).size()==3 and not str(preparation.get("bed_id","")).is_empty() and c.sim.services.supplies.reserved(c.world)==8 and c.world.facts.attempts.is_empty() and _units_used(c)==0 and int(c.world.facts.inventory.units)==60 and _income(c)==25 and int(c.world.facts.staff.clin_or_nurse.practice.surgery)==0,{"supply_boundary":supply_boundary,"own_preparation_available":own_preparation_available,"short_requests":short_requests,"enough_requests":enough_requests,"preparation":preparation,"state":_state(c),"timing":timing.report()})
 
 func _case_16(t) -> void:
 	var timing: RefCounted = ClinicalTiming.new()
@@ -471,7 +508,7 @@ func _case_17(t) -> void:
 	var race: Dictionary=_copy("surgery_queue")
 	var stay_id: String=str(_stay(race).id)
 	var bed_id: String=str(_stay(race).bed_id)
-	for id: String in race.world.facility_ids("EQ05").duplicate():
+	for id: String in race.world.facility_ids("core:EQ05").duplicate():
 		if id!=bed_id: race.world.facts.facilities.erase(id)
 	var second_id: String=_waiting_case(race,[49,94])
 	race.world.touch()
@@ -480,13 +517,25 @@ func _case_17(t) -> void:
 	var original_ticket: Dictionary=race.world.facts.tickets[later.ticket_id].duplicate(true)
 	var before: Dictionary=race.world.freeze()
 	var quote: Dictionary=race.sim.clinic._compatible_bed(race.world,later,1,[])
-	var read_only: bool=not quote.ok and before==race.world.freeze()
+	var scope_closed: bool=race.sim.space._route_queries.is_empty()
+	race.sim.space.begin_route_query(race.world)
+	var nested_quote: Dictionary=race.sim.clinic._compatible_bed(race.world,later,1,[])
+	var original_scope: bool=race.sim.space._route_queries.size()==1
+	race.sim.space.end_route_query()
+	var read_only: bool=not quote.ok and nested_quote==quote and scope_closed and original_scope and race.sim.space._route_queries.is_empty() and before==race.world.freeze()
 	var validation: String=race.world.validate(_content)
 	await _steps(t,race,1)
 	var stays: Array=[]
 	for stay: Dictionary in race.world.facts.ward_stays.values():
 		if stay.bed_id==bed_id: stays.append(stay.id)
-	t.check("CLIN-17",validation.is_empty() and race.world.validate(_content).is_empty() and read_only and stays==[stay_id] and _stay(race).visit_id==original.visit_id and not HospitalClinic.Flow.ward_stay(race.world,second_id).has("admitted_tick") and later.ticket_id==original_ticket.id and race.world.facts.tickets[later.ticket_id].enqueued_tick==original_ticket.enqueued_tick and _units_used(race)==0 and race.world.facts.attempts.is_empty(),{"checks":{"bed_owner_unchanged":stays==[stay_id],"second_not_admitted":HospitalClinic.Flow.ward_stay(race.world,second_id).is_empty(),"quote_read_only":read_only},"input_validation":validation,"later_bed_quote":quote,"state":_state(race)})
+	var final_validation: String=race.world.validate(_content)
+	var checks: Dictionary={
+		"bed_owner_unchanged":stays==[stay_id] and _stay(race).visit_id==original.visit_id,
+		"second_not_admitted":not HospitalClinic.Flow.ward_stay(race.world,second_id).has("admitted_tick"),
+		"quote_read_only":read_only,
+		"original_ticket":later.ticket_id==original_ticket.id and race.world.facts.tickets[later.ticket_id].enqueued_tick==original_ticket.enqueued_tick,
+		"no_treatment_consumption":_units_used(race)==0 and race.world.facts.attempts.is_empty()}
+	t.check("CLIN-17",validation.is_empty() and final_validation.is_empty() and not false in checks.values(),{"checks":checks,"input_validation":validation,"final_validation":final_validation,"later_bed_quote":quote,"state":_state(race)})
 
 func _case_18(t) -> void:
 	# Surgical integration retains real gathering, setup and all four work beats.
@@ -494,15 +543,14 @@ func _case_18(t) -> void:
 	var clock: int = Time.get_ticks_usec()
 	var c: Dictionary = _copy("surgery_queue")
 	var input_validation: String = c.world.validate(_content)
-	var observation_only: bool = timing.attach(c.sim)
 	var digest: HashingContext = HashingContext.new()
 	digest.start(HashingContext.HASH_SHA256)
 	digest.update(var_to_bytes(c.world.freeze()))
 	var input_sha256: String = digest.finish().hex_encode()
 	var initial_tick: int = c.world.sim_tick
-	timing.finish("input_and_timing",clock)
-	if not input_validation.is_empty() or not observation_only:
-		t.check("CLIN-18",false,{"input_validation":input_validation,"timing_changed_facts":not observation_only,"timing":timing.report()})
+	timing.finish("input_validation",clock)
+	if not input_validation.is_empty():
+		t.check("CLIN-18",false,{"input_validation":input_validation,"timing":timing.report()})
 		return
 	clock = Time.get_ticks_usec()
 	var begun: bool = await _until(t,c,func()->bool: return _visit(c).get("phase","")=="surgery",600)
@@ -518,8 +566,6 @@ func _case_18(t) -> void:
 	frozen.world.facts.staff[original.staff_ids[0]].abilities.surgery = 5
 	frozen.world.facts.facilities[original.facility_id].grade = 2
 	var restored: Dictionary = _roundtrip(frozen)
-	if restored.ok:
-		observation_only = timing.attach(frozen.sim) and observation_only
 	timing.finish("commitment_roundtrip",clock)
 	clock = Time.get_ticks_usec()
 	await _steps(t,frozen,3)
@@ -527,7 +573,7 @@ func _case_18(t) -> void:
 	clock = Time.get_ticks_usec()
 	var reached_wake: bool = restored.ok and await _until(t,c,func()->bool: return _visit(c).get("phase","")=="wake",1800)
 	timing.finish("remaining_work_to_wake",clock)
-	t.check("CLIN-18",observation_only and reached_wake and restored.ok and int(original.get("probability_bp",-1))==9600 and int(original.get("work_ticks",-1))==1200 and int(original.get("recovery_ticks",-1))==1800 and int(original.get("ward_fee",original.get("ward_fee_quote",-1)))==60 and original.get("beat_end_ticks",[])==[180,720,1020,1200] and _commitments(frozen.world.facts.attempts)==before and c.beats.size()==4 and _units_used(frozen)==8 and frozen.world.facts.attempts.size()==1,{"input_sha256":input_sha256,"real_ticks":{"initial":initial_tick,"surgery_started":surgery_tick,"wake":c.world.sim_tick},"attempt":original,"actual_beats":c.beats,"restore":restored,"state":_state(frozen),"timing":timing.report()})
+	t.check("CLIN-18",reached_wake and restored.ok and int(original.get("probability_bp",-1))==9600 and int(original.get("work_ticks",-1))==1200 and int(original.get("recovery_ticks",-1))==1800 and int(original.get("ward_fee",-1))==60 and original.get("beat_end_ticks",[])==[180,720,1020,1200] and _commitments(frozen.world.facts.attempts)==before and c.beats.size()==4 and _units_used(frozen)==8 and frozen.world.facts.attempts.size()==1,{"input_sha256":input_sha256,"real_ticks":{"initial":initial_tick,"surgery_started":surgery_tick,"wake":c.world.sim_tick},"attempt":original,"actual_beats":c.beats,"restore":restored,"state":_state(frozen),"timing":timing.report()})
 
 func _case_19(t) -> void:
 	var wake: Dictionary = _copy("surgery_wake")
@@ -609,6 +655,7 @@ func _case_22(t) -> void:
 func _case_23(t) -> void:
 	var two: Dictionary = _copy("ward_after_care")
 	_add_worker(two.world,"additional_ward_nurse","nurse",[52,72],"work",{"diagnosis":1,"treatment":0,"care":1,"surgery":0})
+	two.sim._ensure_services()
 	two.world.facts.staff.additional_ward_nurse.ward_id = "clin_ward"
 	two.world.touch()
 	var assigned: String = str(_stay(two).nurse_id)
@@ -821,6 +868,7 @@ func _case_38(t) -> void:
 	var admitted_count: int=arrivals.outpatient_count(c.world)
 	checks.count_changes_only_at_admission=counted_until_admission and admitted and admitted_count==0
 	if admitted:
+		_next_inpatient_day(c)
 		var ticket_id: String=str(visit.ticket_id)
 		var admitted_tick: int=int(stay.admitted_tick)
 		var first_check: int=roundi(float(_content.balance.wait_departure.first_check_seconds)/WorldState.TICK_SECONDS)

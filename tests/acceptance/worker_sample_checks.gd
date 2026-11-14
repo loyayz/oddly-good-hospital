@@ -7,8 +7,8 @@ const WorkerBatch = preload("res://game/operations/environment_sample_batch.gd")
 class MissingSlotBatch extends WorkerBatch:
 	func _run_job(index: int) -> void:
 		super._run_job(index)
-		if index==0 and not _jobs[index].results.is_empty():
-			_jobs[index].results[0] = null
+		if index==0 and not _jobs[index].requests.is_empty():
+			_jobs[index].requests[0][WorkerBatch.RowSlot.OBSERVATION] = null
 
 class SeedInspectionBatch extends WorkerBatch:
 	var captured_seed: Dictionary = {}
@@ -24,31 +24,22 @@ class MalformedSlotBatch extends WorkerBatch:
 	var corruption: String = ""
 	func _run_job(index: int) -> void:
 		super._run_job(index)
-		if index!=0 or _jobs[index].results.is_empty(): return
-		var item: Array = _jobs[index].results[0]
-		var observed: Dictionary = item[WorkerBatch.ResultSlot.OBSERVATION]
+		if index!=0 or _jobs[index].requests.is_empty(): return
+		var item: Array = _jobs[index].requests[0]
+		var observed: Dictionary = item[WorkerBatch.RowSlot.OBSERVATION]
 		match corruption:
 			"result_dictionary":
-				_jobs[index].results[0] = {"observation":item[WorkerBatch.ResultSlot.OBSERVATION],"coverage":item[WorkerBatch.ResultSlot.COVERAGE]}
-			"short_result": item.resize(WorkerBatch.ResultSlot.SIZE-1)
+				_jobs[index].requests[0] = {"observation":item[WorkerBatch.RowSlot.OBSERVATION],"coverage":item[WorkerBatch.RowSlot.COVERAGE]}
+			"foreign_row": _jobs[index].requests[0] = item.duplicate()
+			"short_result": item.resize(WorkerBatch.RowSlot.SIZE-1)
 			"extra_result": item.append(null)
-			"observation_slot_type": item[WorkerBatch.ResultSlot.OBSERVATION] = []
-			"coverage_slot_type": item[WorkerBatch.ResultSlot.COVERAGE] = []
+			"observation_slot_type": item[WorkerBatch.RowSlot.OBSERVATION] = []
+			"coverage_slot_type": item[WorkerBatch.RowSlot.COVERAGE] = []
 			"observation_field_type":
-				var observation: Dictionary = item[WorkerBatch.ResultSlot.OBSERVATION]
+				var observation: Dictionary = item[WorkerBatch.RowSlot.OBSERVATION]
 				observation.value = "invalid"
-			"missing_raw_marker":
-				observed.erase("_worker_sample_raw")
-				observed._worker_sample_water = []
-			"false_raw_marker": observed._worker_sample_raw = false
-			"raw_without_water":
-				observed._worker_sample_raw = true
-				observed.erase("_worker_sample_water")
-			"finished_water", "finished_unclamped", "finished_moisture":
-				for field: String in ["_worker_sample_raw","_worker_sample_water","_worker_sample_moisture","_worker_sample_water_distances"]: observed.erase(field)
-				if corruption=="finished_water": observed.water = true
-				elif corruption=="finished_unclamped": observed.value = 101
-				else: observed._worker_sample_moisture = {}
+			"finished_unclamped": observed.value = 101
+			"personal_result": observed.subject_id = "invalid"
 
 class CustomEnvironment extends HospitalEnvironment:
 	var sample_calls: int = 0
@@ -97,7 +88,7 @@ func run(suite: RefCounted, content: HospitalContent) -> Dictionary:
 	rows.append(missing)
 	checks.missing_slot_falls_back_before_experience = missing.ok
 	for task_count: int in [1,4]:
-		for corruption: String in ["result_dictionary","short_result","extra_result","observation_slot_type","coverage_slot_type","observation_field_type","missing_raw_marker","false_raw_marker","raw_without_water","finished_water","finished_unclamped","finished_moisture"]:
+		for corruption: String in ["result_dictionary","foreign_row","short_result","extra_result","observation_slot_type","coverage_slot_type","observation_field_type","finished_unclamped","personal_result"]:
 			var malformed: Dictionary = _sample_pair(many,content,false,false,false,false,task_count,2 if corruption=="coverage_slot_type" else 1,true,false,corruption)
 			rows.append(malformed)
 			checks["malformed_"+corruption+"_tasks_"+str(task_count)] = malformed.ok
@@ -109,15 +100,11 @@ func run(suite: RefCounted, content: HospitalContent) -> Dictionary:
 	checks.custom_space_stays_serial = custom_space.ok
 	var water: Dictionary = _water_inputs(suite,content)
 	checks.water_candidates_and_live_permission = water.ok
-	var numeric: Dictionary = _numeric_finish(empty.facts,content)
-	checks.unclamped_numeric_finish = numeric.ok
-	var finished: Dictionary = _no_water_finish(empty.facts,content)
-	checks.no_water_finishes_on_worker = finished.ok
 	var owned_projection: Dictionary = preload("res://tests/acceptance/environment_owned_projection.gd").new().run(content)
 	checks.owned_projection = owned_projection.ok
 	return {"ok":not checks.values().has(false),"checks":checks,"sample_pairs":rows,
-		"water":water,"numeric_finish_only":numeric,"no_water_finish":finished,"owned_projection":owned_projection,"seed_reuse":seed_reuse,"seed_cache_contract":seed_contract,"not_covered":["cross-floor Worker requests","outside-owned Worker requests"],
-		"scope":"Real base Department.sample uses the original serial switch as oracle. Numeric finish checks are calculation inputs, not simulated travel or patient relocation."}
+		"water":water,"owned_projection":owned_projection,"seed_reuse":seed_reuse,"seed_cache_contract":seed_contract,"not_covered":["cross-floor Worker requests","outside-owned Worker requests"],
+		"scope":"Both execution paths use current location observations. The serial path checks worker results, failure recovery and facts."}
 
 func _bind(facts: Dictionary, content: HospitalContent) -> Dictionary:
 	var world: WorldState = WorldState.new(facts.duplicate(true))
@@ -144,8 +131,8 @@ func _seed(suite: RefCounted, content: HospitalContent, count: int) -> Dictionar
 			x.simulation.dispose()
 			return failed
 		ids.append(str(visit.id))
-	suite._add_facility(x.world,"worker_check_plant","FUR25",null,[42,79])
-	suite._add_facility(x.world,"worker_check_light","FUR19",null,[42,82])
+	suite._add_facility(x.world,"worker_check_plant","core:FUR25",null,[42,79])
+	suite._add_facility(x.world,"worker_check_light","core:FUR19",null,[42,82])
 	x.world.facts.sim_tick = 1200
 	x.departments.ensure(x.world)
 	for id: String in ids:
@@ -154,7 +141,6 @@ func _seed(suite: RefCounted, content: HospitalContent, count: int) -> Dictionar
 		data.phase = "arrival"
 		data.phase_started_tick = 0
 		data.next_anger_tick = 0
-		data.cause_clocks = {"no_compatible_seat":0}
 		x.world.facts.tickets[visit.ticket_id].waited_ticks = 1200
 	x.world.touch()
 	var validation: String = x.world.validate(content)
@@ -219,7 +205,10 @@ func _sample_pair(input: Dictionary, content: HospitalContent, nested: bool, cus
 				var actor: Dictionary = x.world.facts.actors[x.world.facts.visits[input.ids[0]].actor_id]
 				x.environment.sample_at(x.world,int(actor.location.floor_id),actor.location.cell,str(actor.id))
 	for repetition: int in repetitions:
-		for x: Dictionary in [serial,parallel]: x.departments.sample(x.world)
+		for x: Dictionary in [serial,parallel]:
+			if repetition>0 and not input.ids.is_empty():
+				x.world.facts.sim_tick=int(x.world.facts.patient_experience.experience[input.ids[0]].next_anger_tick)
+			x.departments.sample(x.world)
 	if nested:
 		nesting = serial.environment._query_depth==2 and parallel.environment._query_depth==2
 		for x: Dictionary in [serial,parallel]:
@@ -249,14 +238,17 @@ func _sample_pair(input: Dictionary, content: HospitalContent, nested: bool, cus
 	if not custom and not custom_space and requested>0:
 		var worker_requests: int = requested-main_empty
 		var inline_job: bool = mini(maxi(1,task_count),worker_requests)<=1
-		execution = execution and report.last_batch.jobs.size()==mini(4,mini(maxi(1,task_count),worker_requests))
-		execution = execution and (int(report.last_batch.group_id)==-1 if inline_job else int(report.last_batch.group_id)>=0)
-		for job: Dictionary in report.last_batch.jobs:
-			execution = execution and int(job.thread_id)!=0 and ((int(job.thread_id)==OS.get_main_thread_id())==inline_job)
+		execution = execution and int(report.last_batch.job_count)==mini(4,mini(maxi(1,task_count),worker_requests))
+		if diagnostics:
+			execution = execution and (int(report.last_batch.group_id)==-1 if inline_job else int(report.last_batch.group_id)>=0)
+			for job: Dictionary in report.last_batch.jobs:
+				execution = execution and int(job.thread_id)!=0 and ((int(job.thread_id)==OS.get_main_thread_id())==inline_job)
+		else:
+			execution = execution and not report.last_batch.has("jobs") and not report.has("threads") and not report.has("timings_us") and not report.has("coverage_native_calls")
 	var equal: bool = serial.world.freeze()==parallel.world.freeze()
 	var rng: bool = serial.world.facts.rng==before.rng and parallel.world.facts.rng==before.rng
 	var cache_equal: bool = _cache_view(serial.environment)==_cache_view(parallel.environment)
-	var budget: bool = not warm_budget or serial.environment._coverage_cache[1].coverage.size()==128 and parallel.environment._coverage_cache[1].coverage.size()==128
+	var budget: bool = not warm_budget or serial.environment._coverage_cache[1].coverage.size()>=128 and serial.environment._coverage_cache[1].coverage.size()==parallel.environment._coverage_cache[1].coverage.size()
 	var seed_released: bool = parallel.departments._worker_sample_batch==null or _seed_released(parallel.departments._worker_sample_batch)
 	var scopes: bool = serial.environment._query.is_empty() and parallel.environment._query.is_empty() and serial.environment._query_depth==0 and parallel.environment._query_depth==0 and serial.space._route_queries.is_empty() and parallel.space._route_queries.is_empty()
 	var staff_days: bool = not parallel.world.facts.patient_experience.staff_days.is_empty()
@@ -296,13 +288,12 @@ func _observation_pair(input: Dictionary, content: HospitalContent, shared_batch
 		batch.begin_apply()
 		for visit_id: String in input.ids:
 			var actor: Dictionary = serial.world.facts.actors[serial.world.facts.visits[visit_id].actor_id]
-			var raw: Dictionary = batch._observations[visit_id][WorkerBatch.ResultSlot.OBSERVATION]
-			var candidates: Array = raw.get("_worker_sample_water",[]).duplicate()
-			var expected: Dictionary = serial.environment.sample_at(serial.world,int(actor.location.floor_id),actor.location.cell,str(actor.id))
-			var actual: Dictionary = batch.consume(parallel.world,parallel.environment,visit_id,str(actor.id))
+			var place := Vector3i(int(actor.location.floor_id),int(actor.location.cell[0]),int(actor.location.cell[1]))
+			var expected: Dictionary = serial.environment.sample_at(serial.world,place.x,[place.y,place.z])
+			var actual: Dictionary = batch.consume(parallel.environment,place)
 			var equal: bool = expected==actual
 			ok = ok and equal
-			rows.append({"visit_id":visit_id,"equal":equal,"water_candidates":candidates,"expected":expected,"actual":actual})
+			rows.append({"visit_id":visit_id,"equal":equal,"expected":expected,"actual":actual})
 		batch.end_apply(parallel.environment)
 	serial.environment.end_query()
 	parallel.environment.end_query()
@@ -369,9 +360,14 @@ func _seed_contract(input: Dictionary, content: HospitalContent) -> Dictionary:
 	var retained: Dictionary = {"persistent":0}
 	var current: Dictionary = {"query":0}
 	var empty: Dictionary = {}
-	var empty_key: String = "1:40:70:1:0"
-	x.environment._coverage_cache[1].coverage = {"priority":retained,empty_key:empty}
-	x.environment._query.coverage = {1:{"priority":current}}
+	var first_actor: Dictionary = x.world.facts.actors[x.world.facts.visits[input.ids[0]].actor_id]
+	var origin: Array = first_actor.location.cell
+	var radius: int = int(content.balance.environment.range_cells)
+	var positive_radius: int = int(content.balance.environment.upgraded_range_cells if "core:R15" in x.world.facts.research else radius)
+	var priority_key: String = "%d:%d:%d:%d:0" % [1,int(origin[0]),int(origin[1]),positive_radius]
+	var empty_key: String = "%d:%d:%d:%d:1" % [1,int(origin[0]),int(origin[1]),radius]
+	x.environment._coverage_cache[1].coverage = {priority_key:retained,empty_key:empty}
+	x.environment._query.coverage = {1:{priority_key:current}}
 	var cache_before: Array = _cache_view(x.environment)
 	var query_before: Dictionary = x.environment._query.coverage.duplicate(true)
 	var query_keys: Array = x.environment._query.coverage[1].keys()
@@ -384,33 +380,34 @@ func _seed_contract(input: Dictionary, content: HospitalContent) -> Dictionary:
 		"borrow_released":_seed_released(batch)}
 	if prepared and batch.captured_seed.has(1):
 		var seed: Dictionary = batch.captured_seed
-		checks.seed_shared_and_three_mapping_levels_readonly = batch.shared_seed and seed.is_read_only() and seed[1].is_read_only() and seed[1].coverage.is_read_only()
-		checks.current_query_overrides_persistent_seed = is_same(seed[1].coverage.priority,current) and is_same(seed[1].coverage[empty_key],empty)
+		checks.readonly_descriptors_share_source_maps = batch.shared_seed and seed.is_read_only() and seed[1].is_read_only() and is_same(seed[1].current,x.environment._query.coverage[1]) and is_same(seed[1].retained,x.environment._coverage_cache[1].coverage)
 		var worker: RefCounted = WorkerBatch.WorkerEnvironment.new(content,HospitalSpace.new(content))
 		worker.coverage_seed = seed
 		worker.begin_query(x.world)
 		worker._query.edges[1] = edges
-		var found: Dictionary = worker._coverage(x.world,1,[40,70],1,false,edges)
+		checks.current_query_overrides_persistent_seed = is_same(worker._cached_coverage(1,priority_key),current)
+		var found: Dictionary = worker._coverage(x.world,1,origin,radius,true,edges)
 		checks.empty_seed_hit_recorded_in_current_request = is_same(found,empty) and worker._query.coverage[1].has(empty_key) and is_same(worker._query.coverage[1][empty_key],empty) and worker.space.query_counts.get("environment_coverage_native_calls",0)==0 and worker.space.query_counts.get("environment_coverage_fallbacks",0)==0
 		var overlay: Dictionary = {}
-		worker._coverage_cache = {1:{"coverage":{"priority":overlay}}}
-		checks.private_overlay_precedes_seed = is_same(worker._cached_coverage(1,"priority"),overlay) and is_same(seed[1].coverage.priority,current)
+		worker._coverage_cache = {1:{"coverage":{priority_key:overlay}}}
+		checks.private_overlay_precedes_seed = is_same(worker._cached_coverage(1,priority_key),overlay) and is_same(seed[1].current[priority_key],current)
 		worker._coverage_cache = {}
 		worker._query.coverage = {}
 		worker._query.edges = {}
 		worker._coverage_edges(x.world,1)
-		checks.rebuilt_private_floor_does_not_read_old_seed = worker._coverage_cache[1].has("source") and worker._cached_coverage(1,"priority")==null
+		checks.rebuilt_private_floor_does_not_read_old_seed = worker._coverage_cache[1].has("source") and worker._cached_coverage(1,priority_key)==null
 		worker.end_query()
 		batch.begin_apply()
 		for visit_id: String in input.ids:
-			batch.consume(x.world,x.environment,visit_id,str(x.world.facts.visits[visit_id].actor_id))
+			var location: Dictionary = x.world.facts.actors[x.world.facts.visits[visit_id].actor_id].location
+			batch.consume(x.environment,Vector3i(int(location.floor_id),int(location.cell[0]),int(location.cell[1])))
 		batch.end_apply(x.environment)
 	else:
 		checks.seed_present = false
 	x.environment.end_query()
 	checks.world_readonly = x.world.freeze()==before
 	x.simulation.dispose()
-	return {"ok":not checks.values().has(false),"checks":checks,"scope":"Internal cache mapping and borrowing contract only. Artificial priority/empty payloads do not define valid environment geometry or business results; the 128-entry budget uses separate real coverage queries."}
+	return {"ok":not checks.values().has(false),"checks":checks,"scope":"Internal cache mapping and borrowing contract only. Artificial priority/empty payloads do not define valid environment geometry or business results; unlimited retention uses separate real coverage queries."}
 
 func _water_inputs(suite: RefCounted, content: HospitalContent) -> Dictionary:
 	var seed: Dictionary = _seed(suite,content,2)
@@ -421,22 +418,22 @@ func _water_inputs(suite: RefCounted, content: HospitalContent) -> Dictionary:
 	var peer: Dictionary = x.world.facts.actors[x.world.facts.visits[seed.ids[1]].actor_id]
 	subject.location.cell = [48,80]
 	peer.location.cell = [44,80]
-	suite._add_facility(x.world,"worker_water_a","FUR17",null,[50,80])
-	suite._add_facility(x.world,"worker_water_b","FUR17",null,[52,80])
+	suite._add_facility(x.world,"worker_water_a","core:FUR17",null,[50,80])
+	suite._add_facility(x.world,"worker_water_b","core:FUR17",null,[52,80])
 	var rows: Array = []
 	var checks: Dictionary = {}
 	var input: Dictionary = {"ids":[seed.ids[0]],"name":"two_water_candidates"}
 	input.facts = x.world.freeze()
 	var available: Dictionary = _observation_pair(input,content)
 	rows.append(available)
-	checks.available = available.ok and available.observations.size()==1 and bool(available.observations[0].actual.water) and available.observations[0].water_candidates.size()==2
+	checks.available = available.ok and available.observations.size()==1 and bool(available.observations[0].actual.water)
 	peer.location.cell = x.space.facility_layout(x.world,"worker_water_a").patient_cell.duplicate()
 	x.world.touch()
 	input.facts = x.world.freeze()
 	input.name = "current_body_at_first_water"
 	var body: Dictionary = _observation_pair(input,content)
 	rows.append(body)
-	checks.current_body_uses_live_original_water_predicate = body.ok and not x.environment._water_usable(x.world,x.world.facts.facilities.worker_water_a,str(subject.id))
+	checks.location_keeps_water_while_body_blocks_person = body.ok and body.observations[0].actual.water and not x.environment._water_usable(x.world,x.world.facts.facilities.worker_water_a,str(subject.id))
 	peer.location.cell = [44,80]
 	x.world.facts.facilities.worker_water_a.failed = true
 	x.world.facts.facilities.worker_water_b.failed = true
@@ -445,7 +442,7 @@ func _water_inputs(suite: RefCounted, content: HospitalContent) -> Dictionary:
 	input.name = "failed_sources_contribute_no_water"
 	var failed: Dictionary = _observation_pair(input,content)
 	rows.append(failed)
-	checks.both_failed = failed.ok and not bool(failed.observations[0].actual.water) and failed.observations[0].water_candidates.is_empty()
+	checks.both_failed = failed.ok and not bool(failed.observations[0].actual.water)
 	x.world.facts.facilities.worker_water_a.failed = false
 	var reserved: String = x.space.reserve_facility(x.world,"worker_water_a",str(peer.id),str(peer.id))
 	checks.real_reservation_created = reserved.is_empty() and x.world.facts.adaptations.has("worker_water_a")
@@ -461,69 +458,7 @@ func _water_inputs(suite: RefCounted, content: HospitalContent) -> Dictionary:
 			input.name = "current_reservation_permission_"+str(permission)
 			var observed: Dictionary = _observation_pair(input,content)
 			rows.append(observed)
-			checks["permission_boundary_"+str(rows.size())] = observed.ok and (subject.id in x.world.facts.adaptations.worker_water_a.staff_ids)==permission
+			checks["permission_boundary_"+str(rows.size())] = observed.ok and observed.observations[0].actual.water and (subject.id in x.world.facts.adaptations.worker_water_a.staff_ids)==permission
 	var validation: String = x.world.validate(content)
 	x.simulation.dispose()
-	return {"ok":seed.validation.is_empty() and validation.is_empty() and not checks.values().has(false),"checks":checks,"observations":rows,"validation":validation,"scope":"Access grant changes current reservation permission; it does not grant business ownership or bypass the original water predicate."}
-
-func _numeric_finish(facts: Dictionary, content: HospitalContent) -> Dictionary:
-	var x: Dictionary = _bind(facts,content)
-	var worker: RefCounted = WorkerBatch.WorkerEnvironment.new(content,HospitalSpace.new(content))
-	var rows: Array = []
-	var ok: bool = true
-	for point: Array in [[110,15],[110,20],[1,10],[102,0]]:
-		var input: Dictionary = {"value":int(point[0]),"noise":int(point[1]),"water":false}
-		var expected_input: Dictionary = input.duplicate(true)
-		expected_input.water = true
-		expected_input.value += int(content.balance.environment.water_bonus)
-		var expected: Dictionary = x.environment._finish_observation(expected_input)
-		# Select the deferred path as a calculation input, then start the
-		# numeric boundary after the successful live permission decision.
-		worker.water_candidates.clear()
-		worker.water_candidates.append("numeric_boundary")
-		var raw: Dictionary = worker._finish_observation(input)
-		var deferred: bool = raw.get("_worker_sample_raw",false)==true and raw.value==int(point[0])-int(point[1])
-		raw._worker_sample_water = []
-		# Numeric finishing begins after an already successful main-thread water
-		# decision. This is not a fabricated source or a legal-world flow claim.
-		raw.water = true
-		var batch: RefCounted = WorkerBatch.new()
-		batch._last = {"consumed":0}
-		var item: Array = []
-		item.resize(WorkerBatch.ResultSlot.SIZE)
-		item[WorkerBatch.ResultSlot.OBSERVATION] = raw
-		item[WorkerBatch.ResultSlot.COVERAGE] = {}
-		batch._observations = {"numeric":item}
-		var actual: Dictionary = batch.consume(x.world,x.environment,"numeric","")
-		var equal: bool = actual==expected and deferred
-		ok = ok and equal
-		rows.append({"before_noise":point[0],"noise":point[1],"expected":expected,"actual":actual,"equal":equal})
-	x.simulation.dispose()
-	return {"ok":ok,"rows":rows,"scope":"Numeric function boundaries only; these raw totals are not asserted to arise from the authored legal hospital."}
-
-func _no_water_finish(facts: Dictionary, content: HospitalContent) -> Dictionary:
-	var x: Dictionary = _bind(facts,content)
-	var before: Dictionary = x.world.freeze()
-	var worker: RefCounted = WorkerBatch.WorkerEnvironment.new(content,HospitalSpace.new(content))
-	var rows: Array = []
-	var ok: bool = true
-	for point: Array in [[110,15,95,"moist"],[110,20,90,"moist"],[1,10,0,"moist"],[102,0,100,"moist"],[-3,0,0,"moist"],[110,15,95,"dry"],[102,0,100,"dry"]]:
-		var input: Dictionary = {"value":point[0],"noise":point[1],"water":false,"quiet":false,"clean":true,"dirt":0,"moist":false,"dry":false,"light":false,"cool":false,"status":""}
-		var expected: Dictionary = input.duplicate(true)
-		expected.value = point[2]
-		expected.quiet = int(point[1])==0
-		expected[str(point[3])] = true
-		expected.status = "current"
-		worker._finish_preference_sources(input,{"id":"calculation_source","distance":2,"preference":point[3]},{})
-		var observation: Dictionary = worker._finish_observation(input)
-		var ready: bool = true
-		for field: String in ["_worker_sample_raw","_worker_sample_water","_worker_sample_moisture","_worker_sample_water_distances"]: ready = ready and not observation.has(field)
-		var batch: RefCounted = WorkerBatch.new()
-		batch._last = {"consumed":0}
-		batch._observations = {"finished":[observation,{}]}
-		var actual: Dictionary = batch.consume(x.world,x.environment,"finished","")
-		var equal: bool = ready and actual==expected and x.world.freeze()==before
-		ok = ok and equal
-		rows.append({"raw_value":point[0],"noise":point[1],"expected":expected,"actual":actual,"finished_without_temporary_fields":ready,"equal":equal})
-	x.simulation.dispose()
-	return {"ok":ok,"rows":rows,"scope":"Independent arithmetic and moisture-signal calculation inputs only. No facility permission, placement or movement is asserted here."}
+	return {"ok":seed.validation.is_empty() and validation.is_empty() and not checks.values().has(false),"checks":checks,"observations":rows,"validation":validation,"scope":"The same working water source contributes to the location while actual bodies and reservations affect personal use."}

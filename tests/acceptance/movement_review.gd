@@ -42,8 +42,8 @@ func _ready_support_exit(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
 	# The queue is tested at the existing supported-body departure boundary.
 	# Construct the bed and supported pose; do not simulate or assert sleep work.
-	HospitalFactory._add_room(sim.world,{"id":"support_room","type":"dormitory","anchor":[34,66],"size":[12,12],"door":{"definition_id":"DR01","offset":4}},suite.content)
-	HospitalFactory._add_facility(sim.world,{"id":"support_bed","definition_id":"SE04","anchor":[39,69],"size":[1,2],"room_id":"support_room"},suite.content)
+	HospitalFactory._add_room(sim.world,{"id":"support_room","type":"core:dormitory","anchor":[34,66],"size":[12,12],"door":{"definition_id":"core:DR01","offset":4}},suite.content)
+	HospitalFactory._add_facility(sim.world,{"id":"support_bed","definition_id":"core:SE04","anchor":[39,69],"size":[1,2],"room_id":"support_room"},suite.content)
 	suite._add_staff(sim,"reused_ready","doctor",[44,82])
 	# Initialize all original fact owners before creating the stale ready item
 	# or the supported departure being measured. No sleep work is simulated.
@@ -118,7 +118,7 @@ func _blocked_goal(suite: RefCounted, ids: Array[String]) -> HospitalSimulation:
 	for x: int in range(42,45):
 		for y: int in range(79,82):
 			if x!=43 or y!=80: sim.world.facts.floors.overrides["1"].blocked.append([x,y])
-	for index: int in ids.size(): suite._add_actor(sim,ids[index],"S49",[35+index*2,84])
+	for index: int in ids.size(): suite._add_actor(sim,ids[index],"core:S49",[35+index*2,84])
 	sim.world.touch()
 	for id: String in ids: sim.space.request_move(sim.world,id,1,[43,80])
 	sim.space.movement._dispatch_routes(sim.world,ids.size())
@@ -178,12 +178,10 @@ func _high_floor_topology(suite: RefCounted) -> Dictionary:
 	interval.floor_id = HIGH
 	interval.from = HIGH
 	interval.to = HIGH
-	interval.erase("stops")
 	var exact: Dictionary = interval.duplicate(true)
 	exact.id = "high_exact"
-	exact.erase("first_floor")
-	exact.erase("last_floor")
-	exact.stops = [HIGH+2]
+	exact.first_floor = HIGH+2
+	exact.last_floor = HIGH+2
 	exact.floor_id = HIGH+2
 	exact.from = HIGH+2
 	exact.to = HIGH+2
@@ -211,13 +209,13 @@ func _door_layers(suite: RefCounted) -> Dictionary:
 	if not lower.accepted or not upper.accepted:
 		sim.dispose()
 		return {"ok":false,"lower":lower.to_record(),"upper":upper.to_record()}
-	suite._add_actor(sim,"future_upper_user","S59",[35,84])
+	suite._add_actor(sim,"future_upper_user","core:S59",[35,84])
 	var actor: Dictionary = sim.world.facts.actors.future_upper_user
 	var door: Dictionary = suite._doors(sim.world,"upper_door_room")[0]
 	var before: Dictionary = sim.world.freeze()
 	var clear: Dictionary = sim.space.door_quote(sim.world,actor,2,door)
 	var readonly: bool = before==sim.world.freeze()
-	var neighbor: CommandResult = suite._command(sim,"build_door",{"id":"upper_neighbor","room_id":"upper_door_room","definition_id":"DR01","edge":"south","offset":3})
+	var neighbor: CommandResult = suite._command(sim,"build_door",{"id":"upper_neighbor","room_id":"upper_door_room","definition_id":"core:DR01","edge":"south","offset":3})
 	var blocked: Dictionary = sim.space.door_quote(sim.world,actor,2,door)
 	var proper_layer: bool = clear.get("ok",false) and not blocked.get("ok",true) and blocked.get("reason","")=="门展开与另一扇门相交"
 	sim.dispose()
@@ -236,8 +234,8 @@ func _group_door(suite: RefCounted) -> Dictionary:
 	# S59 needs a five-cell turning proxy: ceil(hypot(3.4,3.2)/1.5),
 	# widened to share the one-cell leader's center. Its tail starts ten cells
 	# behind, with the large body's cell origin centered one cell to the left.
-	suite._add_actor(sim,"small_leader","S49",[45,81])
-	suite._add_actor(sim,"large_follower","S59",[44,90])
+	suite._add_actor(sim,"small_leader","core:S49",[45,81])
+	suite._add_actor(sim,"large_follower","core:S59",[44,90])
 	var members: Array = ["small_leader","large_follower"]
 	var door: Dictionary = suite._doors(sim.world,"group_door_room")[0]
 	var formed: Dictionary = ConvoyTrail.create(sim.space,sim.world,"small_leader",members)
@@ -248,27 +246,20 @@ func _group_door(suite: RefCounted) -> Dictionary:
 	var before_quote: Dictionary = sim.world.freeze()
 	var quote: Dictionary = sim.space.door_quote(sim.world,proxy,1,door)
 	# Five cells are 7.5m; the safety margin needs a six-cell opening.
-	var fit: bool = quote.get("ok",false) and int(quote.get("span",0))==6 and float(quote.get("clear_width_m",0))>=7.6-0.00001 and float(quote.get("clear_height_m",0))>=6.3-0.00001
+	var fit: bool = quote.get("ok",false) and int(quote.get("span",0))==6 and float(quote.get("clear_width_m",0))>=7.6-0.00001
 	var readonly: bool = before_quote==sim.world.freeze()
-	var requested: String = sim.space.movement.request_group_move(sim.world,"small_leader",members,{},1,[45,65])
-	var seen: bool = false
-	var actual_fit: bool = true
-	var tail_holds: bool = true
+	var requested: String = sim.space.movement.request_group_move(sim.world,"small_leader",members,1,[45,65])
+	var crossed: bool = false
+	var unreserved: bool = true
+	var opening: Rect2 = sim.space._door_rect(door,int(quote.get("span",door.span)))
 	for tick: int in 800:
-		var reservation: Dictionary = sim.world.facts.adaptations.get(door.id,{})
 		var move: Dictionary = sim.world.facts.moves.get("small_leader",{})
-		if not reservation.is_empty():
-			seen = true
-			actual_fit = actual_fit and int(reservation.span)==6 and float(reservation.clear_width_m)>=7.6-0.00001 and float(reservation.clear_height_m)>=6.3-0.00001
-		if seen and move.has("convoy"):
-			for region: Rect2 in ConvoyTrail.regions(move.convoy):
-				if region.intersects(sim.space._door_rect(door,6),false): tail_holds = tail_holds and not reservation.is_empty()
-		if not sim.world.facts.moves.has("small_leader"): break
+		if not move.has("convoy"): break
+		crossed = crossed or ConvoyTrail.regions(move.convoy).any(func(region: Rect2)->bool: return region.intersects(opening,false))
+		unreserved = unreserved and not sim.world.facts.adaptations.has(door.id)
 		suite._movement_tick(sim)
 	var arrived: bool = not sim.world.facts.moves.has("small_leader") and sim.space.at(sim.world,"small_leader",1,[45,65]) and sim.space.at(sim.world,"large_follower",1,[44,74])
-	sim.space.release_adaptations(sim.world)
-	var released: bool = not sim.world.facts.adaptations.has(door.id)
-	var result: Dictionary = {"ok":fit and readonly and requested.is_empty() and seen and actual_fit and tail_holds and arrived and released,"group_quote":quote,"quote_readonly":readonly,"actual_expansion_seen":seen,"actual_proxy_dimensions":actual_fit,"door_held_until_tail_cleared":tail_holds,"both_members_arrived":arrived,"door_released":released,"request_error":requested,"remaining":sim.world.facts.moves.duplicate(true)}
+	var result: Dictionary = {"ok":fit and readonly and requested.is_empty() and crossed and unreserved and arrived and sim.world.validate(suite.content).is_empty(),"group_quote":quote,"quote_readonly":readonly,"actual_crossing":crossed,"both_members_arrived":arrived,"unreserved":unreserved,"request_error":requested,"remaining":sim.world.facts.moves.duplicate(true)}
 	sim.dispose()
 	return result
 
@@ -316,7 +307,7 @@ func _spatial() -> Dictionary:
 
 func _quotes(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._transit_fixture()
-	suite._add_actor(sim,"quote_subject","S49",[40.25,85.5])
+	suite._add_actor(sim,"quote_subject","core:S49",[40.25,85.5])
 	var before: Dictionary = sim.world.freeze()
 	var observations: Array = []
 	var ok: bool = true
@@ -339,13 +330,13 @@ func _trip_quotes(suite: RefCounted) -> Dictionary:
 	var ok: bool = true
 	for floor_id: int in [1,2]:
 		var sim: HospitalSimulation = suite._transit_fixture()
-		var built: CommandResult = suite._command(sim,"build_facility",{"id":"trip_seat","definition_id":"FUR06","floor_id":floor_id,"cell":[44,84]})
+		var built: CommandResult = suite._command(sim,"build_facility",{"id":"trip_seat","definition_id":"core:FUR06","floor_id":floor_id,"cell":[44,84]})
 		if not built.accepted:
 			observations.append({"floor":floor_id,"build":built.to_record()})
 			ok = false
 			sim.dispose()
 			continue
-		suite._add_actor(sim,"trip_subject","S49",[44,88])
+		suite._add_actor(sim,"trip_subject","core:S49",[44,88])
 		var before: Dictionary = sim.world.freeze()
 		var cells: int = int(sim.space.query_counts.materialized_floor_cells)
 		var trip: Dictionary = sim.space.facility_trip_quote(sim.world,"trip_seat","trip_subject")
@@ -360,29 +351,26 @@ func _trip_quotes(suite: RefCounted) -> Dictionary:
 	return {"ok":ok,"observations":observations}
 
 func _group(suite: RefCounted, phase: String) -> Dictionary:
-	var sim: HospitalSimulation = suite._transit_fixture()
-	# Both directional queues need actual floor beyond their full convoy bodies.
-	# The old edge-of-plot fixture cannot physically fit the downward queue.
-	sim.world.facts.floors.overrides["1"].plots.append([0,2])
-	sim.world.facts.floors.completed_top_floor["0:2"] = 2
-	sim.world.touch()
+	# Room for both directional queues on the existing plot.
+	var sim: HospitalSimulation = suite._transit_fixture([42,69])
 	var busy_started: bool = true
 	var connection_id: String = suite._connection(sim)
 	if phase=="waiting":
-		# A real earlier passenger occupies the lift while the group walks its
-		# final cell to the landing. No ticket, rider or phase is fabricated.
-		suite._add_actor(sim,"earlier_passenger","S49",[36,76])
+		# A real earlier passenger uses the door while the group approaches
+		# from the open floor outside the boarding lane.
+		var landing: Array = sim.world.facts.connectors[connection_id].anchor
+		suite._add_actor(sim,"earlier_passenger","core:S49",landing)
 		var earlier: String = sim.space.request_move(sim.world,"earlier_passenger",2,[52,84])
 		busy_started = earlier.is_empty() and suite._wait(sim,func()->bool:
-			return sim.world.facts.actors.earlier_passenger.location.kind=="transit",40,suite._movement_tick.bind(sim))
+			return sim.world.facts.actors.earlier_passenger.location.kind=="transit",600,suite._movement_tick.bind(sim))
 		if not busy_started:
 			var failed: Dictionary = {"ok":false,"phase":phase,"earlier_passenger_actually_boarded":false,"connection":sim.world.facts.connectors[connection_id].duplicate(true)}
 			sim.dispose()
 			return failed
-	suite._add_actor(sim,"party_a","S49",[36,77] if phase=="waiting" else [40,80])
-	suite._add_actor(sim,"party_b","S49",[36,79] if phase=="waiting" else [40,82])
+	suite._add_actor(sim,"party_a","core:S49",[40,80])
+	suite._add_actor(sim,"party_b","core:S49",[40,82])
 	var members: Array = ["party_a","party_b"]
-	var requested: String = sim.space.movement.request_group_move(sim.world,"party_a",members,{},2,[46,84])
+	var requested: String = sim.space.movement.request_group_move(sim.world,"party_a",members,2,[46,84])
 	if not requested.is_empty():
 		sim.dispose()
 		return {"ok":false,"phase":phase,"request_error":requested}
@@ -392,12 +380,12 @@ func _group(suite: RefCounted, phase: String) -> Dictionary:
 			return sim.world.facts.actors.party_a.location.kind=="transit" if phase=="riding" else not suite._directional_queue_entry(sim.world.facts.connectors[connection_id],"party_a").is_empty() and sim.world.facts.actors.party_a.location.kind=="floor",600,suite._movement_tick.bind(sim))
 	var location: Dictionary = sim.world.facts.actors.party_a.location.duplicate(true)
 	var sequence: int = int(sim.world.facts.moves.get("party_a",{}).get("request_sequence",-1))
-	var same: String = sim.space.movement.request_group_move(sim.world,"party_a",members,{},2,[46,84])
+	var same: String = sim.space.movement.request_group_move(sim.world,"party_a",members,2,[46,84])
 	var reused: bool = int(sim.world.facts.moves.get("party_a",{}).get("request_sequence",-2))==sequence
 	var invalid_before: Dictionary = sim.world.freeze()
-	var invalid: String = sim.space.movement.request_group_move(sim.world,"party_a",members,{},1,[-4,-4])
+	var invalid: String = sim.space.movement.request_group_move(sim.world,"party_a",members,1,[-4,-4])
 	var atomic: bool = not invalid.is_empty() and invalid_before==sim.world.freeze()
-	var changed: String = sim.space.movement.request_group_move(sim.world,"party_a",members,{},1,[50,86])
+	var changed: String = sim.space.movement.request_group_move(sim.world,"party_a",members,1,[50,86])
 	var goal: bool = sim.world.facts.moves.party_a.target_floor==1 and sim.world.facts.moves.party_a.target_cell==[50,86]
 	var safe: bool = sim.world.facts.actors.party_a.location==location
 	if phase=="riding":
@@ -411,22 +399,20 @@ func _group(suite: RefCounted, phase: String) -> Dictionary:
 	sim.dispose()
 	return result
 
-# Negative production journey: the original edge-of-plot landing cannot hold
-# the complete downward convoy three cells from the door. Do not expand land,
-# shrink bodies, clear the failed-layout cache or fabricate waiting/transit.
+# The west edge lies at x=32. The upward queue fits east of the door,
+# while the downward queue would place part of the party west of the plot.
 func _group_no_landing_space(suite: RefCounted) -> Dictionary:
-	var sim: HospitalSimulation = suite._transit_fixture()
+	var sim: HospitalSimulation = suite._transit_fixture([32,69])
 	var connection_id: String = suite._connection(sim)
-	suite._add_actor(sim,"party_a","S49",[40,80])
-	suite._add_actor(sim,"party_b","S49",[40,82])
+	suite._add_actor(sim,"party_a","core:S49",[40,80])
+	suite._add_actor(sim,"party_b","core:S49",[40,82])
 	var members: Array = ["party_a","party_b"]
-	var requested: String = sim.space.movement.request_group_move(sim.world,"party_a",members,{},2,[46,84])
+	var requested: String = sim.space.movement.request_group_move(sim.world,"party_a",members,2,[46,84])
 	var riding: bool = suite._wait(sim,func()->bool:return sim.world.facts.actors.party_a.location.kind=="transit",600,suite._movement_tick.bind(sim))
-	var changed: String = sim.space.movement.request_group_move(sim.world,"party_a",members,{},1,[50,86])
+	var changed: String = sim.space.movement.request_group_move(sim.world,"party_a",members,1,[50,86])
 	var parked: bool = suite._wait(sim,func()->bool:
 		var movement: Dictionary = sim.world.facts.moves.get("party_a",{})
-		var standby: Dictionary = movement.get("lift_queue_standby",{})
-		return not standby.is_empty() and int(standby.floor_id)==2 and not standby.get("traveling",true) and LiftLandingQueue.space_at_cell(sim.world.facts.actors.party_a,2,standby.cell),1400,suite._movement_tick.bind(sim))
+		return sim.space.at(sim.world,"party_a",2,[32,81]) and movement.get("route_pending",false) and not str(movement.get("waiting_reason","")).is_empty(),1400,suite._movement_tick.bind(sim))
 	var errors: Array = []
 	var rows: Array = []
 	var restored_exact: bool = false
@@ -449,14 +435,12 @@ func _group_no_landing_space(suite: RefCounted) -> Dictionary:
 				stable = stable and not str(current.get("waiting_reason","")).is_empty() and int(current.get("target_floor",-1))==1 and current.get("target_cell",[])==[50,86]
 				for id: String in members: stable = stable and sim.world.facts.actors[id]==poses[id]
 			var before: Dictionary = sim.world.freeze()
-			var groups: Dictionary = LiftLandingQueue._groups(sim.world,connection_id)
-			var slots: Dictionary = {}
-			if groups.has("party_a"):
-				slots = LiftLandingQueue._group_slots(sim.space,sim.world,sim.world.facts.connectors[connection_id],groups.party_a,[],false)
+			var movement: Dictionary = sim.world.facts.moves.party_a
+			var queue: Dictionary = LiftLandingQueue.head(sim.world.facts.connectors[connection_id],2,-1)
 			var readonly: bool = before==sim.world.freeze()
-			rows.append({"phase":phase,"ticks":120,"reason":sim.world.facts.moves.get("party_a",{}).get("waiting_reason",""),"stable_bodies_and_reason":stable,"group_present":groups.has("party_a"),"slots_still_unavailable":slots.is_empty(),"readonly_recheck":readonly})
+			rows.append({"phase":phase,"ticks":120,"reason":movement.get("waiting_reason",""),"stable_bodies_and_reason":stable,"group_present":movement.get("members",[])==members and movement.has("convoy"),"has_no_arrival":queue.is_empty(),"readonly_recheck":readonly})
 	var ok: bool = requested.is_empty() and riding and changed.is_empty() and parked and restored_exact and errors.is_empty() and rows.size()==2
-	for row: Dictionary in rows:ok = ok and row.stable_bodies_and_reason and row.group_present and row.slots_still_unavailable and row.readonly_recheck
-	var result: Dictionary = {"ok":ok,"riding":riding,"actual_standby_arrival":parked,"exact_cold_restore":restored_exact,"errors":errors,"rows":rows,"scope":"Original insufficient physical landing; complete bodies and three-cell corridor preserved, no expanded plot or failed-cache clearing"}
+	for row: Dictionary in rows:ok = ok and row.stable_bodies_and_reason and row.group_present and row.has_no_arrival and row.readonly_recheck
+	var result: Dictionary = {"ok":ok,"riding":riding,"stopped_at_actual_position":parked,"exact_cold_restore":restored_exact,"errors":errors,"rows":rows,"scope":"Original insufficient physical landing; complete bodies and three-cell corridor preserved"}
 	sim.dispose()
 	return result

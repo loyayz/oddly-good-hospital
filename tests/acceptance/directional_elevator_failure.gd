@@ -15,10 +15,10 @@ func seed_record()->Dictionary:
  return {}
 func setup(seed:Dictionary)->Dictionary:
  var s:HospitalSimulation=suite._fixture();suite._history_height(s,4);s.world.facts.rng.equipment=seed.record.duplicate(true)
- var commands:Array=[suite._command(s,"connector_build",{"definition_id":"VC02","floor_id":1,"cell":[36,72]}).to_record()]
+ var commands:Array=[suite._command(s,"connector_build",{"definition_id":"core:VC03","floor_id":1,"cell":[36,69]}).to_record()]
  var cid:String=suite._connection(s)
  for f:int in [2,3,4]:commands.append(suite._command(s,"connector_extend",{"connection_id":cid,"floor_id":f}).to_record())
- suite._add_actor(s,"positioner","S49",[44,82],1)
+ suite._add_actor(s,"positioner","core:S49",[44,82],1)
  var request:String=s.space.request_move(s.world,"positioner",4,[55,86]);var arrived:bool=false;var error:String=""
  for i:int in 500:
   s.services.maintenance.boundaries(s.world);suite._movement_tick(s)
@@ -26,7 +26,7 @@ func setup(seed:Dictionary)->Dictionary:
   if not error.is_empty():break
   arrived=s.space.at(s.world,"positioner",4,[55,86]) and not s.world.facts.moves.has("positioner")
   if arrived:break
- suite._add_actor(s,"near","S49",[42,80],1);suite._add_actor(s,"far","S49",[44,82],1)
+ suite._add_actor(s,"near","core:S49",[42,80],1);suite._add_actor(s,"far","core:S49",[44,82],1)
  var r:Dictionary={"ok":commands.all(func(c:Dictionary)->bool:return c.accepted) and request.is_empty() and arrived and error.is_empty() and s.world.sim_tick<600,"commands":commands,"error":error,"tick":s.world.sim_tick,"facts":s.world.freeze()};s.dispose();return r
 func requests(s:HospitalSimulation)->Array:
  return [s.space.request_move(s.world,"near",2,[45,82]),s.space.request_move(s.world,"far",3,[48,82])]
@@ -66,9 +66,9 @@ func case(facts:Dictionary,wanted:String,offset:int,stem:String)->Dictionary:
   if not e.is_empty():errors.append(e);break
   safe_arrivals=complete(s)
   if safe_arrivals:break
- var down_complete:bool=false;var up:Dictionary={};var down:Dictionary={}
+ var down_complete:bool=false;var up:bool=true;var down:bool=false
  if safe_arrivals:
-  up=HospitalTransit.quote(s.space,s.world,c,"near",2,3,0);down=HospitalTransit.quote(s.space,s.world,c,"far",3,1,0)
+  up=s.space.navigation._can_ride(c,2,3);down=s.space.navigation._can_ride(c,3,1)
   s.space.request_move(s.world,"near",1,[45,82]);s.space.request_move(s.world,"far",1,[48,82])
   for i:int in 1600:
    suite._movement_tick(s);s.services.maintenance.boundaries(s.world)
@@ -76,7 +76,7 @@ func case(facts:Dictionary,wanted:String,offset:int,stem:String)->Dictionary:
    if not e.is_empty():errors.append(e);break
    down_complete=complete(s,true)
    if down_complete:break
- var report:Dictionary={"ok":actual_phase==wanted and requests_ok and natural_fault and bool(occupied.occupied) and not safe_before and safe_arrivals and premature_failed.is_empty() and down_complete and not up.get("ok",true) and down.get("ok",false) and c.failed and errors.is_empty(),"wanted_phase":wanted,"actual_phase_at_normal_scan":actual_phase,"delay_ticks":delay,"natural_fault":natural_fault,"occupied_before_scan":occupied,"safe_free_before_scan":safe_before,"safe_original_destinations":safe_arrivals,"failed_while_riders_still_present":premature_failed,"downward_return_complete":down_complete,"up_quote":up,"down_quote":down,"errors":errors,"final_connector":c.duplicate(true),"final_moves":s.world.facts.moves.duplicate(true)}
+ var report:Dictionary={"ok":actual_phase==wanted and requests_ok and natural_fault and bool(occupied.occupied) and not safe_before and safe_arrivals and premature_failed.is_empty() and down_complete and not up and down and c.failed and errors.is_empty(),"wanted_phase":wanted,"actual_phase_at_normal_scan":actual_phase,"delay_ticks":delay,"natural_fault":natural_fault,"occupied_before_scan":occupied,"safe_free_before_scan":safe_before,"safe_original_destinations":safe_arrivals,"failed_while_riders_still_present":premature_failed,"downward_return_complete":down_complete,"up_available":up,"down_available":down,"errors":errors,"final_connector":c.duplicate(true),"final_moves":s.world.facts.moves.duplicate(true)}
  if not stem.is_empty():
   FileAccess.open(stem+"-before-scan.bin",FileAccess.WRITE).store_var(before,true)
   FileAccess.open(stem+"-after-scan.bin",FileAccess.WRITE).store_var(after_fault,true)

@@ -13,23 +13,23 @@ func _input(mode: String) -> Dictionary:
 	var x: Dictionary=_base()
 	var plots: Array=HospitalSpace.floor_plots(x.world,1).duplicate(true)
 	for plot: Array in plots: x.world.facts.floors.completed_top_floor[HospitalSpace.plot_key(plot)]=2
-	x.world.facts.floors.height_intervals=[{"first":1,"last":2,"height_m":float(content.balance.floors.clear_height_m)}]
+
 	x.world.facts.floors.overrides["2"]={"plots":plots.duplicate(true),"blocked":[],"wall_edges":[],"doors":[],"paths":[]}
-	x.world.facts.connectors[LIFT]={"id":LIFT,"definition_id":"VC02","first_floor":1,"last_floor":2,"cell":[58,70],"footprint":[4,4],"rotation":0,"anchor":[59,74],"repair_cell":[57,71],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
+	x.world.facts.connectors[LIFT]={"id":LIFT,"definition_id":"core:VC03","first_floor":1,"last_floor":2,"cell":[54,67],"footprint":[7,7],"rotation":0,"anchor":[54,74],"repair_cell":[61,74],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
+	LiftController.initialize(x.world.facts.connectors[LIFT])
 	x.world.touch()
 	x.sim.services.maintenance.ensure(x.world)
-	x.checks.water_downstairs=_facility(x,"water_downstairs","FUR17",[37,82])
-	x.checks.water_upstairs=_command(x,"build_facility",{"id":"water_upstairs","definition_id":"FUR17","floor_id":2,"cell":[37,82]}).accepted
-	x.checks.remote_desk=_command(x,"build_facility",{"id":DESK,"definition_id":"SE01","floor_id":2,"cell":[47,83]}).accepted
-	_staff(x,NURSE,"nurse",[59,74] if mode in ["landing","blocked"] else [43,88])
+	x.checks.water_downstairs=_facility(x,"water_downstairs","core:FUR17",[37,82])
+	x.checks.water_upstairs=_command(x,"build_facility",{"id":"water_upstairs","definition_id":"core:FUR17","floor_id":2,"cell":[37,82]}).accepted
+	x.checks.remote_desk=_command(x,"build_facility",{"id":DESK,"definition_id":"core:SE01","floor_id":2,"cell":[47,83]}).accepted
+	_staff(x,NURSE,"nurse",[55,74] if mode in ["landing","blocked"] else [43,88])
 	var staff: Dictionary=x.world.facts.staff[NURSE]
-	staff.base_prepared=true
 	staff.active_job_id="floor_desk:"+DESK
 	x.world.facts.floor_guidance.desks[DESK]={"id":DESK,"nurse_id":NURSE,"reason":"","queue":[]}
 	if mode=="blocked":
 		# The actual connector occupies the fourth side of this legal landing.
 		# No body is inside a pillar, and no path or completed arrival is supplied.
-		x.world.facts.floors.overrides["1"].blocked.append_array([[58,74],[60,74],[59,75]])
+		x.world.facts.floors.overrides["1"].blocked.append_array([[54,74],[56,74],[55,75]])
 	x.world.touch()
 	x.sim.space.sync_actor(x.world,NURSE)
 	x.checks.legal_input=x.world.validate(content).is_empty()
@@ -52,9 +52,9 @@ func _departure(mode: String) -> Dictionary:
 	var start: Dictionary=actor.location.duplicate(true)
 	var floor_id: int=int(actor.location.floor_id)
 	var safe_before: bool=x.sim.space.public_areas.safe_wait(x.world,NURSE,floor_id,actor.location.cell)
-	x.checks.expected_initial_safety=safe_before if mode=="public" else not safe_before
+	if mode!="ride": x.checks.expected_initial_safety=safe_before if mode=="public" else not safe_before
 	x.checks.need_accepted=x.sim.services.wellbeing.begin_amenity(x.world,NURSE,"water")
-	var guidance: HospitalFloorGuidance=x.sim.services.floor_guidance
+	var guidance: HospitalVisitQueues=x.sim.services.floor_guidance
 	guidance._assign_desks(x.world)
 	x.checks.original_release_created=x.world.facts.floor_guidance.releases.has(NURSE) and x.world.facts.staff[NURSE].active_job_id=="floor_desk_release:"+DESK
 	observations.original_release=x.world.facts.floor_guidance.releases.get(NURSE,{}).duplicate(true)
@@ -85,7 +85,7 @@ func _departure(mode: String) -> Dictionary:
 		var task: Dictionary=staff.life_task
 		var validation: String=x.world.validate(content)
 		if not validation.is_empty(): observations.errors.append({"tick":x.world.sim_tick,"validation":validation});break
-		x.checks.original_work_segment_preserved=x.checks.original_work_segment_preserved and staff.get("base_prepared",false) and staff.get("base_task",{}).is_empty() and int(staff.last_rest_end_tick)==int(x.before_rest)
+		x.checks.original_work_segment_preserved=x.checks.original_work_segment_preserved and int(staff.last_rest_end_tick)==int(x.before_rest)
 		if releasing:
 			x.checks.local_exit_stays_on_floor=x.checks.local_exit_stays_on_floor and actor.location.kind=="floor" and previous.kind=="floor" and int(actor.location.floor_id)==int(previous.floor_id)
 			if actor.location!=previous: observations.release_walk_steps+=1

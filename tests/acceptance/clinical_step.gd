@@ -22,7 +22,7 @@ static func step(sim: HospitalSimulation, remodel: bool = false, dispatch_gate: 
 	else: sim.clinic.dispatch(world)
 	for staff_id: String in world.ids("staff"):
 		var staff: Dictionary = world.facts.staff[staff_id]
-		staff.dispatch_idle = not HospitalClinicalDevelopment.safe_busy(world,staff_id) and not world.facts.moves.has(staff_id) and staff.get("base_task",{}).is_empty() and str(staff.get("training_job_id","")).is_empty()
+		staff.dispatch_idle = not HospitalClinicalDevelopment.safe_busy(world,staff_id) and not world.facts.moves.has(staff_id) and str(staff.get("training_job_id","")).is_empty()
 		staff.dispatch_idle_tick = world.sim_tick
 	services.wellbeing.dispatch(world)
 	var before_movement: Dictionary = {}

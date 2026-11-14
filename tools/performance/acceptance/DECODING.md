@@ -7,14 +7,14 @@
 在仓库根目录的PowerShell 7 x64中运行，每次使用新的输出路径和fresh pwsh进程：
 
 ```powershell
-pwsh -NoProfile -File tools/performance/acceptance/self-check-raw-etl.ps1
-pwsh -NoProfile -File tools/performance/acceptance/decode-raw-etl.ps1 -Etl '<场次>/allocation/dxgkrnl.etl' -Schema '<场次>/allocation/provider-schema.json' -Output '<新目录>/raw-events.ndjson'
+pwsh -NoProfile -File perf-work/tools/acceptance/self-check-raw-etl.ps1
+pwsh -NoProfile -File perf-work/tools/acceptance/decode-raw-etl.ps1 -Etl '<场次>/allocation/dxgkrnl.etl' -Schema '<场次>/allocation/provider-schema.json' -Output '<新目录>/raw-events.ndjson'
 ```
 
 大型trace可只展开需要的事件ID，减少JSON体积；C#仍读完该ETL并保留所有DxgKrnl回调的原序号，筛选不会重编号：
 
 ```powershell
-pwsh -NoProfile -File tools/performance/acceptance/decode-raw-etl.ps1 -Etl '<场次>/allocation/dxgkrnl.etl' -Schema '<场次>/allocation/provider-schema.json' -EventIds '27,28,29,33,34,35,36,37,38,39,78,110,320,321,364,365,367,371,373,374' -Output '<新目录>/allocation-events.ndjson'
+pwsh -NoProfile -File perf-work/tools/acceptance/decode-raw-etl.ps1 -Etl '<场次>/allocation/dxgkrnl.etl' -Schema '<场次>/allocation/provider-schema.json' -EventIds '27,28,29,33,34,35,36,37,38,39,78,110,320,321,364,365,367,371,373,374' -Output '<新目录>/allocation-events.ndjson'
 ```
 
 EventIds为逗号分隔的十进制ID字符串；缺省时输出所有DxgKrnl记录。输出目录必须已存在，NDJSON及`.meta.json`均不可覆盖。自检只编译C#和处理合成字节；可用`-Output '<新文件>.json'`保存自检结果，默认不向工具目录写文件。

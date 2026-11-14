@@ -43,9 +43,9 @@ func compare_case(c: HospitalContent, helper: RefCounted, kind: String) -> Dicti
 func live_sources(c: HospitalContent, helper: RefCounted) -> Dictionary:
 	var x: Dictionary=helper._input("open_friend")
 	canonical_floors(x.world)
-	helper._facility(x,"sample_light","FUR19",[42,79])
-	helper._facility(x,"sample_water","FUR17",[43,80])
-	var patch: String=x.e.spawn_dirt(x.world,"CL01","sample_patch","sample_patch:1",1,[42,78])
+	helper._facility(x,"sample_light","core:FUR19",[42,79])
+	helper._facility(x,"sample_water","core:FUR17",[43,80])
+	var patch: String=x.e.spawn_dirt(x.world,"core:CL01","sample_patch","sample_patch:1",1,[42,78])
 	x.world.touch()
 	var a: Dictionary=bind_view(c,true);var b: Dictionary=bind_view(c,false)
 	var rows: Array=[]
@@ -85,21 +85,21 @@ func run_cases(c: HospitalContent, selected: Array) -> Dictionary:
 func summary_sources(c: HospitalContent, helper: RefCounted) -> Dictionary:
 	var x: Dictionary = helper._fixture()
 	canonical_floors(x.world)
-	helper._facility(x,"shield_seat","FUR50",[42,75])
-	helper._facility(x,"construction_tools","SE02",[38,80])
+	helper._facility(x,"shield_seat","core:FUR50",[42,75])
+	helper._facility(x,"construction_tools","core:SE02",[38,80])
 	var visit: Dictionary = helper._visit(x)
 	# The tested operation is the summary of an already occupied chair. Use
 	# its legal seated boundary; construction below must reach actual work.
 	var seated: bool = helper._seat_checkpoint(x,visit,"shield_seat")
 	var a: Dictionary = bind_view(c,true)
 	var b: Dictionary = bind_view(c,false)
-	var variants: Dictionary = x.l._chair("FUR50")
+	var variants: Dictionary = x.l._chair("core:FUR50")
 	var rows: Array = []
 	var started: bool = false
 	var order_id: String = ""
 	for state: String in ["quiet","working","paused"]:
 		if state=="working":
-			var order: CommandResult = x.e.execute(x.world,"renovation_order",{"material_id":"MAT01","floor_id":1,"units":[{"cell":[42,78]}],"allow_waiting":true})
+			var order: CommandResult = x.e.execute(x.world,"renovation_order",{"material_id":"core:MAT01","floor_id":1,"units":[{"cell":[42,78]}],"allow_waiting":true})
 			if not order.accepted: return {"ok":false,"order_reason":order.reason}
 			order_id = str(order.changed_ids[0])
 			for tick: int in 400:

@@ -4,11 +4,11 @@ func run(content:HospitalContent)->Dictionary:
  var suite:RefCounted=load("res://tests/acceptance/space.gd").new();suite.content=content
  var observer:RefCounted=load("res://tests/acceptance/unified_local_behavior.gd").new()
  var sim:HospitalSimulation=suite._fixture()
- suite._add_actor(sim,"walker","S49",[35,70])
+ suite._add_actor(sim,"walker","core:S49",[35,70])
  var request:String=sim.space.request_move(sim.world,"walker",1,[45,70])
  suite._movement_tick(sim)
  var sequence:int=int(sim.world.facts.moves.walker.request_sequence)
- suite._add_actor(sim,"blocker","S49",[40,70])
+ suite._add_actor(sim,"blocker","core:S49",[40,70])
  var edited:bool=false;var safe:bool=true;var kept:bool=true;var errors:Array=[];var boundary:Dictionary={};var restored:Dictionary={};var trace:Array=[]
  var wall:Rect2=Rect2(42,70,1,1)
  for tick:int in 300:
@@ -17,7 +17,7 @@ func run(content:HospitalContent)->Dictionary:
   # Observe a real arrival before the next advance invokes _local_resume.
   if not edited and move.has("local_move") and move.local_move.has("rejoin") and actor.location.cell==move.local_move.rejoin.cell and actor.location.cell==move.local_move.target.cell:
    boundary={"cell":actor.location.cell.duplicate(),"move":move.duplicate(true)}
-   HospitalFactory._put_cell(sim.world.facts.floors.overrides["1"].blocked,[42,70]);sim.world.touch()
+   suite._block_cell(sim,[42,70]);sim.world.touch()
    edited=true
    restored=observer._restore_boundary(suite,sim,"walker",["walker","blocker"])
   var before:Rect2=sim.space.body_rectangle(actor)

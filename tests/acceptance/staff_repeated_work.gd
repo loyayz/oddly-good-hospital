@@ -3,9 +3,9 @@ extends "res://tests/acceptance/staff_fixtures.gd"
 class Routes extends HospitalSpace:
 	var route_calls: int = 0
 	var dynamic_batches: int = 0
-	func begin_dynamic_route_query(world: WorldState, refresh_actors: bool = true) -> void:
+	func begin_dynamic_route_query(world: WorldState) -> void:
 		dynamic_batches += 1
-		super.begin_dynamic_route_query(world,refresh_actors)
+		super.begin_dynamic_route_query(world)
 	func route(world: WorldState, actor_id: String, floor_id: int, target: Array, members: Array = [], offsets: Dictionary = {}, ignore_people: bool = false, route_filter: Dictionary = {}) -> Dictionary:
 		route_calls += 1
 		return super.route(world,actor_id,floor_id,target,members,offsets,ignore_people,route_filter)
@@ -33,12 +33,6 @@ class Recruitment extends RecruitmentService:
 		preview_calls += 1
 		return super.standard_preview(world,filter)
 
-class Bases extends HospitalClinicalDevelopment:
-	var entry_calls: int = 0
-	func _base_entry(world: WorldState, staff_id: String, base: Dictionary, busy: Dictionary) -> Dictionary:
-		entry_calls += 1
-		return super._base_entry(world,staff_id,base,busy)
-
 func run(t, database: HospitalContent) -> void:
 	_content = database
 	var started: int = Time.get_ticks_usec()
@@ -51,17 +45,17 @@ func run_views(t, database: HospitalContent) -> void:
 	_content = database
 	var started: int = Time.get_ticks_usec()
 	var occupancy: Dictionary = _occupancy()
-	var bases: Dictionary = _bases()
 	var desks: Dictionary = _desks_and_busy()
-	t.check("STAFF-44",occupancy.ok and bases.ok and desks.ok,{"CL-A03":occupancy,"CL-A04":bases,"shared_desks_and_busy":desks,"elapsed_usec":Time.get_ticks_usec()-started})
+	var offices: Dictionary = _offices()
+	t.check("STAFF-44",occupancy.ok and desks.ok and offices.ok,{"CL-A03":occupancy,"shared_desks_and_busy":desks,"office_selection":offices,"elapsed_usec":Time.get_ticks_usec()-started})
 
 func _tea() -> Dictionary:
 	var x: Dictionary = _fixture({"searcher":"cleaner"})
-	HospitalFactory._add_room(x.world,{"id":"small_rest","type":"rest","anchor":[34,66],"size":[8,8],"door":{"definition_id":"DR04","offset":3}},_content)
-	_facility(x,"rest_chair","FUR06",[36,68],"small_rest")
-	HospitalFactory._add_room(x.world,{"id":"small_dorm","type":"dormitory","anchor":[47,66],"size":[8,8],"door":{"definition_id":"DR04","offset":3}},_content)
-	_facility(x,"bed","SE04",[49,68],"small_dorm")
-	_facility(x,"public_chair","FUR09",[44,80])
+	HospitalFactory._add_room(x.world,{"id":"small_rest","type":"core:rest","anchor":[34,66],"size":[8,8],"door":{"definition_id":"core:DR04","offset":3}},_content)
+	_facility(x,"rest_chair","core:FUR06",[36,68],"small_rest")
+	HospitalFactory._add_room(x.world,{"id":"small_dorm","type":"core:dormitory","anchor":[47,66],"size":[8,8],"door":{"definition_id":"core:DR04","offset":3}},_content)
+	_facility(x,"bed","core:SE04",[49,68],"small_dorm")
+	_facility(x,"public_chair","core:FUR09",[44,80])
 	x.world.facts.staff.searcher.energy = 35.0
 	x.world.touch()
 	var geometry: Routes = Routes.new(_content)
@@ -122,7 +116,7 @@ func _occupancy_expected(world: WorldState, facility_id: String, actor_id: Strin
 
 func _occupancy() -> Dictionary:
 	var x: Dictionary = _fixture()
-	_facility(x,"chair","FUR09",[43,80])
+	_facility(x,"chair","core:FUR09",[43,80])
 	var target: Array = x.space.facility_layout(x.world,"chair").patient_cell
 	var owner: Dictionary = _visit(x,"owner",target)
 	var other: Dictionary = _visit(x,"other",[45,82])
@@ -152,69 +146,6 @@ func _occupancy() -> Dictionary:
 	var changed: bool = leaving.is_empty() and physically_left and HospitalWaitingLife.is_seated(x.world,other.id) and x.l._occupied(x.world,"chair",owner.actor_id) and not x.l._occupied(x.world,"chair",other.actor_id)
 	return {"ok":occupied and expected==actual and self_free and unclaimed and changed,"comparisons":actual.size(),"own_reservation_exemption":self_free,"travelling_intent_has_no_occupancy":unclaimed,"next_query_observes_second_owner":changed,"actual_occupant_cleared_chair":physically_left}
 
-func _base_expected(x: Dictionary, facility_id: String, candidate: String = "") -> Array:
-	var result: Array = []
-	var base: Dictionary = x.space.facility_layout(x.world,facility_id)
-	for id: String in x.world.ids("staff"):
-		var staff: Dictionary = x.world.facts.staff[id]
-		var task: Dictionary = staff.get("base_task",{})
-		if task.get("facility_id","")!=facility_id and id!=candidate: continue
-		var commitment: int = 2
-		if not HospitalClinicalDevelopment.safe_busy(x.world,id) and staff.get("on_shift",false) and staff.life_task.phase=="idle":
-			var movement: Dictionary = x.world.facts.moves.get(id,{})
-			if not movement.is_empty() and int(movement.target_floor)==int(base.floor_id) and movement.target_cell==HospitalClinicalDevelopment._operator(base): commitment = 1
-			elif task.get("phase","")=="working" and movement.is_empty() and x.space.at(x.world,id,int(base.floor_id),HospitalClinicalDevelopment._operator(base)): commitment = 0
-		result.append({"id":id,"queue_tick":x.d._base_order_tick(x.world,staff),"commitment":commitment})
-	result.sort_custom(x.d._base_before)
-	return result
-
-func _bases() -> Dictionary:
-	var x: Dictionary = _fixture({"first":"nurse","second":"nurse","candidate":"nurse"})
-	var definition: String = str(_content.balance.staff_work_bases.nurse_equipment_id)
-	_facility(x,"base",definition,[35,68])
-	for id: String in ["first","second"]:
-		x.world.facts.staff[id].base_task = {"facility_id":"base","phase":"travel","queue_tick":0}
-		x.world.facts.staff[id].on_shift = true
-	x.world.touch()
-	var service: Bases = Bases.new(_content,x.space)
-	x.d = service
-	var query: Dictionary = service._base_view(x.world)
-	service._base_batch = query
-	var incoming: bool = query.incoming==_incoming_expected(x.world)
-	var same: bool = service._base_line(x.world,"base")==_base_expected(x,"base")
-	service._base_line(x.world,"base")
-	var existing_calls: int = service.entry_calls
-	same = same and service._base_line(x.world,"base","candidate")==_base_expected(x,"base","candidate")
-	var prior: Array = service._base_signature(x.world,"first")
-	x.world.facts.staff.first.base_task = {}
-	service._refresh_base_view(x.world,"first",prior)
-	same = same and service._base_line(x.world,"base")==_base_expected(x,"base")
-	incoming = incoming and query.incoming==_incoming_expected(x.world)
-	for phase: String in ["working","travel"]:
-		prior = service._base_signature(x.world,"second")
-		x.world.facts.staff.second.base_task.phase = phase
-		service._refresh_base_view(x.world,"second",prior)
-		incoming = incoming and query.incoming==_incoming_expected(x.world)
-	prior = service._base_signature(x.world,"second")
-	x.world.facts.staff.second.base_task = {}
-	service._refresh_base_view(x.world,"second",prior)
-	incoming = incoming and query.incoming==_incoming_expected(x.world)
-	prior = service._base_signature(x.world,"candidate")
-	x.world.facts.staff.candidate.base_task = {"facility_id":"base","phase":"travel","queue_tick":0}
-	service._refresh_base_view(x.world,"candidate",prior)
-	incoming = incoming and query.incoming==_incoming_expected(x.world) and query.incoming==["candidate"]
-	var restored: WorldState = WorldState.new(x.world.freeze())
-	var replacement: Dictionary = service._base_context(restored)
-	incoming = incoming and replacement.world_id==restored.get_instance_id() and replacement.incoming==_incoming_expected(restored)
-	service._base_batch = {}
-	return {"ok":same and incoming and existing_calls==2,"independent_queue_equal":same,"incoming_matches_full_scan_through_changes_and_restore":incoming,"entry_calls_two_identical_queries":existing_calls,"entry_calls_with_candidate_and_changed_owner":service.entry_calls}
-
-func _incoming_expected(world: WorldState) -> Array:
-	var result: Array = []
-	for id: String in world.ids("staff"):
-		if world.facts.staff[id].get("base_task",{}).get("phase","")=="travel": result.append(id)
-	return result
-
 func _desks_and_busy() -> Dictionary:
 	var x: Dictionary = _training_fixture()
 	var job: Dictionary = _enroll(x)
@@ -233,3 +164,41 @@ func _desks_and_busy() -> Dictionary:
 	var restored: WorldState = WorldState.new(x.world.freeze())
 	var world_replaced: bool = not HospitalClinicalDevelopment.safe_busy(restored,"doctor",busy)
 	return {"ok":free and later_sees and current_field and world_replaced,"own_job_allowed":free,"later_dispatch_sees_new_owner":later_sees,"direct_staff_commitment_reread":current_field,"new_world_rebuild":world_replaced}
+
+# Selection starts from an idle doctor outside both offices. ROOM-06 covers
+# the subsequent actual trip and arrival; these boundaries retain ownership
+# and recheck current bodies and room permission on every new dispatch.
+func _offices() -> Dictionary:
+	var x: Dictionary = _fixture({"doctor":"doctor"})
+	for spec: Array in [["a_other",[34,66]],["z_own",[47,66]]]:
+		HospitalFactory._add_room(x.world,{"id":spec[0],"type":"core:doctor_office","anchor":spec[1],"size":[8,8],"door":{"definition_id":"core:DR04","offset":3}},_content)
+	_facility(x,"other_desk","core:SE05",[36,68],"a_other")
+	_facility(x,"own_desk","core:SE05",[49,68],"z_own")
+	x.world.facts.doctor_desks = {"own_desk":{"staff_id":"doctor"}}
+	x.world.touch()
+	var origin: Dictionary = x.world.facts.actors.doctor.location.duplicate(true)
+	x.d._dispatch_offices(x.world)
+	var first: Dictionary = x.world.facts.moves.get("doctor",{}).duplicate(true)
+	var checks: Dictionary = {"own_room_before_sorted_other":not first.is_empty() and first.get("doctor_office_idle",false) and _office_target_in(x,first,"z_own"),"selection_does_not_move_body":x.world.facts.actors.doctor.location==origin}
+	if first.is_empty(): return {"ok":false,"checks":checks}
+	x.space.cancel_ground_move(x.world,"doctor")
+	x.world.put("actors","office_blocker",{"id":"office_blocker","name":"office_blocker","species_id":"core:S49","location":{"kind":"floor","floor_id":1,"cell":first.target_cell.duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"})
+	x.world.touch(false)
+	x.space.sync_actor(x.world,"office_blocker")
+	x.d._dispatch_offices(x.world)
+	var occupied: Dictionary = x.world.facts.moves.get("doctor",{}).duplicate(true)
+	checks.current_body_chooses_another_own_point = not occupied.is_empty() and occupied.target_cell!=first.target_cell and _office_target_in(x,occupied,"z_own")
+	checks.other_body_unchanged = x.world.facts.actors.office_blocker.location.cell==first.target_cell
+	x.space.cancel_ground_move(x.world,"doctor")
+	x.world.facts.rooms.z_own.open_intent = false
+	x.world.touch()
+	x.d._dispatch_offices(x.world)
+	var closed: Dictionary = x.world.facts.moves.get("doctor",{}).duplicate(true)
+	checks.closed_own_room_falls_back = not closed.is_empty() and _office_target_in(x,closed,"a_other")
+	checks.long_term_owner_retained = x.world.facts.doctor_desks.own_desk.staff_id=="doctor"
+	return {"ok":not false in checks.values(),"checks":checks,"selected_points":[first.get("target_cell",[]),occupied.get("target_cell",[]),closed.get("target_cell",[])]}
+
+func _office_target_in(x: Dictionary, move: Dictionary, room_id: String) -> bool:
+	if move.is_empty() or int(move.get("target_floor",0))!=int(x.world.facts.rooms[room_id].floor_id): return false
+	var cell: Array = move.target_cell
+	return x.space.room_contains(x.world.facts.rooms[room_id],x.space._actor_rect(x.world.facts.actors.doctor,Vector2(float(cell[0]),float(cell[1]))))

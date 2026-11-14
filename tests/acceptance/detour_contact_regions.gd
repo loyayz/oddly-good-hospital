@@ -5,7 +5,7 @@ class ObservedMovement extends HospitalMovement:
 	func _init(geometry: HospitalSpace) -> void: super(geometry)
 	func _detour_path_clear(world: WorldState, actor: Dictionary, movement: Dictionary, path: Array, query: RouteClearance = null, proof: Dictionary = {}) -> bool:
 		var clear: bool = super._detour_path_clear(world,actor,movement,path,query,proof)
-		var scratch: HospitalMovement.ReturnContactScratch = proof.get("_return_contact_scratch")
+		var scratch: HospitalMovement.ReturnContactScratch = proof.get("contacts")
 		if scratch!=null and scratch.queries.has("regions"):
 			var known: bool = false
 			for scope: Dictionary in scopes: known = known or is_same(scope,scratch.queries)
@@ -41,14 +41,14 @@ func _contact(sim: HospitalSimulation, id: String, from: Rect2, to: Rect2, queri
 	var sweeps: Array[BodyIndex.Record] = [sweep]
 	var result: HospitalMovement.MotionResult = HospitalMovement.MotionResult.new()
 	sim.space.movement._movement_contacts(sim.world,id,1,from.merge(to),sweeps,members,result,queries)
-	return {"actors":result.blocker_actor_ids.duplicate(),"reservations":result.reservation_ids.duplicate(),"blocked":result.blocked,"actual":result.actual_motion,"requested":result.requested_motion,"door":result.door_id}
+	return {"actors":result.blocker_actor_ids.duplicate(),"blocked":result.blocked,"actual":result.actual_motion,"requested":result.requested_motion}
 
 func _exact_candidates(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
 	suite._history_height(sim,2)
-	suite._add_actor(sim,"walker","S03",[35.125,70.375])
-	suite._add_actor(sim,"blocker","S49",[40,74])
-	suite._add_actor(sim,"other_floor","S49",[38,72],2)
+	suite._add_actor(sim,"walker","core:S03",[35.125,70.375])
+	suite._add_actor(sim,"blocker","core:S49",[40,74])
+	suite._add_actor(sim,"other_floor","core:S49",[38,72],2)
 	var actor: Dictionary = sim.world.facts.actors.walker
 	var scope: Dictionary = {"regions":{}}
 	var before: Dictionary = sim.world.freeze()
@@ -80,11 +80,11 @@ func _exact_candidates(suite: RefCounted) -> Dictionary:
 	sim.dispose()
 	# Dense complete-candidate calculation input; no arrival is inferred.
 	var dense: HospitalSimulation = suite._fixture()
-	suite._add_actor(dense,"walker","S49",[35,70])
+	suite._add_actor(dense,"walker","core:S49",[35,70])
 	var expected: Array[String] = []
 	for index: int in 30:
 		var id: String = "body_%02d"%index
-		suite._add_actor(dense,id,"S49",[36,70])
+		suite._add_actor(dense,id,"core:S49",[36,70])
 		expected.append(id)
 	var target: Rect2 = dense.space._actor_rect(dense.world.facts.actors.walker,Vector2(36,70))
 	checks.no_candidate_count_limit = _contact(dense,"walker",target,target,{"regions":{}},["walker"]).actors==expected
@@ -93,11 +93,11 @@ func _exact_candidates(suite: RefCounted) -> Dictionary:
 
 func _permissions(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
-	var placed: CommandResult = suite._command(sim,"build_facility",{"id":"reserved_machine","definition_id":"M37","floor_id":1,"cell":[42,76]})
+	var placed: CommandResult = suite._command(sim,"build_facility",{"id":"reserved_machine","definition_id":"core:M37","floor_id":1,"cell":[42,76]})
 	if not placed.accepted: return _row("permissions",{"fixture":false})
-	suite._add_actor(sim,"walker","S49",[38,80])
-	suite._add_actor(sim,"owner","S49",[34,80])
-	suite._add_actor(sim,"peer","S49",[36,80])
+	suite._add_actor(sim,"walker","core:S49",[38,80])
+	suite._add_actor(sim,"owner","core:S49",[34,80])
+	suite._add_actor(sim,"peer","core:S49",[36,80])
 	var reason: String = sim.space.reserve_facility(sim.world,"reserved_machine","owner","owner")
 	var region: Array = sim.world.facts.adaptations.reserved_machine.regions[0]
 	var rect: Rect2 = Rect2(float(region[0]),float(region[1]),float(region[2]),float(region[3]))
@@ -106,18 +106,19 @@ func _permissions(suite: RefCounted) -> Dictionary:
 	var denied: Array = ["walker","peer"]
 	var a: Dictionary = _contact(sim,"walker",rect,rect,{"regions":{}},allowed)
 	var b: Dictionary = _contact(sim,"walker",rect,rect,{"regions":{}},denied)
-	var checks: Dictionary = {"legal_real_reservation":reason.is_empty() and sim.world.validate(suite.content).is_empty(),"allowed_member_is_clear":not a.blocked,"new_member_does_not_inherit_permission":b.reservations==["reserved_machine"],"both_match_full_predicate":a==_contact(sim,"walker",rect,rect,{},allowed) and b==_contact(sim,"walker",rect,rect,{},denied),"readonly":before==sim.world.freeze()}
+	var checks: Dictionary = {"legal_real_reservation":reason.is_empty() and sim.world.validate(suite.content).is_empty(),"empty_reserved_region_is_clear":not a.blocked and not b.blocked,"both_match_full_predicate":a==_contact(sim,"walker",rect,rect,{},allowed) and b==_contact(sim,"walker",rect,rect,{},denied),"readonly":before==sim.world.freeze()}
 	sim.dispose()
 	return _row("permissions",checks)
 
 func _owner_lifetime(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
-	suite._add_actor(sim,"walker","S49",[35,70])
-	suite._add_actor(sim,"blocker","S49",[36,70])
+	suite._add_actor(sim,"walker","core:S49",[35,70])
+	suite._add_actor(sim,"blocker","core:S49",[36,70])
 	var service: ObservedMovement = ObservedMovement.new(sim.space)
-	var movement: Dictionary = {"actor_id":"walker","detour":{"original_path":[{"kind":"floor","floor_id":1,"cell":[36,70]},{"kind":"floor","floor_id":1,"cell":[37,70]}]}}
+	var movement: Dictionary = {"actor_id":"walker"}
+	var path: Array = [{"kind":"floor","floor_id":1,"cell":[36,70]}]
 	var before: Dictionary = sim.world.freeze()
-	var first: Dictionary = service._detour_return_path(sim.world,sim.world.facts.actors.walker,movement,Vector2(35,70))
+	var first: bool = service._detour_path_clear(sim.world,sim.world.facts.actors.walker,movement,path,null,{"sweeps":{},"segments":{}})
 	var readonly: bool = before==sim.world.freeze()
 	var requested: String = sim.space.request_move(sim.world,"blocker",1,[36,72])
 	for index: int in 30:
@@ -125,7 +126,7 @@ func _owner_lifetime(suite: RefCounted) -> Dictionary:
 		if sim.space.at(sim.world,"blocker",1,[36,72]): break
 	var arrived: bool = sim.space.at(sim.world,"blocker",1,[36,72])
 	before = sim.world.freeze()
-	var second: Dictionary = service._detour_return_path(sim.world,sim.world.facts.actors.walker,movement,Vector2(35,70))
-	var checks: Dictionary = {"blocked_nearest_target_uses_successor":first.get("index",-1)==1,"blocker_really_walked_away":requested.is_empty() and arrived,"next_owner_rechecks_released_target":second.get("index",-1)==0,"fresh_regions_for_each_owner":service.scopes.size()==2 and not is_same(service.scopes[0].regions,service.scopes[1].regions),"queries_readonly":readonly and before==sim.world.freeze()}
+	var second: bool = service._detour_path_clear(sim.world,sim.world.facts.actors.walker,movement,path,null,{"sweeps":{},"segments":{}})
+	var checks: Dictionary = {"first_target_blocked":not first,"blocker_really_walked_away":requested.is_empty() and arrived,"next_owner_rechecks_released_target":second,"fresh_regions_for_each_owner":service.scopes.size()==2 and not is_same(service.scopes[0].regions,service.scopes[1].regions),"queries_readonly":readonly and before==sim.world.freeze()}
 	sim.dispose()
 	return _row("owner_lifetime",checks)

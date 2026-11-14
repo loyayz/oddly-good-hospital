@@ -1,18 +1,18 @@
 extends RefCounted
 
-const Fixture = preload("res://tests/fixtures/preview_tall_hospital.gd")
+const Fixture = preload("res://tests/fixtures/hospital_population.gd")
 
 class CountPreview extends BuildPreview:
 	var updates: int = 0
-	func update(world: WorldState, maximum_units: int = 0, completed_boundary: Array = []) -> Dictionary:
+	func update(world: WorldState, maximum_units: int = 0) -> Dictionary:
 		updates += 1
-		return super.update(world,maximum_units,completed_boundary)
+		return super.update(world,maximum_units)
 
 static func run(content: HospitalContent) -> Dictionary:
 	# Original geometric fixture: all 640 bodies remain on its four active
 	# floors; floor 2 is owned and empty except for the real shaft. Factory
 	# visitor placeholders do not qualify this test as a formal active load.
-	var fixture: RefCounted = Fixture.new(content)
+	var fixture: RefCounted = Fixture.new(content,640,"tall")
 	var world: WorldState = fixture.world
 	var raw_input: Dictionary={"tick":world.sim_tick,"rng":world.facts.rng.duplicate(true),"ledger":world.facts.ledger.duplicate(true),"inventory":world.facts.inventory.duplicate(true)}
 	# Bind the complete declared input through ordinary service initialization;
@@ -51,11 +51,12 @@ static func run(content: HospitalContent) -> Dictionary:
 		for x: int in range(1,7):
 			if x!=3 or y!=3: ring.append([x,y])
 	shapes.append({"cells":ring})
+	shapes.append({"cells":[[2,1],[1,2],[1,1]]})
 	shapes.append({"cells":BuildGeometry.cells({"origin":[1,1],"size":[4,4]})})
 	for shape: Dictionary in shapes:
-		var draft: Dictionary = {"kind":"build_room","room_type_id":"gp","floor_id":2,"door":{"definition_id":"DR01","edge":"south","offset":1}}
+		var draft: Dictionary = {"kind":"build_room","room_type_id":"core:gp","floor_id":2,"door":{"definition_id":"core:DR01","edge":"south","offset":1}}
 		draft.merge(shape)
-		var original: Dictionary = BuildGeometry.shape(draft,content.definition("build_room_types","gp").min_inner_size)
+		var original: Dictionary = BuildGeometry.shape(draft)
 		var job: BuildPreviewJob = BuildPreviewJob.new(BuildService.new(content),world,draft)
 		for unit: int in 1000:
 			if job.complete or job._phase=="prepare": break
@@ -67,7 +68,7 @@ static func run(content: HospitalContent) -> Dictionary:
 		preview.request(draft,{"hospital_id":world.hospital_id,"view_floor_id":2})
 		var updates: int = 0
 		while (preview.job==null or not preview.job.complete) and updates<2000:
-			preview.update(world,0,[world,world.revision])
+			preview.update(world)
 			updates += 1
 		var expected: bool = bool(preview.result.get("ok",false)) if width==85 else not bool(preview.result.get("ok",false)) and str(preview.result.get("reason","")).contains("竖向结构")
 		# Empty 2F has no shared wall discount: 360 new wall edges at 20,
@@ -79,27 +80,29 @@ static func run(content: HospitalContent) -> Dictionary:
 	preview.request(_draft(85),{"hospital_id":world.hospital_id,"view_floor_id":2,"view_generation":1})
 	preview.update(world,1)
 	var generation: int = preview.generation
+	var original_job: BuildPreviewJob = preview.job
 	preview.rebind({"hospital_id":world.hospital_id,"view_floor_id":10,"view_generation":2})
-	world.touch()
+	world.touch(false)
 	preview.update(world,1)
-	var unchanged: bool = preview.generation==generation and preview.restarted_jobs==0 and not preview.result.draw_on_current_floor
+	var unchanged: bool = preview.generation==generation and preview.job==original_job and not preview.result.draw_on_current_floor
 	HospitalSpace.materialize_layout(world,2)
 	world.facts.floors.overrides["2"].blocked.append([0,0])
+	world.invalidate_geometry()
 	preview.update(world,1)
-	var restarted: bool = preview.restarted_jobs==1 and not preview.result.get("ready",false)
+	var restarted: bool = preview.job!=original_job and not preview.result.get("ready",false)
 	preview.cancel()
 	var cancelled: bool = preview.job==null and preview.current.is_empty() and preview.pending.is_empty() and preview.result.is_empty()
 	var turning: BuildPreview = BuildPreview.new(BuildService.new(content))
 	# Original rooms end at y79. This independent public strip keeps clear of
 	# their walls, the top-edge props, the lift and the hospital entrance. The
 	# 160 first-floor bodies finish their ordered initial placement above y82.
-	var first_floor_draft: Dictionary = {"kind":"build_room","room_type_id":"gp","floor_id":1,"origin":[16,82],"size":[8,8],"door":{"definition_id":"DR01","edge":"south","offset":1}}
+	var first_floor_draft: Dictionary = {"kind":"build_room","room_type_id":"core:gp","floor_id":1,"origin":[16,82],"size":[8,8],"door":{"definition_id":"core:DR01","edge":"south","offset":1}}
 	turning.request(first_floor_draft,{"hospital_id":world.hospital_id,"view_floor_id":1})
 	# Preparation now visits changed-room rows, every room and all 640 actors
 	# separately. Use the same full-preview limit as the maximum requests above;
 	# a completed failure still cannot stand in for an actual occupancy view.
 	for slice: int in 2000:
-		turning.update(world,1,[world,world.revision])
+		turning.update(world,1)
 		if not turning.job._occupancy_views.is_empty() or turning.job.complete: break
 	var cached_occupancy: bool = not turning.job._occupancy_views.is_empty()
 	var occupancy_boundary: Dictionary={"draft":first_floor_draft.duplicate(true),"phase":turning.job._phase,"units_checked":turning.job.units_checked,"complete":turning.job.complete,"reason":turning.job.result.get("reason",""),"plan_ok":turning.job._plan.get("ok",false),"changed_ids":turning.job._plan.get("changed_ids",[]).size(),"candidate_rooms":turning.job._candidate.facts.rooms.size() if turning.job._candidate!=null else 0,"candidate_actors":turning.job._candidate.facts.actors.size() if turning.job._candidate!=null else 0}
@@ -114,23 +117,26 @@ static func run(content: HospitalContent) -> Dictionary:
 	var facing: float = float(rotating_actor.facing)
 	var completed_shape: Dictionary = turning.job._shape
 	var previous_safety: HospitalSpace = turning.job._safety_checker
+	var previous_job: BuildPreviewJob = turning.job
+	var previous_units: int = previous_job.units_checked
 	var previous_navigation: NavigationCache = previous_safety._navigation
 	var basis: Dictionary = turning.job.dependency_basis(world)
 	var cold_job: BuildPreviewJob = BuildPreviewJob.new(turning.service,world,first_floor_draft,basis)
 	var separate_economics: bool = cold_job.dependency_key==cold_job.dependencies(world) and turning.job.dependencies(world,basis)!=cold_job.dependency_key and not basis.has("solvent") and not basis.has("retry_cash")
 	rotating_actor.facing = facing+PI*0.5
-	# Direct prospective queries do not assume every original write touched the
-	# revision. Facing is a real rotated-body occupancy dependency.
+	world.touch(false)
+	world.safety_changed()
 	turning.update(world,1)
-	var facing_restart: bool = turning.restarted_jobs==1 and not turning.result.get("ready",false)
-	var shape_reused: bool = not completed_shape.is_empty() and is_same(turning.job._shape,completed_shape) and turning.job.units_checked==1
-	var cache_retained: bool = turning.job._safety_checker!=previous_safety and turning.job._safety_checker._navigation==previous_navigation and turning.job._safety_checker._route_queries.is_empty()
+	var facing_restart: bool = turning.job==previous_job and not turning.result.get("ready",false)
+	var shape_reused: bool = not completed_shape.is_empty() and is_same(turning.job._shape,completed_shape) and turning.job.units_checked==previous_units+1
+	var cache_retained: bool = turning.job._safety_checker==previous_safety and turning.job._safety_checker._navigation==previous_navigation and turning.job._safety_checker._route_queries.is_empty()
 	rotating_actor.facing = facing
 	var original_source: Dictionary = turning.job._previous_checker._navigation.floor_source(turning.job._previous_checker,world,1)
 	world.facts.floors.overrides["1"].blocked.append([0,0])
+	world.invalidate_geometry()
 	turning.update(world,1)
 	var refreshed_source: Dictionary = turning.job._previous_checker._navigation.floor_source(turning.job._previous_checker,world,1)
-	var source_recaptured: bool = turning.restarted_jobs==2 and not [0,0] in original_source.layout.blocked and [0,0] in refreshed_source.layout.blocked
+	var source_recaptured: bool = turning.job!=previous_job and not [0,0] in original_source.layout.blocked and [0,0] in refreshed_source.layout.blocked
 	world.facts.floors.overrides["1"].blocked.erase([0,0])
 	turning.cancel()
 	var cache_released: bool = turning._safety_navigation!=previous_navigation and turning._safety_navigation._entries.is_empty() and turning._previous_navigation._entries.is_empty()
@@ -163,7 +169,7 @@ static func _window_result(content: HospitalContent) -> Dictionary:
 	panel.session = session
 	var preview: CountPreview = CountPreview.new(simulation.services.building)
 	panel._preview = preview
-	panel._draft = {"kind":"build_room","room_type_id":"gp","floor_id":1,"origin":[35,68],"size":[4,4],"door":{"definition_id":"DR01","edge":"south","offset":1}}
+	panel._draft = {"kind":"build_room","room_type_id":"core:gp","floor_id":1,"origin":[35,68],"size":[4,4],"door":{"definition_id":"core:DR01","edge":"south","offset":1}}
 	preview.request(panel._draft,panel._binding())
 	for update_index: int in 1000:
 		panel._refresh_preview()
@@ -178,7 +184,7 @@ static func _window_result(content: HospitalContent) -> Dictionary:
 	var calls: int = preview.updates
 	for repeat: int in 3: panel._refresh_preview()
 	var reused: bool = preview.updates==calls and is_same(owned,panel._result)
-	var public_value: Dictionary = preview.update(world,0,[world,world.revision])
+	var public_value: Dictionary = preview.update(world)
 	public_value.draft.origin[0] = 0
 	public_value.quote.price = -1
 	var isolated: bool = panel._result.draft.origin==[35,68] and preview.result.draft.origin==[35,68] and panel._result.quote.price>=0 and preview.result.quote.price>=0
@@ -191,9 +197,13 @@ static func _window_result(content: HospitalContent) -> Dictionary:
 	var original_cash: int = HospitalLedger.balance(world)
 	var before_tick: int = world.sim_tick
 	calls = preview.updates
-	var ordered: CommandResult = session.submit(GameCommand.new("window-cash-change",world.hospital_id,world.revision,"renovation_order",BusinessPayload.new({"material_id":"MAT01","floor_id":1,"units":[{"cell":[44,80]}],"allow_waiting":true}),session.loading_session_id))
+	var ordered: CommandResult = session.submit(GameCommand.new("window-cash-change",world.hospital_id,world.revision,"renovation_order",BusinessPayload.new({"material_id":"core:MAT01","floor_id":1,"units":[{"cell":[44,80]}],"allow_waiting":true}),session.loading_session_id))
 	panel._refresh_preview()
-	var command_boundary: bool = ordered.accepted and world.sim_tick==before_tick and HospitalLedger.balance(world)==original_cash-25 and preview.updates==calls+1 and int(panel._result.balance_after)==HospitalLedger.balance(world)-int(panel._result.price)+int(panel._result.refund)
+	var boundary_refreshed: bool = preview.updates==calls+1
+	for slice: int in 1024:
+		if preview.job.complete: break
+		panel._refresh_preview()
+	var command_boundary: bool = ordered.accepted and world.sim_tick==before_tick and HospitalLedger.balance(world)==original_cash-25 and boundary_refreshed and panel._result.get("ok",false) and int(panel._result.get("balance_after",-1))==HospitalLedger.balance(world)-int(panel._result.get("price",0))+int(panel._result.get("refund",0))
 	calls = preview.updates
 	panel._preview_visibility_changed()
 	panel._refresh_preview()
@@ -210,4 +220,4 @@ static func _window_result(content: HospitalContent) -> Dictionary:
 	return {"passed":reused and isolated and floor_rebind and command_boundary and reshown and draft_changed and validation.is_empty(),"unchanged_window_reuses_owned_result":reused,"public_result_deep_isolation":isolated,"view_floor_rebind":floor_rebind,"paused_command_and_cash_refresh":command_boundary,"reshown_refresh":reshown,"new_draft_refresh":draft_changed,"validation":validation}
 
 static func _draft(width: int) -> Dictionary:
-	return {"kind":"build_room","room_type_id":"gp","floor_id":2,"origin":[0,0],"size":[width,95],"door":{"definition_id":"DR01","edge":"south","offset":1}}
+	return {"kind":"build_room","room_type_id":"core:gp","floor_id":2,"origin":[0,0],"size":[width,95],"door":{"definition_id":"core:DR01","edge":"south","offset":1}}

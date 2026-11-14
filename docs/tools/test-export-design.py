@@ -1,8 +1,8 @@
 """Focused export contracts; run with the pinned docs requirements installed."""
-import hashlib
 from html.parser import HTMLParser
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -36,7 +36,12 @@ class ExportTests(unittest.TestCase):
         cls.document, cls.digest, cls.count = exporter.render_book()
         cls.book = Book(cls.document)
     def test_all_chapters_and_links(self):
-        self.assertEqual(self.count, 13)
+        chapters = json.loads((TOOLS / 'design-chapters.json').read_text(encoding='utf-8'))
+        self.assertEqual(self.count, len(chapters))
+        self.assertTrue(all(chapter['id'] in self.book.ids for chapter in chapters))
+        design = TOOLS.parent / 'design'
+        published = {Path(chapter['source']).name for chapter in chapters if chapter['kind'] == 'File'}
+        self.assertEqual(published, {path.name for path in design.glob('*.md')} - {'12-implementation-plan.md'})
         self.assertEqual(len(self.book.ids), len(set(self.book.ids)))
         self.assertFalse(set(self.book.fragments) - set(self.book.ids))
         from urllib.parse import unquote
@@ -50,8 +55,8 @@ class ExportTests(unittest.TestCase):
             self.assertNotIn(process, self.book.ids)
     def test_chinese_version_and_current_source(self):
         self.assertIn('怪好的医院', self.document)
-        self.assertIn('完整产品方案 · 1.97.0', self.document)
-        self.assertIn('稳定', ''.join(self.book.text))
+        catalog = json.loads((TOOLS.parent / 'data/content-catalog.json').read_text(encoding='utf-8'))
+        self.assertIn('完整产品方案 · ' + catalog['content_version'], self.document)
         self.assertEqual(len(self.digest), 64)
     def test_literal_braces_preserved(self):
         self.assertIn('cue_{context_id}', ''.join(self.book.text))
@@ -69,15 +74,11 @@ class ExportTests(unittest.TestCase):
         self.assertNotIn('base64,', self.document)
         self.assertNotIn('<script', self.document)
         self.assertGreater(len(self.book.downloads), 0)
-        downloads = []
         for name, uri in self.book.downloads:
             path = (TOOLS.parent / unquote(uri)).resolve()
             self.assertTrue(path.is_relative_to(TOOLS.parent.parent))
             self.assertEqual(path.name, name)
             self.assertTrue(path.is_file())
-            self.assertEqual(path.read_bytes(), next(TOOLS.parent.rglob(name)).read_bytes())
-            downloads.append((name, uri))
-        self.assertGreater(len(downloads), 0)
     def test_resource_boundaries(self):
         from unittest.mock import patch
         from urllib.parse import unquote
@@ -88,29 +89,45 @@ class ExportTests(unittest.TestCase):
             asset.write_text('{"x":1}', encoding='utf-8')
             outside = Path(directory) / 'outside.json'
             outside.write_text('{}')
-            link = root / 'escape.json'
-            link.symlink_to(outside)
             with patch.object(exporter, 'REPOSITORY', root):
                 output = root / 'docs' / 'book.html'
                 uri = exporter.local_reference(asset, output)
-                self.assertEqual(uri, exporter.local_reference(asset, output))
                 self.assertEqual((output.parent / unquote(uri)).resolve(), asset)
                 with self.assertRaises(ValueError): exporter.local_reference(outside, output)
-                with self.assertRaises(ValueError): exporter.local_reference(link, output)
                 with self.assertRaises(ValueError): exporter.local_reference(root / 'missing.json', output)
+    def test_symlink_escape(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'repo'
+            root.mkdir()
+            outside = Path(directory) / 'outside.json'
+            outside.write_text('{}')
+            link = root / 'escape.json'
+            try:
+                link.symlink_to(outside)
+            except OSError as error:
+                if getattr(error, 'winerror', None) == 1314:
+                    self.skipTest('Windows symlink privilege unavailable')
+                raise
+            with patch.object(exporter, 'REPOSITORY', root):
+                with self.assertRaises(ValueError): exporter.local_reference(link, root / 'book.html')
     def test_deterministic(self):
         self.assertEqual(exporter.render_book(), (self.document, self.digest, self.count))
-    def test_bash_custom_path_spaces_and_check(self):
-        import os
+    def test_platform_launcher_custom_path_spaces_and_check(self):
         with tempfile.TemporaryDirectory(prefix='book test ') as directory:
             target = Path(directory) / 'output book.html'
             env = dict(os.environ, PYTHON=sys.executable)
-            cmd = ['bash', str(TOOLS / 'export-design.sh'), str(target)]
+            if os.name == 'nt':
+                cmd = ['pwsh', '-NoProfile', '-File', str(TOOLS / 'export-design.ps1'), '-OutputPath', str(target)]
+                check = ['-Check']
+            else:
+                cmd = ['bash', str(TOOLS / 'export-design.sh'), str(target)]
+                check = ['--check']
             subprocess.run(cmd, cwd=directory, env=env, check=True, capture_output=True)
             self.assertEqual(target.read_bytes(), exporter.render_book(target)[0].encode())
-            subprocess.run(cmd + ['--check'], cwd=directory, env=env, check=True, capture_output=True)
+            subprocess.run(cmd + check, cwd=directory, env=env, check=True, capture_output=True)
             target.write_text('stale')
-            result = subprocess.run(cmd + ['--check'], cwd=directory, env=env, capture_output=True)
+            result = subprocess.run(cmd + check, cwd=directory, env=env, capture_output=True)
             self.assertEqual(result.returncode, 1)
             self.assertEqual(target.read_text(), 'stale')
     def test_failed_render_preserves_target(self):

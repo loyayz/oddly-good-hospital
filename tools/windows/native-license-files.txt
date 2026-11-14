@@ -1,0 +1,7 @@
+Boost-1.0.txt
+GMP-LGPL-3.0.txt
+GNU-GPL-3.0.txt
+gmp-6.3.0-2-source.tar.zst
+RapidJSON-MIT.txt
+minizip-ng-zlib.txt
+zlib.txt

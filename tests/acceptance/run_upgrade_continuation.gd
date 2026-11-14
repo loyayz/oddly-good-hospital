@@ -30,10 +30,9 @@ func _phase_facts() -> Dictionary:
 	var movement: Dictionary=m.duplicate(true)
 	for key: String in ["request_sequence","cursor"]:
 		if not movement.has(key): movement[key]=-1
-	for key: String in ["local_move","transit_ticket"]:
-		if not movement.has(key): movement[key]={}
+	if not movement.has("local_move"): movement.local_move={}
 	if not movement.has("owner_job_id"): movement.owner_job_id=""
-	# Full raw movement includes actual path/transit_wait/route_waypoint fields.
+	# Full raw movement includes the current path and route waypoint.
 	# No geometry, route, readiness or other business query is performed.
 	return {"tick":w.sim_tick,"worker":w.facts.actors.get(WORKER,{}).duplicate(true),"movement":movement,"assigned_worker_id":assigned,"assigned_worker":w.facts.actors.get(assigned,{}).duplicate(true),"assigned_movement":w.facts.moves.get(assigned,{}).duplicate(true),"lift":w.facts.connectors.benchmark_lift.duplicate(true),"order":o.duplicate(true),"grade":w.facts.facilities[TARGET].grade}
 func _restore(name: String) -> bool:

@@ -3,7 +3,7 @@ extends "res://tests/acceptance/rooms_areas_guidance.gd"
 func run_case(database: HospitalContent) -> Dictionary:
 	content=database
 	var x: Dictionary=_base()
-	x.checks.facility=_facility(x,"water","FUR17",[40,81])
+	x.checks.facility=_facility(x,"water","core:FUR17",[40,81])
 	var areas: HospitalPublicAreas=x.sim.space.public_areas
 	var index: HospitalFacilityAreaIndex=x.sim.space.public_areas._facility_areas
 	var old: Dictionary=areas.region(x.world,areas.for_facility(x.world,"water"))

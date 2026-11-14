@@ -43,7 +43,7 @@ func _wall_layout() -> Dictionary:
 		for column: int in range(35,41):
 			if column<39 or y<72: cells.append([column,y])
 	var commands: Array = [
-		["build_room",{"id":"shape","room_type_id":"gp","floor_id":1,"cells":cells,"door":{"definition_id":"DR01","edge":"south","offset":1}}],
+		["build_room",{"id":"shape","room_type_id":"core:gp","floor_id":1,"cells":cells,"door":{"definition_id":"core:DR01","edge":"south","offset":1}}],
 		["build_rotate",{"target_id":"shape","turns":1}],
 		["build_rotate",{"target_id":"shape","turns":1}],
 		["build_rotate",{"target_id":"shape","turns":1}],
@@ -80,16 +80,17 @@ func _wall_local() -> Dictionary:
 	var x: Dictionary = {"world":sim.world,"space":sim.space,"e":sim.services.environment}
 	var first: CommandResult = suite._command(sim,"build_room",suite._room("left",[35,68],[6,6]))
 	var second: CommandResult = suite._command(sim,"build_room",suite._room("right",[41,68],[6,6]))
-	var side: CommandResult = suite._command(sim,"build_door",{"room_id":"left","edge":"east","offset":1,"definition_id":"DR01"})
-	var checks: Dictionary = {"built_legal_shared_wall":first.accepted and second.accepted and side.accepted and sim.world.validate(_content).is_empty(),"other_room_still_closes_shared_edge":x.e._wall_between(x.world,1,[40,69],[41,69]),"original_door_is_open":not x.e._wall_between(x.world,1,[36,73],[36,74]),"adjacent_solid_edge_is_closed":x.e._wall_between(x.world,1,[37,73],[37,74])}
+	var before_door: Dictionary = sim.world.freeze()
+	var side: CommandResult = suite._command(sim,"build_door",{"floor_id":1,"cell":[41,69],"edge":"east","definition_id":"core:DR01"})
+	var checks: Dictionary = {"built_legal_shared_wall":first.accepted and second.accepted and sim.world.validate(_content).is_empty(),"shared_wall_door_rejected":not side.accepted and side.reason.contains("共墙") and before_door==sim.world.freeze(),"shared_edge_closed":x.e._wall_between(x.world,1,[40,69],[41,69]),"original_door_is_open":not x.e._wall_between(x.world,1,[36,73],[36,74]),"adjacent_solid_edge_is_closed":x.e._wall_between(x.world,1,[37,73],[37,74])}
 	var before_quote: Dictionary = sim.world.freeze()
-	var wall_quote: Dictionary = x.e.renovation_quote(x.world,{"floor_id":1,"material_id":"MAT05","units":[{"cell":[37,73],"edge":"south"}],"allow_waiting":true})
-	var door_quote: Dictionary = x.e.renovation_quote(x.world,{"floor_id":1,"material_id":"MAT05","units":[{"cell":[36,73],"edge":"south"}],"allow_waiting":true})
+	var wall_quote: Dictionary = x.e.renovation_quote(x.world,{"floor_id":1,"material_id":"core:MAT05","units":[{"cell":[37,73],"edge":"south"}],"allow_waiting":true})
+	var door_quote: Dictionary = x.e.renovation_quote(x.world,{"floor_id":1,"material_id":"core:MAT05","units":[{"cell":[36,73],"edge":"south"}],"allow_waiting":true})
 	checks.only_real_wall_can_be_renovated = wall_quote.ok and wall_quote.cost==20 and wall_quote.work_seconds==8 and not door_quote.ok and before_quote==sim.world.freeze()
 	var helper: RefCounted = preload("res://tests/acceptance/environment_source_intersection.gd").new()
 	helper._content = _content
-	helper._surface(x,[36,73],"south","MAT08")
-	helper._surface(x,[37,73],"south","MAT05")
+	helper._surface(x,[36,73],"south","core:MAT08")
+	helper._surface(x,[37,73],"south","core:MAT05")
 	sim.world.touch(false)
 	var reference: HospitalEnvironment = Reference.new(_content,x.space)
 	var scores: Array = []
@@ -121,11 +122,11 @@ func _wall_local() -> Dictionary:
 	checks.only_local_wall_and_door_candidates = local_walls==200 and local_doors==200
 	checks.all_local_edges_match_raw_facts = _compare_edges(x,Rect2i(34,67,15,9)).ok
 	# Explicit fixed-source work, not a claim about whole-simulation frame time.
-	reference.room_visits = 0
+	reference.wall_visits = 0
 	reference.door_visits = 0
 	began = Time.get_ticks_usec()
 	for _repeat: int in 200: reference._wall_between(x.world,1,[36,73],[36,74])
 	var full_usec: int = Time.get_ticks_usec()-began
-	var result: Dictionary = {"ok":not checks.values().has(false),"checks":checks,"scores":scores,"repeated_queries":200,"local_wall_candidates":local_walls,"local_door_candidates":local_doors,"local_usec":local_usec,"raw_full_scan_usec":full_usec,"raw_room_visits":reference.room_visits,"raw_door_visits":reference.door_visits,"rooms":x.world.facts.rooms.size(),"floor_doors":x.world.facts.floors.overrides["1"].doors.size(),"validation":sim.world.validate(_content)}
+	var result: Dictionary = {"ok":not checks.values().has(false),"checks":checks,"scores":scores,"repeated_queries":200,"local_wall_candidates":local_walls,"local_door_candidates":local_doors,"local_usec":local_usec,"raw_full_scan_usec":full_usec,"raw_wall_visits":reference.wall_visits,"raw_door_visits":reference.door_visits,"rooms":x.world.facts.rooms.size(),"floor_doors":x.world.facts.floors.overrides["1"].doors.size(),"validation":sim.world.validate(_content)}
 	sim.dispose()
 	return result

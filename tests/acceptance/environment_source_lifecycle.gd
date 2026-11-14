@@ -29,10 +29,10 @@ func _matches(x: Dictionary, cell: Array, actor_id: String = "subject", nearby: 
 func run(database: HospitalContent) -> Dictionary:
 	_content = database
 	var x: Dictionary = _fixture({"subject":"doctor","neighbor":"nurse"})
-	_facility(x,"plant","FUR25",[42,79])
-	_facility(x,"light","FUR19",[42,82])
-	_facility(x,"water","FUR17",[50,80])
-	_facility(x,"screen","FUR23",[48,84])
+	_facility(x,"plant","core:FUR25",[42,79])
+	_facility(x,"light","core:FUR19",[42,82])
+	_facility(x,"water","core:FUR17",[50,80])
+	_facility(x,"screen","core:FUR23",[48,84])
 	x.world.touch()
 	_position(x,"subject",[44,80])
 	_position(x,"neighbor",[45,80])
@@ -78,7 +78,7 @@ func run(database: HospitalContent) -> Dictionary:
 	_position(x,"neighbor",[60,80])
 	var distant: Dictionary = _matches(x,[44,80],"subject",true)
 	checks.nearby_people_are_lazy_and_current_each_scope = nearby.ok and distant.ok and nearby.actual.nearby_count==1 and distant.actual.nearby_count==0 and _counts(x)[2]==2
-	var patch_id: String = service.spawn_dirt(x.world,"CL01","lifecycle_patch","lifecycle_patch:1",1,[44,82])
+	var patch_id: String = service.spawn_dirt(x.world,"core:CL01","lifecycle_patch","lifecycle_patch:1",1,[44,82])
 	var dirty: Dictionary = _matches(x,[44,82])
 	if not patch_id.is_empty(): x.world.facts.environment.dirt.erase(patch_id)
 	var cleaned: Dictionary = _matches(x,[44,82])
@@ -100,7 +100,7 @@ func run(database: HospitalContent) -> Dictionary:
 	# Direct consumers must acquire their own prerequisites, without relying on
 	# _observe_at having run first. They still avoid unrelated source families.
 	var direct: Dictionary = _fixture()
-	_facility(direct,"direct_light","FUR19",[42,80])
+	_facility(direct,"direct_light","core:FUR19",[42,80])
 	direct.world.touch()
 	direct.e.begin_query(direct.world)
 	direct.e._coverage_edges(direct.world,1)

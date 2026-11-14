@@ -8,7 +8,10 @@ func _paths(index: PlatformSpatialIndex, floor_id: int, rect: Rect2) -> Dictiona
 	var old_variant: Dictionary = index.call("query",floor_id,_array(rect))
 	var direct: Dictionary = index.query_rect(floor_id,rect)
 	var variant: Dictionary = index.call("query_rect",floor_id,rect)
-	return {"ok":old==old_variant and old==direct and old==variant,"expected":old,"direct":direct,"variant":variant}
+	var ids: Variant = index.query_rect_ids(floor_id,rect)
+	var dynamic_ids: Variant = index.call("query_rect_ids",floor_id,rect)
+	var expected_ids: Variant = direct.get("ids",direct)
+	return {"ok":old==old_variant and old==direct and old==variant and ids==expected_ids and dynamic_ids==expected_ids,"expected":old,"direct":direct,"variant":variant}
 
 func _closed_overlap(a: Rect2, b: Rect2) -> bool:
 	# The broadphase adds promoted components in double precision. Rect2.end
@@ -57,13 +60,17 @@ func run() -> Dictionary:
 	for item: Array in [["nan_x",Rect2(NAN,0,1,1)],["infinite_y",Rect2(0,INF,1,1)],["infinite_width",Rect2(0,0,INF,1)],["nan_height",Rect2(0,0,1,NAN)],["negative_width",Rect2(0,0,-1,1)],["negative_height",Rect2(0,0,1,-1)]]:
 		for floor_id: int in [1,20000]:
 			var paths: Dictionary = _paths(native,floor_id,item[1])
+			var before: Dictionary = native.query_rect(1,records.origin.rect)
+			var rejected: Dictionary = native.update_rect("origin",floor_id,item[1])
+			var rejected_dynamic: Dictionary = native.call("update_rect","origin",floor_id,item[1])
 			# The original query parses rectangles only on a populated floor.
 			var expected_error: bool = floor_id==1
-			var ok: bool = paths.ok and paths.direct.has("error")==expected_error
+			var ok: bool = paths.ok and paths.direct.has("error")==expected_error and rejected.has("error") and rejected_dynamic==rejected and native.query_rect(1,records.origin.rect)==before
 			correct = correct and ok
 			invalid_rows.append({"input":item[0],"floor":floor_id,"ok":ok,"output":paths.direct})
 	var seed: Rect2 = records.origin.rect
-	native.update("origin",-3,_array(seed)); index.update("origin",-3,seed)
+	native.call("update_rect","origin",-3,seed)
+	index.update("origin",-3,seed)
 	var moved: bool = _paths(native,-3,seed).ok and index.candidates(-3,seed)==["origin"] and not "origin" in index.candidates(1,seed)
 	native.remove("origin"); index.remove("origin")
 	var removed: bool = _paths(native,-3,seed).ok and index.candidates(-3,seed).is_empty()
@@ -80,4 +87,14 @@ func run() -> Dictionary:
 	var compound_gap: bool = not "compound" in index.candidates(1,Rect2(11.5,10,0.5,1)) and "compound" in index.candidates(1,Rect2(13,10,0.5,1))
 	index.clear(); native.clear()
 	var cleared: bool = index._query(1,seed).is_empty() and _paths(native,1,seed).ok and native.query_rect(1,seed).ids.is_empty()
+	var batch: Dictionary = {"edge":Rect2(1,0,1,1),"中":seed}
+	var invalid_batch: Dictionary = batch.duplicate()
+	invalid_batch["invalid"] = Rect2(0,0,-1,1)
+	correct = native.build_floor(1,invalid_batch).has("error") and native.query_rect(1,seed).ids.is_empty() and correct
+	correct = native.build_floor(1,{}).is_empty() and native.call("build_floor",1,batch).is_empty() and correct
+	var contacts: Array = native.query_rect(1,seed).ids
+	contacts.sort()
+	correct = contacts==["edge","中"] and native.build_floor(2,batch).has("error") and correct
+	native.update_rect("edge",2,seed)
+	correct = native.query_rect(1,seed).ids==["中"] and native.query_rect(2,seed).ids==["edge"] and correct
 	return {"ok":correct and moved and removed and empty_generation and reactivated and compound_gap and cleared,"rows":rows,"invalid":invalid_rows,"floor_update":moved,"removed":removed,"empty_generation":empty_generation,"same_rectangle_reactivation":reactivated,"compound_gap":compound_gap,"clear":cleared,"scope":"Typed native calls and Variant.call preserve complete original Dictionary outputs and Boost ordering. Independent double-component closed boxes check broad candidates; strict engine geometry, ignored identities, full compound regions and boundary lifetime remain BodyIndex-owned. No movement or performance claim."}

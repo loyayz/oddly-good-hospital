@@ -3,7 +3,7 @@
 `capture-display.ps1`对同源Windows Release的独立副本采集显示边界。外部主场景复用原AppRoot控件和HospitalView，在合法预设医院上显示；不创建GameSession，不承担160人经营、速度、帧时间、图形预算或稳定性职责。原EXE、同名PCK及DLL保持相同字节，独立profile和override另记身份。
 
 ```powershell
-pwsh -NoProfile -File tools/performance/acceptance/capture-display.ps1 `
+pwsh -NoProfile -File perf-work/tools/acceptance/capture-display.ps1 `
   -Exe C:/release/oddly-good-hospital.exe `
   -Output C:/evidence/display-boundaries `
   -RenderDoc C:/tools/RenderDoc/qrenderdoc.exe
@@ -18,11 +18,11 @@ Python脚本通过RenderDoc target control在原条件已显示后抓一帧。�
 RenderDoc无法推进时，可用[官方apitrace14.0](https://github.com/apitrace/apitrace/releases/tag/14.0)的Windows x64 portable包采集同一OpenGL后端：
 
 ```powershell
-pwsh -NoProfile -File tools/performance/acceptance/capture-apitrace-display.ps1 `
+pwsh -NoProfile -File perf-work/tools/acceptance/capture-apitrace-display.ps1 `
   -Exe C:/release/oddly-good-hospital.exe `
   -Output C:/evidence/gl-display-boundaries `
   -ApiTrace C:/tools/apitrace/bin/apitrace.exe
-python tools/performance/acceptance/apitrace_display.py C:/evidence/gl-display-boundaries
+python perf-work/tools/acceptance/apitrace_display.py C:/evidence/gl-display-boundaries
 ```
 
 采集副本额外放置官方opengl32追踪wrapper，并单列其哈希；原EXE/PCK/DLL不改，拒绝已有wrapper或能力覆盖配置。完整`.trace`保留，`gl-calls.txt`包含线程、上下文、真实纹理/渲染缓冲分配、FBO附件与完整性检查、viewport、draw、swap和读回。分析器按上下文和实际对象生命周期重建当前绘制状态，将真实根PNG读回关联到该帧实际root绘制与带depth的三维绘制。缺少成功FBO检查、对象大小、实际draw或可靠读回关联时保持未完成；不由请求百分比补出实际附件。采集成功先记`captured_pending_backend_analysis`，只有原始trace/dump/PNG/owned进程身份及实际附件均核对后才判显示证据通过。

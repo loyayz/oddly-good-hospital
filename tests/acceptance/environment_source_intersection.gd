@@ -86,9 +86,9 @@ func _joins(x: Dictionary, original: HospitalEnvironment) -> Dictionary:
 func run(database: HospitalContent) -> Dictionary:
 	_content = database
 	var x: Dictionary = _fixture({"subject":"doctor","neighbor":"nurse"})
-	_facility(x,"join_plant","FUR25",[40,80])
-	_facility(x,"join_light","FUR19",[42,82])
-	_facility(x,"join_water","FUR17",[50,80])
+	_facility(x,"join_plant","core:FUR25",[40,80])
+	_facility(x,"join_light","core:FUR19",[42,82])
+	_facility(x,"join_water","core:FUR17",[50,80])
 	_position(x,"subject",[44,79])
 	_position(x,"neighbor",[45,80])
 	x.e.waiting_life = x.l
@@ -97,11 +97,11 @@ func run(database: HospitalContent) -> Dictionary:
 	# Installed legal wall surfaces at equal distance have different values and
 	# reverse source insertion order, so distance/key selection is observable.
 	x.world.facts.floors.overrides["1"].blocked.append_array([[43,77],[45,77]])
-	var later_key: String = _surface(x,[45,78],"north","MAT08")
-	var earlier_key: String = _surface(x,[43,78],"north","MAT05")
-	_surface(x,[44,79],"","MAT01")
+	var later_key: String = _surface(x,[45,78],"north","core:MAT08")
+	var earlier_key: String = _surface(x,[43,78],"north","core:MAT05")
+	_surface(x,[44,79],"","core:MAT01")
 	var dirt: Array = []
-	for index: int in 3: dirt.append(x.e.spawn_dirt(x.world,"CL01","intersection_%d"%index,"intersection:%d"%index,1,[[44,81],[46,80],[42,80]][index]))
+	for index: int in 3: dirt.append(x.e.spawn_dirt(x.world,"core:CL01","intersection_%d"%index,"intersection:%d"%index,1,[[44,81],[46,80],[42,80]][index]))
 	x.world.touch()
 	var validation: String = x.world.validate(_content)
 	var first: Dictionary = _compare(x,original,[[44,79],[45,78],[44.25,79.5],[48,80]])
@@ -113,7 +113,7 @@ func run(database: HospitalContent) -> Dictionary:
 	var wall_ties: bool = int(first.observations[0].brief.value)-int(bare.observations[0].brief.value)==mini(int(rules.wall_cap),4) and int(first.observations[1].brief.value)-int(bare.observations[1].brief.value)==mini(int(rules.wall_cap),10)
 	var joins: Dictionary = _joins(x,original)
 	var changes: Array = []
-	x.world.facts.research.append("R15")
+	x.world.facts.research.append("core:R15")
 	changes.append(_compare(x,original,[[44,79],[44,85],[48,80]]))
 	x.world.facts.facilities.join_light.failed = true
 	changes.append(_compare(x,original,[[44,79]]))

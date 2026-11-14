@@ -3,7 +3,7 @@ extends RefCounted
 func run(content:HospitalContent)->Dictionary:
  var suite:RefCounted=load("res://tests/acceptance/space.gd").new();suite.content=content
  var rows:Array=[]
- for species:String in ["S49","S11"]:
+ for species:String in ["core:S49","core:S11"]:
   for fractional:bool in [false,true]:
    for direction:Vector2 in [Vector2.RIGHT,Vector2.LEFT,Vector2.DOWN,Vector2.UP]:
     rows.append(_case(suite,species,fractional,direction,false))
@@ -27,7 +27,7 @@ func _case(suite:RefCounted,species:String,fractional:bool,back:Vector2,history:
  for coordinate:int in range(30,85):
   for side:int in [low,high]:
    var cell:Array=[coordinate,side] if back.x!=0 else [side,coordinate]
-   HospitalFactory._put_cell(sim.world.facts.floors.overrides["1"].blocked,cell)
+   suite._block_cell(sim,cell)
  sim.world.touch()
  var expected:Vector2=start
  if back.x>0:expected.x=floorf(start.x)+span
@@ -50,7 +50,7 @@ func _case(suite:RefCounted,species:String,fractional:bool,back:Vector2,history:
  var local:Dictionary=movement.get("local_move",{})
  var actual:Vector2=ConvoyTrail.point(local.get("target",{}).get("cell",[0,0]))
  var validation:String=sim.world.validate(suite.content)
- var checks:Dictionary={"legal_world_and_body":validation.is_empty() and valid_start,"two_static_sides_blocked":sides_blocked,"correct_real_span":span==1 if species=="S49" else span>1,"retreat_selected":picked and local.get("retreat",false),"exact_expected_target":actual==expected,"nonmoving_axis_exact":actual.y==start.y if back.x!=0 else actual.x==start.x,"no_body_move_or_fact_change":actor==before_actor,"history_not_written":movement.travelled==before_history,"declared_target_static_clear":query.sweep_reason(start,actual).is_empty()}
+ var checks:Dictionary={"legal_world_and_body":validation.is_empty() and valid_start,"two_static_sides_blocked":sides_blocked,"correct_real_span":span==1 if species=="core:S49" else span>1,"retreat_selected":picked and local.get("retreat",false),"exact_expected_target":actual==expected,"nonmoving_axis_exact":actual.y==start.y if back.x!=0 else actual.x==start.x,"no_body_move_or_fact_change":actor==before_actor,"history_not_written":movement.travelled==before_history,"declared_target_static_clear":query.sweep_reason(start,actual).is_empty()}
  var ok:bool=true
  for value:bool in checks.values():ok=ok and value
  var result:Dictionary={"ok":ok,"species":species,"span":span,"fractional":fractional,"back":[back.x,back.y],"checkpoint_input":history,"start":[start.x,start.y],"expected":[expected.x,expected.y],"local":local,"checks":checks,"validation":validation}

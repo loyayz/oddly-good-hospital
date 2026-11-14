@@ -1,12 +1,5 @@
 extends RefCounted
 
-# The observation projection is a fixed tuple, not a second reservation owner.
-# Keep every compared field and deep-copy nested values on actual changes.
-enum ActorField { FLOOR, RECT }
-
-enum ReservationField { FLOOR, KIND, SPAN, ACTOR, STAFF, REGIONS }
-
-
 # Runtime reverse dependencies only. Tasks, queues and permission facts stay
 # with their existing owners; a dirty waiter is consumed in their original order.
 var resources: Dictionary = {}
@@ -16,8 +9,8 @@ var _region_waiters: Dictionary = {}
 # Exact floor/rectangle identities share only spatial observation, never decisions.
 var _region_tokens: Dictionary = {}
 var _next_region: int = 0
-var _actors: Dictionary = {}
-var _reservations: Dictionary = {}
+var _kinds: Dictionary = {}
+var _pending: Dictionary = {}
 
 func clear() -> void:
 	resources.clear()
@@ -25,8 +18,8 @@ func clear() -> void:
 	_regions.clear()
 	_region_waiters.clear()
 	_region_tokens.clear()
-	_actors.clear()
-	_reservations.clear()
+	_kinds.clear()
+	_pending.clear()
 	_next_region = 0
 
 func remove(id: String) -> void:
@@ -34,7 +27,12 @@ func remove(id: String) -> void:
 	if saved.is_empty(): return
 	for key: String in saved.resources:
 		resources[key].waiters.erase(id)
-		if resources[key].waiters.is_empty(): resources.erase(key)
+		if resources[key].waiters.is_empty():
+			var kind: String = str(resources[key].source.kind)
+			_kinds[kind].erase(key)
+			if _kinds[kind].is_empty(): _kinds.erase(kind)
+			_pending.erase(key)
+			resources.erase(key)
 	for token: String in saved.regions:
 		var shared: Dictionary = _region_waiters[token]
 		shared.waiters.erase(id)
@@ -55,6 +53,7 @@ func remember(id: String, observed: Dictionary, floor_id: int, bounds: Array[Rec
 			var source: Dictionary = current.duplicate()
 			source.erase("value")
 			resources[key] = {"source":source.duplicate(true),"value":current.value.duplicate(true),"waiters":{}}
+			_kinds.get_or_add(str(source.kind),{})[key] = true
 		elif resources[key].value!=current.value:
 			mark(key)
 			resources[key].value = current.value.duplicate(true)
@@ -81,9 +80,21 @@ func mark(key: String) -> void:
 	if not resources.has(key): return
 	for id: String in resources[key].waiters: waiters[id].dirty = true
 
+func invalidate(key: String) -> void:
+	if resources.has(key): _pending[key] = true
+
+func invalidate_kind(kind: String) -> void:
+	if not _kinds.has(kind): return
+	for key: String in _kinds[kind]: _pending[key] = true
+
+func pending_count() -> int:
+	return _pending.size()
+
 func refresh(read: Callable) -> int:
 	var changed: int = 0
-	for key: String in resources:
+	var pending: Dictionary = _pending
+	_pending = {}
+	for key: String in pending:
 		var saved: Dictionary = resources[key]
 		var value: Array = read.call(saved.source)
 		if value==saved.value: continue
@@ -92,45 +103,29 @@ func refresh(read: Callable) -> int:
 		changed += 1
 	return changed
 
-func _mark_bounds(floor_id: int, rect: Rect2) -> void:
-	if floor_id<=0: return
-	for token: String in _regions.candidates(floor_id,rect):
+func _mark_bounds(floor_id: int, rect: Rect2, previous: Variant = null) -> void:
+	if floor_id<=0 or not _region_tokens.has(floor_id): return
+	var touched: Array[String] = _regions.candidates(floor_id,rect) if previous==null else _regions.candidates_in_regions(floor_id,[previous,rect])
+	for token: String in touched:
 		for id: String in _region_waiters[token].waiters: waiters[id].dirty = true
 
 func actor_changed(id: String, old_floor: int, old_rect: Rect2, floor_id: int, rect: Rect2) -> void:
-	if old_floor==floor_id and old_rect==rect: return
-	mark("actor:"+id)
+	# Facing, posture and movement ownership can change without moving a rect.
+	invalidate("actor:"+id)
+	if old_floor==floor_id:
+		if old_rect!=rect: _mark_bounds(floor_id,rect,old_rect)
+		return
 	_mark_bounds(old_floor,old_rect)
 	_mark_bounds(floor_id,rect)
-	if floor_id>0: _actors[id] = [floor_id,rect]
-	else: _actors.erase(id)
 
-# Raw calculation worlds and imported facts also use the same reverse index.
-# Compare each spatial record once per owner observation, never per waiter.
-func observe_actors(index: BodyIndex) -> void:
-	for id: String in _actors.keys():
-		if index._records.has(id): continue
-		var previous: Array = _actors[id]
-		actor_changed(id,int(previous[ActorField.FLOOR]),previous[ActorField.RECT],0,Rect2())
-	for id: String in index._records:
-		var current: BodyIndex.Record = index._records[id]
-		var previous: Array = _actors.get(id,[])
-		actor_changed(id,int(previous[ActorField.FLOOR]) if not previous.is_empty() else 0,previous[ActorField.RECT] if not previous.is_empty() else Rect2(),current.floor_id,current.rect)
-
-func reservation_changed(id: String, reservation: Dictionary) -> void:
-	var previous: Array = _reservations.get(id,[])
-	var current: Array = [] if reservation.is_empty() else [int(reservation.floor_id),reservation.get("kind",""),reservation.get("span",-1),reservation.get("actor_id",""),reservation.get("staff_ids",[]),reservation.get("regions",[])]
-	if previous==current: return
-	mark("reservation:"+id)
-	for state: Array in [previous,current]:
-		if state.is_empty(): continue
-		if state[ReservationField.KIND]=="door": mark("floor:"+str(state[ReservationField.FLOOR]))
-		for rect: Array in state[ReservationField.REGIONS]:
-			_mark_bounds(int(state[ReservationField.FLOOR]),Rect2(float(rect[0]),float(rect[1]),float(rect[2]),float(rect[3])))
-	if current.is_empty(): _reservations.erase(id)
-	else: _reservations[id] = current.duplicate(true)
-
-func observe_reservations(adaptations: Dictionary) -> void:
-	for id: String in _reservations.keys():
-		if not adaptations.has(id): reservation_changed(id,{})
-	for id: String in adaptations: reservation_changed(id,adaptations[id])
+func reservation_changed(id: String, reservation: Dictionary, previous_regions: Array) -> void:
+	invalidate("reservation:"+id)
+	invalidate("facility:"+id)
+	# Old regions come from the reservation owner's existing spatial index.
+	# This observer retains neither another adaptation map nor a full poll.
+	for previous: Dictionary in previous_regions:
+		_mark_bounds(int(previous.floor_id),previous.rect)
+	if reservation.is_empty(): return
+	var floor_id: int = int(reservation.floor_id)
+	for rect: Array in reservation.get("regions",[]):
+		_mark_bounds(floor_id,Rect2(float(rect[0]),float(rect[1]),float(rect[2]),float(rect[3])))

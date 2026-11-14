@@ -1,20 +1,11 @@
 extends RefCounted
 class ObserveMovement extends HospitalMovement:
- var triggered:bool=false
  var blocked_steps:int=0
  func _move_step(world:WorldState,actor:Dictionary,movement:Dictionary,segment:Dictionary)->MotionResult:
   var result:MotionResult=super._move_step(world,actor,movement,segment)
-  if result.blocked:blocked_steps+=1
+  if result!=null and result.blocked:blocked_steps+=1
   return result
  func _init(geometry:HospitalSpace)->void:super(geometry)
- func _local_choose(world:WorldState,actor:Dictionary,movement:Dictionary,motion:Vector2)->bool:
-  triggered=true
-  return super._local_choose(world,actor,movement,motion)
-# These authored contact tests isolate blocker eligibility after return has
-# been ruled out. Natural-retreat tests separately exercise real return choice.
-class ContactOnlyMovement extends ObserveMovement:
- func _local_try_return(_world:WorldState,_actor:Dictionary,_movement:Dictionary,_advance:bool=false,_blocked_motion:Vector2=Vector2.ZERO)->bool:
-  return false
 func _p(x:float,y:float)->Dictionary:return {"kind":"floor","floor_id":1,"cell":[x,y]}
 func _journey(id:String,start:Array,goal:Array)->Dictionary:
  return {"actor_id":id,"path":[_p(goal[0],goal[1])],"cursor":0,"travelled":[_p(start[0],start[1])],"blocked_since":-1,"target_floor":1,"target_cell":goal.duplicate(),"request_sequence":101}
@@ -23,13 +14,12 @@ func run(content:HospitalContent)->Dictionary:
  var rows:Array=[]
  for mode:String in ["active","departed_history","busy_staff","idle_staff","stationary","seated","convoy","third_both_sides"]:
   var sim:HospitalSimulation=suite._fixture()
-  sim.space.movement=ContactOnlyMovement.new(sim.space)
-  suite._add_actor(sim,"a","S49",[40,70])
+  suite._add_actor(sim,"a","core:S49",[40,70])
   if mode in ["busy_staff","idle_staff"]:suite._add_staff(sim,"b","doctor",[39.4,70])
-  else:suite._add_actor(sim,"b","S49",[39.4,70] if mode!="departed_history" else [39.4,73])
+  else:suite._add_actor(sim,"b","core:S49",[39.4,70] if mode!="departed_history" else [39.4,73])
   # Original forward connection is genuinely occupied: otherwise the new
   # local controller correctly reconnects instead of redirecting a blocker.
-  suite._add_actor(sim,"front","S49",[40.6,70])
+  suite._add_actor(sim,"front","core:S49",[40.6,70])
   # Explicit pending-retreat boundary, not a fabricated completed movement.
   var a:Dictionary=_journey("a",[40,70],[45,70]);a.path=[_p(41,70),_p(45,70)]
   a.local_move={"origin":[40,70],"target":_p(39,70),"retreat":true}
@@ -38,7 +28,7 @@ func run(content:HospitalContent)->Dictionary:
   if mode=="busy_staff":sim.world.facts.staff.b.active_job_id="floor_desk:protected"
   if mode=="seated":sim.world.facts.actors.b.posture="sitting"
   if mode=="convoy":sim.world.facts.moves.b.members=["b","follower"];sim.world.facts.moves.b.convoy={}
-  if mode=="third_both_sides":suite._add_actor(sim,"third","S49",[38.8,70])
+  if mode=="third_both_sides":suite._add_actor(sim,"third","core:S49",[38.8,70])
   var original_a:Dictionary=a.duplicate(true)
   var original_b:Dictionary=sim.world.facts.moves.get("b",{}).duplicate(true)
   var bodies:Dictionary=sim.world.facts.actors.duplicate(true)
@@ -50,18 +40,13 @@ func run(content:HospitalContent)->Dictionary:
   var static_intention:bool=sim.space.movement._retreat_intention_clear(sim.world,sim.world.facts.actors.a,a,[a.local_move.target])
   sim.space.movement._local_collision(sim.world,sim.world.facts.actors.a,a,contact)
   var b:Dictionary=sim.world.facts.moves.get("b",{})
-  var expected:bool=mode in ["active","idle_staff","third_both_sides"]
-  var arranged:bool=b.has("local_move")
-  var fallback_correct:bool=mode!="third_both_sides" or b.has("local_move") and float(b.local_move.target.cell[1])<70.0
-  var protected_contact:bool=mode in ["busy_staff","stationary","seated","convoy"]
-  var allowed_a:Dictionary=a.duplicate(true);var expected_a:Dictionary=original_a.duplicate(true)
-  if protected_contact:
-   allowed_a.erase("local_move");expected_a.erase("local_move")
-   allowed_a.erase("route_pending");expected_a.erase("route_pending")
-  var preserved:bool=allowed_a==expected_a and (b.is_empty() or b.target_cell==original_b.target_cell and b.request_sequence==original_b.request_sequence and b.travelled==original_b.travelled and b.cursor==original_b.cursor and b.path==original_b.path)
   var now_other_facts:Dictionary=sim.world.freeze();now_other_facts.erase("moves")
-  var replan_correct:bool=not protected_contact or not bool(a.get("route_pending",false)) and a.get("local_move",{})==original_a.get("local_move",{})
-  var checks:Dictionary={"real_history_route_goals_sequences_preserved":preserved,"protected_contact_preserves_local_request":replan_correct,"all_nonmovement_facts_preserved":other_facts==now_other_facts,"no_immediate_displacement":sim.world.facts.actors==bodies,"static_legal_retreat_intention_retained":static_intention,"expected_blocker_action":arranged==expected,"two_sides_blocked_falls_back":fallback_correct,"nonselected_journey_unchanged":expected or b==original_b,"actual_current_body_contact":intersects==(mode!="departed_history")}
+  var fixed_contact:bool=mode in ["stationary","seated","convoy"]
+  var position_preserved:bool=a.target_cell==original_a.target_cell and a.request_sequence==original_a.request_sequence and a.travelled==original_a.travelled
+  var handoff:bool=a.get("route_pending",false) and not a.has("local_move") if fixed_contact else a==original_a
+  var checks:Dictionary={"retreat_request_preserved":position_preserved,"retreat_phase_handoff":handoff,"other_journey_unchanged":b==original_b,
+   "all_nonmovement_facts_preserved":other_facts==now_other_facts,"no_displacement":sim.world.facts.actors==bodies,
+   "static_legal_retreat_intention_retained":static_intention,"actual_current_body_contact":intersects==(mode!="departed_history")}
   var ok:bool=true
   for v:bool in checks.values():ok=ok and v
   rows.append({"case":mode,"ok":ok,"checks":checks,"blocker_journey":b.duplicate(true),"retreating_journey":a.duplicate(true)})
@@ -69,17 +54,47 @@ func run(content:HospitalContent)->Dictionary:
  rows.append(_dual_pending(suite,false))
  rows.append(_dual_pending(suite,true))
  rows.append(_dual_sealed(suite))
+ rows.append(_actual_retreat_contact(suite))
  rows.append(_turning_shape(suite))
  var ok:bool=true
  for r:Dictionary in rows:ok=ok and r.ok
  return {"ok":ok,"cases":rows,"scope":"Two explicit dual-retreat initial boundaries followed through real movement to both original destinations; remaining cases cover local contact/eligibility and preservation only, not universal liveness."}
 
+func _actual_retreat_contact(suite: RefCounted) -> Dictionary:
+ var sim: HospitalSimulation=suite._fixture()
+ suite._add_actor(sim,"a","core:S49",[40,70])
+ suite._add_actor(sim,"b","core:S49",[39.4,70])
+ var a: Dictionary=_journey("a",[40,70],[45,70])
+ a.path=[_p(41,70),_p(45,70)]
+ a.local_move={"origin":[40,70],"target":_p(39,70),"retreat":true}
+ var b: Dictionary=_journey("b",[39.4,70],[39.4,75])
+ b.request_sequence=102
+ sim.world.facts.move_request_next=102
+ sim.world.facts.moves["a"]=a
+ sim.world.facts.moves["b"]=b
+ sim.world.touch()
+ var valid: bool=sim.world.validate(suite.content).is_empty()
+ var observer:=ObserveMovement.new(sim.space)
+ sim.space.movement=observer
+ var probe: RefCounted=load("res://tests/acceptance/movement_detour.gd").new()
+ var error: String=probe._tick(suite,sim,["a","b"])
+ var reacted: bool=b.has("local_move") and not sim.space.at(sim.world,"b",1,[39.4,70])
+ var retained: bool=true
+ for tick: int in 200:
+  if not error.is_empty() or sim.world.facts.moves.is_empty(): break
+  error=probe._tick(suite,sim,["a","b"])
+  retained=retained and a.target_cell==[45,70] and a.request_sequence==101 and b.target_cell==[39.4,75] and b.request_sequence==102
+ var checks: Dictionary={"initial_valid":valid,"real_contact":observer.blocked_steps>0,"blocker_responded_on_its_step":reacted,"requests_kept":retained,
+  "safe_steps":error.is_empty(),"both_arrived":sim.space.at(sim.world,"a",1,[45,70]) and sim.space.at(sim.world,"b",1,[39.4,75]) and sim.world.facts.moves.is_empty()}
+ sim.dispose()
+ return {"case":"actual_retreat_contact","ok":not checks.values().has(false),"checks":checks,"error":error}
+
 func _dual_pending(suite:RefCounted,swap:bool)->Dictionary:
  var sim:HospitalSimulation=suite._fixture()
  var aid:String="z" if swap else "a"
  var bid:String="a" if swap else "z"
- suite._add_actor(sim,aid,"S49",[40,70])
- suite._add_actor(sim,bid,"S49",[39.4,70])
+ suite._add_actor(sim,aid,"core:S49",[40,70])
+ suite._add_actor(sim,bid,"core:S49",[39.4,70])
  var a:Dictionary=_journey(aid,[40,70],[45,70]);a.path=[_p(41,70),_p(45,70)]
  a.local_move={"origin":[40,70],"target":_p(39,70),"retreat":true}
  var b:Dictionary=_journey(bid,[39.4,70],[35,70]);b.path=[_p(38.4,70),_p(35,70)]
@@ -123,8 +138,8 @@ func _dual_pending(suite:RefCounted,swap:bool)->Dictionary:
 
 func _dual_sealed(suite:RefCounted)->Dictionary:
  var sim:HospitalSimulation=suite._fixture()
- suite._add_actor(sim,"a","S49",[40,70]);suite._add_actor(sim,"b","S49",[39.4,70])
- suite._add_actor(sim,"upper","S49",[39.4,69.4]);suite._add_actor(sim,"lower","S49",[39.4,70.6])
+ suite._add_actor(sim,"a","core:S49",[40,70]);suite._add_actor(sim,"b","core:S49",[39.4,70])
+ suite._add_actor(sim,"upper","core:S49",[39.4,69.4]);suite._add_actor(sim,"lower","core:S49",[39.4,70.6])
  var a:Dictionary=_journey("a",[40,70],[45,70]);a.path=[_p(41,70),_p(45,70)]
  a.local_move={"origin":[40,70],"target":_p(39,70),"retreat":true}
  var b:Dictionary=_journey("b",[39.4,70],[35,70]);b.path=[_p(38.4,70),_p(35,70)]
@@ -149,7 +164,7 @@ func _dual_sealed(suite:RefCounted)->Dictionary:
 
 func _turning_shape(suite:RefCounted)->Dictionary:
  var sim:HospitalSimulation=suite._fixture()
- suite._add_actor(sim,"a","S03",[40,70]);suite._add_actor(sim,"b","S49",[45,70])
+ suite._add_actor(sim,"a","core:S03",[40,70]);suite._add_actor(sim,"b","core:S49",[45,70])
  var actor:Dictionary=sim.world.facts.actors.a
  actor.facing=0.0;sim.space.sync_actor(sim.world,"a")
  var sample:Dictionary=actor.duplicate();sample.facing=-PI/2
@@ -167,15 +182,18 @@ func _turning_shape(suite:RefCounted)->Dictionary:
     pos=point;found=true;break
  if not found:sim.dispose();return {"case":"non_square_turn","ok":false,"reason":"No separating real-body fixture found"}
  sim.world.facts.actors.b.location.cell=[pos.x,pos.y];sim.space.sync_actor(sim.world,"b")
- suite._add_actor(sim,"front","S49",[41.2,70])
+ suite._add_actor(sim,"front","core:S49",[41.2,70])
  var front_safe:bool=not sim.space.body_rectangle(sim.world.facts.actors.front).intersects(first,false) and not sim.space.body_rectangle(sim.world.facts.actors.front).intersects(sim.space.body_rectangle(sim.world.facts.actors.b),false)
  var a:Dictionary=_journey("a",[40,70],[45,70]);a.path=[_p(41,70),_p(45,70)]
  a.local_move={"origin":[40,70],"target":_p(39,70),"retreat":true}
  sim.world.facts.moves.a=a;sim.world.facts.moves.b=_journey("b",[pos.x,pos.y],[pos.x,75])
- var observer:=ContactOnlyMovement.new(sim.space)
  var before:Dictionary=sim.world.facts.actors.duplicate(true)
- var contact:=HospitalMovement.MotionResult.new();contact.requested_motion=Vector2(-0.2,0);contact.blocker_actor_ids.append("b")
- observer._local_collision(sim.world,actor,a,contact)
- var ok:bool=observer.triggered and before==sim.world.facts.actors and front_safe
- var result:Dictionary={"case":"non_square_turn","ok":ok,"checks":{"new_facing_contact_selected":observer.triggered,"extra_forward_blocker_does_not_overlap_initial_bodies":front_safe,"real_pose_unchanged":before==sim.world.facts.actors},"blocker_position":[pos.x,pos.y],"old_to":str(old_to),"actual_to":str(new_to)}
+ var journey:Dictionary=sim.world.facts.moves.b.duplicate(true)
+ sim.space._ensure_actor_index(sim.world)
+ var contact:HospitalMovement.MotionResult=sim.space.movement._move_step(sim.world,actor,a,a.local_move.target)
+ if contact!=null: sim.space.movement._local_collision(sim.world,actor,a,contact)
+ var checks:Dictionary={"new_facing_contact_detected":contact!=null and contact.blocker_actor_ids.has("b") and contact.actual_motion==Vector2.ZERO,
+  "extra_forward_blocker_does_not_overlap_initial_bodies":front_safe,"real_pose_unchanged":before==sim.world.facts.actors,
+  "other_journey_unchanged":journey==sim.world.facts.moves.b}
+ var result:Dictionary={"case":"non_square_turn","ok":not checks.values().has(false),"checks":checks,"blocker_position":[pos.x,pos.y],"old_to":str(old_to),"actual_to":str(new_to)}
  sim.dispose();return result

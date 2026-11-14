@@ -13,7 +13,7 @@ func _initialize() -> void:
 func run() -> void:
 	var args: PackedStringArray = OS.get_cmdline_user_args()
 	var mode: String = args[0] if not args.is_empty() else "all"
-	for name: String in ["PlatformSessionGuard","PlatformSQLite","PlatformJsonNumbers","PlatformArrivalMath","PlatformArrivalCapacity","PlatformSpatialIndex","PlatformRouteQueue","PlatformJsonStream","PlatformBackupZip"]:
+	for name: String in ["PlatformSessionGuard","PlatformSQLite","PlatformJsonNumbers","PlatformArrivalMath","PlatformSpatialIndex","PlatformRouteQueue","PlatformJsonStream","PlatformBackupZip"]:
 		checks["class:"+name] = ClassDB.class_exists(name)
 	if false in checks.values(): finish(); return
 	guard = ClassDB.instantiate("PlatformSessionGuard")

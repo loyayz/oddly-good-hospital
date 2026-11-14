@@ -5,6 +5,11 @@ var content: HospitalContent
 var space: HospitalSpace
 var clinic: RefCounted
 var finance: RefCounted
+var _capacity_source: Dictionary = {}
+var _capacity_world: int = 0
+var _capacity_revision: int = -1
+var _capacity_count: int = -1
+var _capacity: int = 0
 
 func _init(database: HospitalContent, geometry: HospitalSpace) -> void:
 	content = database
@@ -25,10 +30,10 @@ func ensure(world: WorldState) -> void:
 		stock.shortage = {"id":"","participants":{},"closed_tick":-1}
 
 func reserved(world: WorldState) -> int:
-	var total: int = 0
-	for preparation: Dictionary in world.facts.preparations.values():
-		total += int(preparation.get("supply_units",0))
-	return total
+	if clinic!=null: return int(world.facts.inventory.units)-int(clinic.call("_available_supplies",world))
+	var units: int = 0
+	for preparation: Dictionary in world.facts.preparations.values(): units += int(preparation.get("supply_units",0))
+	return units
 
 func available(world: WorldState) -> int:
 	return int(world.facts.inventory.units)-reserved(world)
@@ -37,32 +42,30 @@ func unit_price() -> int:
 	return int(content.definition("medical_supplies",str(content.balance.supplies.definition_id)).unit_price)
 
 func capacity(world: WorldState) -> int:
+	if _capacity_world==world.get_instance_id() and _capacity_revision==world.geometry_revision and is_same(_capacity_source,world.facts.facilities) and _capacity_count==world.facts.facilities.size(): return _capacity
 	var outpatient: int = 0
 	var surgery: int = 0
-	for facility: Dictionary in world.facts.facilities.values():
-		if facility.get("location", "floor") == "inventory" or not facility.get("completed",true):
-			continue
-		var kind: String = content.registry.equipment_effect_kind(facility.definition_id)
-		if kind == "outpatient":
-			outpatient += 1
-		elif kind == "surgery":
-			surgery += 1
+	var effects: Dictionary = content.registry.equipment_effects()
+	for definition: String in effects:
+		var kind: String = effects[definition]
+		if kind!="outpatient" and kind!="surgery": continue
+		var installed: int = 0
+		for id: String in world.facility_ids(definition):
+			var facility: Dictionary = world.facts.facilities[id]
+			if facility.get("location","floor")!="inventory" and facility.get("completed",true): installed+=1
+		if kind=="outpatient": outpatient+=installed
+		else: surgery+=installed
 	var rules: Dictionary = content.balance.supplies
-	return maxi(int(rules.capacity_floor),outpatient*int(rules.growth.outpatient_buffer_units)+surgery*int(rules.growth.surgery_buffer_units))
+	_capacity_world = world.get_instance_id()
+	_capacity_revision = world.geometry_revision
+	_capacity_source = world.facts.facilities
+	_capacity_count = world.facts.facilities.size()
+	_capacity = maxi(int(rules.capacity_floor),outpatient*int(rules.growth.outpatient_buffer_units)+surgery*int(rules.growth.surgery_buffer_units))
+	return _capacity
 
 func reserve_budget(world: WorldState) -> int:
 	var floor_amount: int = int(content.balance.supplies.cash_reserve_floor)
-	if finance != null and finance.has_method("required_reserve"):
-		return maxi(floor_amount,int(finance.call("required_reserve",world)))
-	# Until the financial service is attached, the same actual wages and installed
-	# station/floor facts supply the next daily payable upper bound.
-	var payable: int = int(content.balance.daily_base_cost)
-	for staff: Dictionary in world.facts.staff.values():
-		payable += int(staff.get("daily_wage",staff.get("wage",0)))
-	payable += int(content.balance.daily_cost_per_station)*world.facts.facilities.size()
-	for room: Dictionary in world.facts.rooms.values():
-		payable += ceili(float(room.size[0])*float(room.size[1])*float(content.balance.daily_cost_per_indoor_cell))
-	return maxi(floor_amount,payable)
+	return maxi(floor_amount,int(finance.call("required_reserve",world)))
 
 func query(world: WorldState) -> Dictionary:
 	var rules: Dictionary = content.balance.supplies
@@ -89,7 +92,9 @@ func _purchase_quote(world: WorldState, units: int, source: String, cap: int = -
 		reason = "治疗包库存空间不足，保留原采购数量"
 	elif source == "community_aid":
 		var day_index: int = world.sim_tick / WorldState.TICKS_PER_DAY
-		if units != int(content.balance.supplies.aid_purchase_units) or cash >= cost or requests(world).is_empty():
+		if world.facts.mode == "creative":
+			reason = "创作模式采购由创作基金直接补足差额"
+		elif units != int(content.balance.supplies.aid_purchase_units) or cash >= cost or requests(world).is_empty():
 			reason = "援助仅用于实际缺包且现金不足的20包采购"
 		elif int(world.facts.inventory.get("aid_day",-1)) == day_index and int(world.facts.inventory.get("aid_orders",0)) >= int(content.balance.supplies.aid_orders_per_day):
 			reason = "本医院日的援助采购已经使用"
@@ -103,13 +108,13 @@ func _purchase_quote(world: WorldState, units: int, source: String, cap: int = -
 
 func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandResult:
 	match kind:
-		"set_auto_restock", "supply_auto":
+		"supply_auto":
 			if not payload.get("enabled") is bool:
 				return _reject(world,"invalid_payload","自动补货开关无效")
 			world.facts.inventory.auto_restock = payload.enabled
-			world.touch()
-			return CommandResult.new(true,"applied","",["SUP01"],world.revision)
-		"purchase_supplies", "supply_purchase", "supply_aid":
+			world.touch(false)
+			return CommandResult.new(true,"applied","",["core:SUP01"],world.revision)
+		"supply_purchase", "supply_aid":
 			var units_value: Variant = payload.get("units",int(content.balance.supplies.aid_purchase_units) if kind=="supply_aid" else 0)
 			if not units_value is int or int(units_value)<1 or int(units_value)>1000000:
 				return _reject(world,"invalid_quantity","采购数量必须为正整数")
@@ -146,35 +151,41 @@ func _purchase(world: WorldState, units: int, source: String, requested_id: Stri
 			world.facts.inventory.aid_day = day_index
 			world.facts.inventory.aid_orders = 0
 		world.facts.inventory.aid_orders += 1
-	world.touch()
-	return CommandResult.new(true,"applied","",[id,"SUP01"],world.revision)
+	world.touch(false)
+	return CommandResult.new(true,"applied","",[id,"core:SUP01"],world.revision)
 
 func boundaries(world: WorldState) -> void:
 	ensure(world)
 	_roll_usage(world)
+	var units: int = automatic_units(world)
+	if units > 0:
+		_purchase(world,units,"automatic")
+
+func automatic_units(world: WorldState) -> int:
 	var stock: Dictionary = world.facts.inventory
 	if not stock.auto_restock:
-		return
+		return 0
 	var rules: Dictionary = content.balance.supplies
 	var amount: int = available(world)
 	var demand: int = int(stock.usage.previous_units)
+	var elapsed_days: int = world.sim_tick / WorldState.TICKS_PER_DAY - int(stock.usage.day_index)
+	if elapsed_days>0: demand = int(stock.usage.today_units) if elapsed_days==1 else 0
 	var unclamped_reorder: int = maxi(int(rules.reorder_floor),ceili(float(demand)/4.0))
 	if amount >= unclamped_reorder:
-		return
+		return 0
 	var creative: bool = world.facts.mode == "creative"
 	var cash: int = HospitalLedger.balance(world)
 	if not creative and cash < int(rules.cash_reserve_floor)+unit_price():
-		return
+		return 0
 	var cap: int = capacity(world)
 	var target: int = mini(cap,maxi(int(rules.restock_floor),ceili(float(3*demand)/4.0)))
 	var reorder: int = mini(target,unclamped_reorder)
 	if amount >= reorder or int(stock.units)>=cap:
-		return
+		return 0
 	var units: int = mini(target-amount,cap-int(stock.units))
 	if not creative:
 		units = mini(units,maxi(0,(cash-reserve_budget(world))/unit_price()))
-	if units > 0:
-		_purchase(world,units,"automatic")
+	return units
 
 func _roll_usage(world: WorldState) -> void:
 	var usage: Dictionary = world.facts.inventory.usage
@@ -247,7 +258,9 @@ func advance(world: WorldState) -> void:
 			staff.stress_milli = mini(100000,int(staff.stress_milli)+(warnings-int(participant.warnings))*int(rules.shortage_stress_per_warning)*1000)
 			participant.warnings = warnings
 		if int(participant.blocked_ticks)>=int(rules.strike_after_seconds)*10 and int(staff.stress_milli)>=int(rules.strike_stress_threshold)*1000:
-			staff.supply_strike = true
+			if not staff.get("supply_strike",false):
+				staff.supply_strike = true
+				world.fact_record_changed("staff_availability",staff_id)
 			staff.supply_shortage_id = episode.id
 
 func _close_shortage(world: WorldState, episode: Dictionary) -> void:
@@ -260,6 +273,7 @@ func _close_shortage(world: WorldState, episode: Dictionary) -> void:
 		if staff.get("supply_strike",false):
 			staff.supply_strike = false
 			staff.supply_return_tick = world.sim_tick+int(rules.return_to_work_seconds)*10
+			world.fact_record_changed("staff_availability",staff_id)
 		staff.erase("supply_shortage_id")
 	world.facts.inventory.shortage = {"id":"","participants":{},"closed_tick":world.sim_tick,"last_id":episode.id}
 

@@ -36,7 +36,7 @@ func _run() -> void:
 	# The same hospital opening with no available clinicians is still interesting
 	# to residents. These are lawful starting conditions, not forged work results.
 	for staff: Dictionary in world.facts.staff.values(): staff.on_shift = false
-	world.facts.facilities[world.facility_ids("FUR02")[0]].failed = true
+	world.facts.facilities[world.facility_ids("core:FUR02")[0]].failed = true
 	world.touch()
 	_check("temporary_resources_do_not_change_demand",service.capacity(world).capacity==F.make(6),service.capacity(world))
 	world.facts.arrivals.plan.clear()
@@ -52,8 +52,8 @@ func _run() -> void:
 	restored.dispose()
 	# An installed second desk is a legitimate day-boundary input. No actor was
 	# moved or completed; room/facility construction itself is outside this test.
-	HospitalFactory._add_room(world,{"id":"demand_gp2","type":"gp","anchor":[35,69],"size":[6,6],"door":{"offset":1,"definition_id":"DR04"}},content)
-	HospitalFactory._add_facility(world,{"id":"demand_desk2","definition_id":"FUR02","room_id":"demand_gp2","anchor":[37,71],"size":[2,1]},content)
+	HospitalFactory._add_room(world,{"id":"demand_gp2","type":"core:gp","anchor":[35,69],"size":[6,6],"door":{"offset":1,"definition_id":"core:DR04"}},content)
+	HospitalFactory._add_facility(world,{"id":"demand_desk2","definition_id":"core:FUR02","room_id":"demand_gp2","anchor":[37,71],"size":[2,1]},content)
 	world.touch()
 	service.boundaries(world)
 	_check("expansion_keeps_current_day",service.capacity(world).capacity==F.make(12) and day_one==world.facts.arrivals.plan and rng==world.facts.rng,{"today":world.facts.arrivals.plan,"tomorrow":service.capacity(world)})

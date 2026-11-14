@@ -19,6 +19,11 @@ func capture(world: WorldState, room_ids: Array, object_ids: Array, name: String
 	var surfaces: Array = []
 	var low: Vector2i = Vector2i(96,96)
 	var floor_id: int = -1
+	for id: String in object_ids:
+		var item: Dictionary = world.facts.facilities.get(id,{})
+		if item.is_empty(): return BuildGeometry.failure("所选物件已不存在")
+		if not str(item.get("room_id","")).is_empty() and not item.room_id in room_ids:
+			return BuildGeometry.failure("请选择物件所在的完整房间")
 	for id: String in room_ids:
 		if not world.facts.rooms.has(id) or not world.facts.rooms[id].get("structure_valid",true): return BuildGeometry.failure("原房间已不存在")
 		var room: Dictionary = world.facts.rooms[id]
@@ -37,6 +42,7 @@ func capture(world: WorldState, room_ids: Array, object_ids: Array, name: String
 		floor_id = int(object.floor_id)
 		low = low.min(Vector2i(int(object.cell[0]),int(object.cell[1])))
 		objects.append({"local_id":id,"definition_id":object.definition_id,"cell":object.cell.duplicate(),"rotation":int(object.get("rotation",0)),"grade":int(object.grade),"style":object.get("style",""),"room_ref":object.get("room_id","")})
+	if rooms.is_empty() and objects.is_empty(): return BuildGeometry.failure("所选范围没有可复制的房间或公共物件")
 	for room: Dictionary in rooms:
 		for cell: Array in room.cells:
 			cell[0] = int(cell[0])-low.x
@@ -55,7 +61,7 @@ func capture(world: WorldState, room_ids: Array, object_ids: Array, name: String
 				break
 	var links: Array = []
 	for index: int in objects.size():
-		if objects[index].definition_id=="EQ05": links.append({"bed_index":index})
+		if objects[index].definition_id=="core:EQ05": links.append({"bed_index":index})
 	return {"ok":true,"reason":"","blueprint":{"schema_version":1,"id":"","revision":1,"name":name,"description":"","thumbnail":"","content_dependencies":[],"rooms":rooms,"objects":objects,"surfaces":surfaces,"bed_links":links}}
 
 func builtin(id: String) -> Dictionary:
@@ -83,6 +89,7 @@ func builtin(id: String) -> Dictionary:
 func validate_definition(blueprint: Variant) -> String:
 	if not blueprint is Dictionary or blueprint.get("schema_version")!=1 or not blueprint.get("name") is String or not blueprint.get("rooms") is Array or not blueprint.get("objects") is Array or not blueprint.get("surfaces",[]) is Array: return "蓝图格式或版本无效"
 	if not blueprint.get("id") is String or not WorldState._natural(blueprint.get("revision")) or int(blueprint.revision)<1: return "蓝图身份或修订无效"
+	if blueprint.rooms.is_empty() and blueprint.objects.is_empty() and blueprint.get("surfaces",[]).is_empty(): return "蓝图没有房间、物件或装修材料"
 	for room: Variant in blueprint.rooms:
 		if not room is Dictionary or not room.get("local_id") is String or not room.get("kind") is String or not room.get("cells") is Array or not room.get("doors") is Array: return "蓝图房间结构无效"
 		for cell: Variant in room.cells:
@@ -101,7 +108,7 @@ func validate_definition(blueprint: Variant) -> String:
 		if not room is Dictionary or not room.get("local_id") is String or ids.has(room.local_id) or not room.get("cells") is Array or not room.get("doors") is Array: return "蓝图房间结构或局部身份无效"
 		var definition: Dictionary = BuildService.new(content,space)._room_type(str(room.get("kind","")))
 		if definition.is_empty(): return "缺少房型定义："+str(room.get("kind",""))
-		var shape: Dictionary = BuildGeometry.shape(room,definition.min_inner_size)
+		var shape: Dictionary = BuildGeometry.shape(room)
 		if not shape.ok: return shape.reason
 		ids[room.local_id] = true
 		for door: Variant in room.doors:
@@ -113,14 +120,16 @@ func validate_definition(blueprint: Variant) -> String:
 		if not str(item.get("room_ref","")).is_empty() and not ids.has(item.room_ref): return "蓝图物件缺少完整房间"
 		object_ids[item.local_id] = true
 	var beds: Dictionary = {}
-	for index: Variant in blueprint.get("bed_links",[]):
-		var actual: int = int(index.get("bed_index",-1)) if index is Dictionary else int(index)
-		if actual<0 or actual>=blueprint.objects.size() or beds.has(actual) or blueprint.objects[actual].definition_id!="EQ05": return "蓝图病床引用缺失或重复"
+	for link: Dictionary in blueprint.get("bed_links",[]):
+		var actual: int = int(link.bed_index)
+		if actual<0 or actual>=blueprint.objects.size() or beds.has(actual) or blueprint.objects[actual].definition_id!="core:EQ05": return "蓝图病床引用缺失或重复"
 		beds[actual] = true
 	for index: int in blueprint.objects.size():
-		if blueprint.objects[index].definition_id=="EQ05" and not beds.has(index): return "蓝图病床引用缺失或重复"
+		if blueprint.objects[index].definition_id=="core:EQ05" and not beds.has(index): return "蓝图病床引用缺失或重复"
 	for surface: Dictionary in blueprint.get("surfaces",[]):
-		if content.definition("renovation_materials",surface.material_id).is_empty(): return "缺少材料定义："+str(surface.material_id)
+		var material: Dictionary = content.definition("renovation_materials",surface.material_id)
+		if material.is_empty(): return "缺少材料定义："+str(surface.material_id)
+		if material.surface!=surface.surface: return "材料不适用于蓝图指定的表面"
 	return ""
 
 func dependencies(blueprint: Dictionary) -> Array:
@@ -156,20 +165,32 @@ func without_missing(blueprint: Dictionary) -> Dictionary:
 	result.surfaces = blueprint.get("surfaces",[]).filter(func(surface: Dictionary) -> bool: return not content.definition("renovation_materials",str(surface.get("material_id",""))).is_empty())
 	result.bed_links = []
 	for index: int in result.objects.size():
-		if result.objects[index].definition_id=="EQ05": result.bed_links.append({"bed_index":index})
+		if result.objects[index].definition_id=="core:EQ05": result.bed_links.append({"bed_index":index})
 	return result
 
 func preview(world: WorldState, payload: Dictionary) -> Dictionary:
+	var plan: Dictionary = _plan(world,payload)
+	world.remember_layout_plan("blueprint_place",payload,plan)
+	plan = plan.duplicate()
+	plan.erase("candidate")
+	return plan.duplicate(true)
+
+func _plan(world: WorldState, payload: Dictionary) -> Dictionary:
 	var blueprint: Variant = payload.get("blueprint",{})
 	var reason: String = validate_definition(blueprint)
 	if not reason.is_empty(): return BuildGeometry.failure(reason)
+	if blueprint.rooms.is_empty() and blueprint.objects.is_empty() and not bool(payload.get("include_surfaces",false)):
+		return BuildGeometry.failure("此蓝图仅包含装修材料，请选择美化施工")
 	if not BuildGeometry.point(payload.get("cell")): return BuildGeometry.failure("请选择蓝图目标位置")
 	var floor_id: int = int(payload.get("floor_id",1))
 	var origin: Array = payload.cell
 	if HospitalSpace.floor_plots(world,floor_id).is_empty(): return BuildGeometry.failure("目标楼层尚未取得实际楼板")
-	var candidate: WorldState = WorldState.new(world.freeze())
-	HospitalSpace.materialize_layout(candidate,floor_id)
 	var builder: BuildService = BuildService.new(content,HospitalSpace.new(content))
+	var candidate: WorldState = builder._scratch(world,[floor_id],true)
+	candidate.facts.ledger = world.facts.ledger.duplicate(true)
+	candidate.facts.environment = world.facts.environment.duplicate()
+	candidate.facts.environment.orders = world.facts.environment.orders.duplicate()
+	HospitalSpace.materialize_layout(candidate,floor_id)
 	builder._deferred_checks = true
 	var room_ids: Dictionary = {}
 	var changed: Array = []
@@ -189,19 +210,25 @@ func preview(world: WorldState, payload: Dictionary) -> Dictionary:
 		room_ids[raw.local_id] = str(plan.changed_ids[0])
 		changed.append_array(plan.changed_ids)
 		purchase += int(plan.price)
+	var stock_groups: Dictionary = {}
+	if bool(payload.get("use_inventory",true)):
+		var keys: Array = candidate.facts.inventory.build_items.keys()
+		keys.sort_custom(func(a: String,b: String) -> bool:
+			var aa: bool = bool(candidate.facts.inventory.build_items[a].get("failed",false))
+			var bb: bool = bool(candidate.facts.inventory.build_items[b].get("failed",false))
+			return a<b if aa==bb else not aa)
+		for key: String in keys:
+			var item: Dictionary = candidate.facts.inventory.build_items[key]
+			if item.get("borrowed",false) or item.get("ownership","")=="borrowed" or item.get("reserved",false): continue
+			var group_key: String = _stock_key(item)
+			if not stock_groups.has(group_key): stock_groups[group_key] = {"ids":[],"cursor":0}
+			stock_groups[group_key].ids.append(key)
 	for raw: Dictionary in blueprint.objects:
 		var stock: String = ""
-		if bool(payload.get("use_inventory",true)):
-			var keys: Array = candidate.facts.inventory.build_items.keys()
-			keys.sort_custom(func(a: String,b: String) -> bool:
-				var aa: bool = bool(candidate.facts.inventory.build_items[a].get("failed",false))
-				var bb: bool = bool(candidate.facts.inventory.build_items[b].get("failed",false))
-				return a<b if aa==bb else not aa)
-			for key: String in keys:
-				var item: Dictionary = candidate.facts.inventory.build_items[key]
-				if item.definition_id==raw.definition_id and int(item.get("grade",0))==int(raw.get("grade",0)) and item.get("style","")==raw.get("style","") and not item.get("borrowed",false) and item.get("ownership","")!="borrowed" and not item.get("reserved",false):
-					stock = key
-					break
+		var group: Dictionary = stock_groups.get(_stock_key(raw),{})
+		if not group.is_empty() and int(group.cursor)<group.ids.size():
+			stock = group.ids[int(group.cursor)]
+			group.cursor += 1
 		var plan: Dictionary = builder._plan(candidate,"build_facility",{"definition_id":raw.definition_id,"floor_id":floor_id,"cell":[int(raw.cell[0])+int(origin[0]),int(raw.cell[1])+int(origin[1])],"rotation":int(raw.get("rotation",0)),"room_id":room_ids.get(raw.get("room_ref",""),""),"inventory_id":stock},true)
 		if not plan.ok: return plan
 		candidate = plan.candidate
@@ -213,7 +240,7 @@ func preview(world: WorldState, payload: Dictionary) -> Dictionary:
 		if stock.is_empty() and int(raw.get("grade",0))>0:
 			var upgrade: Dictionary = services.maintenance.upgrade_quote(candidate,{"facility_id":id,"target_level":int(raw.grade)})
 			if not upgrade.ok: return BuildGeometry.failure(upgrade.reason)
-			var result: CommandResult = services.maintenance.execute(candidate,"upgrade_order",{"facility_id":id,"target_level":int(raw.grade)})
+			var result: CommandResult = services.maintenance._order_upgrade(candidate,upgrade)
 			if not result.accepted: return BuildGeometry.failure(result.reason)
 			upgrade_cost += int(upgrade.cost)
 	if bool(payload.get("include_surfaces",false)):
@@ -221,13 +248,19 @@ func preview(world: WorldState, payload: Dictionary) -> Dictionary:
 		for surface: Dictionary in blueprint.get("surfaces",[]):
 			if not batches.has(surface.material_id): batches[surface.material_id] = []
 			batches[surface.material_id].append({"cell":[int(surface.cell[0])+int(origin[0]),int(surface.cell[1])+int(origin[1])],"edge":surface.get("edge","")})
-		for material_id: String in batches:
+		var materials: Array = batches.keys()
+		materials.sort()
+		for material_id: String in materials:
 			var units: Array = batches[material_id]
+			units.sort_custom(func(a: Dictionary,b: Dictionary) -> bool:
+				if a.cell[1]!=b.cell[1]: return a.cell[1]<b.cell[1]
+				if a.cell[0]!=b.cell[0]: return a.cell[0]<b.cell[0]
+				return a.edge<b.edge)
 			for start: int in range(0,units.size(),int(content.balance.renovation.max_units_per_order)):
 				var draft: Dictionary = {"floor_id":floor_id,"material_id":material_id,"units":units.slice(start,start+int(content.balance.renovation.max_units_per_order))}
 				var quote: Dictionary = services.environment.renovation_quote(candidate,draft)
 				if not quote.ok: return BuildGeometry.failure(quote.reason)
-				var result: CommandResult = services.environment.execute(candidate,"renovation_order",draft)
+				var result: CommandResult = services.environment._order_renovation(candidate,quote)
 				if not result.accepted: return BuildGeometry.failure(result.reason)
 				material_cost += int(quote.cost)
 	var checked: String = services.remodel._final_geometry(world,candidate,builder,[floor_id],changed)
@@ -235,15 +268,20 @@ func preview(world: WorldState, payload: Dictionary) -> Dictionary:
 	if HospitalLedger.balance(candidate)<purchase: return BuildGeometry.failure("资金不足，布局与库存保留")
 	return {"ok":true,"reason":"","price":purchase+upgrade_cost+material_cost,"purchase_cost":purchase,"upgrade_cost":upgrade_cost,"material_cost":material_cost,"inventory_choices":choices,"changed_ids":changed,"candidate":candidate,"world_revision":world.revision}
 
+func _stock_key(item: Dictionary) -> String:
+	return JSON.stringify([item.definition_id,int(item.get("grade",0)),item.get("style","")])
+
 func execute(world: WorldState, _kind: String, payload: Dictionary) -> CommandResult:
-	var plan: Dictionary = preview(world,payload)
+	var plan: Dictionary = world.take_layout_plan("blueprint_place",payload)
+	if plan.is_empty(): plan = _plan(world,payload)
 	if not plan.ok: return CommandResult.new(false,"blueprint_blocked",plan.reason,[],world.revision)
 	if payload.get("quote",{})!={"price":plan.price,"inventory_choices":plan.inventory_choices}: return CommandResult.new(false,"material_change","完整报价或真实库存已变化，请刷新原蓝图草案",[],world.revision)
 	var candidate: WorldState = plan.candidate
+	candidate.facts.blueprint_transactions = world.facts.get("blueprint_transactions",{}).duplicate()
 	var id: String = candidate.new_id("blueprint_build")
 	if not candidate.facts.has("blueprint_transactions"): candidate.facts.blueprint_transactions = {}
 	candidate.facts.blueprint_transactions[id] = {"id":id,"blueprint_id":payload.blueprint.id,"revision":payload.blueprint.revision,"amount":-int(plan.purchase_cost),"tick":world.sim_tick,"changed_ids":plan.changed_ids}
 	var paid: CommandResult = HospitalLedger.post(candidate,LedgerEntry.new(id,"construction",-int(plan.purchase_cost)))
 	if not paid.accepted: return paid
-	world.facts = candidate.facts
+	world.commit_local(candidate)
 	return CommandResult.new(true,"applied","",plan.changed_ids+[id],world.revision)

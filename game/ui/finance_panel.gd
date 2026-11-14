@@ -28,7 +28,11 @@ func build_controls() -> void:
 	heading("未来三日预测")
 	note("预测不计入可用现金，按当前人员和布局估算。未计未来诊疗收入、尚未发生故障与待生效变更。")
 	for row: Dictionary in info.forecast.slice(0,3):
-		note("第%s日预计：工资 ¥%s · 运营 ¥%s\n预计补助 ¥%s · 期末现金 ¥%s" % [row.day,row.wages,row.operations,row.subsidy,row.closing_cash])
+		note("第%s日预计：工资 ¥%s · 运营 ¥%s\n预计补助 ¥%s · 必要费用代付 ¥%s · 期末现金 ¥%s" % [row.day,row.wages,row.operations,row.subsidy,row.direct_support,row.closing_cash])
+	if not info.possible_costs.is_empty():
+		heading("可能支出")
+		for cost: Dictionary in info.possible_costs:
+			note("%s · ¥%d" % [{"maintenance":"保养","repair":"维修","supply_purchase":"采购治疗包"}.get(cost.kind,"其他费用"),cost.cost])
 	var memo: TextEdit = TextEdit.new()
 	memo.custom_minimum_size.y=90
 	memo.wrap_mode=TextEdit.LINE_WRAPPING_BOUNDARY

@@ -1,45 +1,40 @@
 extends SceneTree
-const Old=preload('res://baseline.gd')
-const New=preload('res://current.gd')
-func _initialize()->void:
-	var a=Old.new();var b=New.new()
-	var rng=RandomNumberGenerator.new();rng.seed=93721
-	var inputs:Array=[]
-	for i:int in 200000:
-		var x:int=rng.randi_range(0,95);var y:int=rng.randi_range(0,95)
-		var u:int=rng.randi_range(0,95);var v:int=rng.randi_range(0,95)
-		var f:int=y*96+x;var t:int=v*96+u
-		assert(a._estimate_cost(f,t)==float(absi(x-u)+absi(y-v)))
-		assert(a._estimate_cost(f,t)==b._estimate_cost(f,t))
-		if i<1024:inputs.append([f,t])
-	for g:AStar2D in [a,b]:
-		g.reserve_space(9216)
-		for id:int in 9216:g.add_point(id,Vector2(id%96,id/96))
-		for id:int in 9216:
-			if id%96<95:g.connect_points(id,id+1)
-			if id/96<95:g.connect_points(id,id+96)
-		for y:int in range(5,90):
-			if y%13:g.set_point_disabled(y*96+42,true)
-	for i:int in 200:
-		var f:int=inputs[i][0];var t:int=inputs[i][1]
-		assert(a.get_id_path(f,t)==b.get_id_path(f,t))
-	var windows:Array=[]
-	for round:int in 12:
-		var old:bool=round%4 in [0,3]
-		var g= a if old else b
-		var checksum:float=0
-		var start:int=Time.get_ticks_usec()
-		for n:int in 100:
-			for p:Array in inputs:checksum+=g._estimate_cost(p[0],p[1])
-		windows.append({'old':old,'us':Time.get_ticks_usec()-start,'checksum':checksum})
-	var search_windows:Array=[]
-	for round:int in 12:
-		var old:bool=round%4 in [0,3]
-		var g= a if old else b
-		var checksum:int=0
-		var start:int=Time.get_ticks_usec()
-		for i:int in 200:
-			checksum+=g.get_id_path(inputs[i][0],inputs[i][1]).size()
-		search_windows.append({'old':old,'us':Time.get_ticks_usec()-start,'checksum':checksum})
-	print(JSON.stringify({'checks':200000,'paths':200,'windows':windows,'search_windows':search_windows}))
-	quit()
+
+func _initialize() -> void:
+	var content: HospitalContent = HospitalContent.new()
+	var world: WorldState = HospitalFactory.create(HospitalSnapshots.uuid(),"候诊通行",false,content)
+	var space: HospitalSpace = HospitalSpace.new(content)
+	var start: Vector2i = Vector2i(40,70)
+	var goal: Vector2i = Vector2i(45,70)
+	var actor: Dictionary = {"id":"walker","name":"候诊人","species_id":"core:S49","location":{"kind":"floor","floor_id":1,"cell":[40,70],"height_m":0.0},"facing":0.0,"posture":"standing"}
+	world.put("actors","walker",actor)
+	var cache: NavigationCache = space._navigation
+	var graph: FloorNavigation = cache.graph(space,world,1,actor,[],{})
+	var checks: Dictionary = {}
+	var distances_ok: bool = true
+	for from_id: int in [0,95,96,1234,9215]:
+		for to_id: int in [0,95,96,8096,9215]:
+			var distance: int = absi(from_id%96-to_id%96)+absi(from_id/96-to_id/96)
+			distances_ok = distances_ok and graph._estimate_cost(from_id,to_id)==float(distance)
+	checks.manhattan = distances_ok
+	var complete: Dictionary = cache.cached_floor_path(space,world,1,actor,graph,graph.geometry,start,goal)
+	if complete.get("ok",false):
+		checks.distance = complete.walking_distance==5
+		complete.cells.clear()
+		var again: Dictionary = cache.cached_floor_path(space,world,1,actor,graph,graph.geometry,start,goal)
+		checks.independent_path = again.cells==[[41,70],[42,70],[43,70],[44,70],[45,70]]
+	else: checks.distance = false
+	var navigation: HospitalNavigation = HospitalNavigation.new(space)
+	var bounds: Dictionary = {"landings":[],"unknown":false}
+	checks.unscoped = navigation.waiting_travel_ticks(world,"walker",1,goal,bounds).is_empty()
+	space.begin_dynamic_route_query(world)
+	var waiting: Dictionary = navigation.waiting_travel_ticks(world,"walker",1,goal,bounds)
+	checks.sealed_ticks = waiting.get("travel_ticks",-1)==ceili(5.0/space.walking_speed(actor)/WorldState.TICK_SECONDS)
+	checks.no_landing = navigation.waiting_travel_ticks(world,"walker",2,goal,{"landings":[],"unknown":true}).is_empty()
+	checks.safe_fractional = space.public_areas.safe_wait(world,"walker",1,[40.25,70.0])
+	space.end_route_query()
+	world.put("actors","other",{"id":"other","name":"路人","species_id":"core:S49","location":{"kind":"floor","floor_id":1,"cell":[40.25,70.0],"height_m":0.0},"facing":0.0,"posture":"standing"})
+	space.sync_actor(world,"other")
+	checks.occupied_fractional = not space.public_areas.safe_wait(world,"walker",1,[40.25,70.0])
+	print(JSON.stringify(checks))
+	quit(1 if checks.values().has(false) else 0)

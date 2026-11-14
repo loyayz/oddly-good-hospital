@@ -45,6 +45,8 @@ func load_packs(paths: PackedStringArray) -> ContentLoadResult:
 				_fail(pack_id, "依赖身份或范围无效/重复")
 				break
 			dependency_ids.append(dependency.pack_id)
+		if not _error.is_empty():
+			break
 		if pack_id != "core" and not dependency_ids.has("core"):
 			_fail(pack_id, "扩展必须声明核心包依赖")
 			break
@@ -139,7 +141,7 @@ func load_packs(paths: PackedStringArray) -> ContentLoadResult:
 	for collection: String in special:
 		_validate_references(special[collection], _schema.files[collection + ".json"], indexes, collection)
 	_validate_references({"assets":assets.values()}, _schema.files["assets/index.json"], indexes, "assets")
-	var envelopes: Dictionary = _validate_semantics(collections, indexes)
+	var envelopes: Dictionary = _validate_semantics(collections, indexes, special.get("rules", {}))
 	if not _error.is_empty():
 		result.errors.append(_error)
 		return result
@@ -150,7 +152,7 @@ func load_packs(paths: PackedStringArray) -> ContentLoadResult:
 	var catalog: Dictionary = collections.duplicate()
 	catalog.schema_version = int(_schema.schema_version)
 	catalog.content_version = str(manifests.core.version)
-	result.registry = ContentRegistry.new({"collections":collections,"catalog":catalog,"indexes":indexes,"rules":special.rules,
+	result.registry = ContentRegistry.new({"catalog":catalog,"indexes":indexes,"rules":special.rules,
 		"layouts":special.layouts,"starter_layout":special.starter_layout,"asset_index":assets,"packs":packs,
 		"fingerprint":identity.sha256_text(),"envelopes":envelopes})
 	return result
@@ -184,6 +186,9 @@ func _normalize(value: Variant, schema: Dictionary, pack_id: String, path: Strin
 		var output: Dictionary = {}
 		for key: String in value:
 			var normalized_key: String = _canonical(key, pack_id, path) if schema.has("key_ref") else key
+			if output.has(normalized_key):
+				_fail(path, "映射 ID 重复：" + normalized_key)
+				return null
 			output[normalized_key] = _normalize(value[key], schema.values, pack_id, path + "." + key, locale)
 		return output
 	if kind == "array":
@@ -254,9 +259,14 @@ func _reference_exists(identifier: String, targets: Array, indexes: Dictionary) 
 			return true
 	return false
 
-func _validate_semantics(collections: Dictionary, indexes: Dictionary) -> Dictionary:
+func _validate_semantics(collections: Dictionary, indexes: Dictionary, rules: Dictionary) -> Dictionary:
 	var envelopes: Dictionary = {}
 	if not _error.is_empty():
+		return envelopes
+	var maximum_opening: float = float(rules.floors.height_m) - float(rules.floors.door_structure_m)
+	var maximum_standing: float = maximum_opening - float(rules.door_safety_margin_m)
+	if float(rules.floors.door_structure_m) <= 0.0 or maximum_standing <= 0.0:
+		_fail("floors", "统一层高必须容纳门框、楼板及过门余量")
 		return envelopes
 	_validate_dimensions(collections, "content")
 	var research_graph: Dictionary = {}
@@ -281,7 +291,7 @@ func _validate_semantics(collections: Dictionary, indexes: Dictionary) -> Dictio
 	for role: Dictionary in indexes.staff_role_profiles.values():
 		roles.append(role.role)
 	for species: Dictionary in indexes.species.values():
-		_validate_body(species.body, str(species.id))
+		_validate_body(species.body, str(species.id), maximum_standing)
 		if not rigs.has(species.rig):
 			_fail(str(species.id), "缺少职员骨架适配")
 			continue
@@ -289,12 +299,13 @@ func _validate_semantics(collections: Dictionary, indexes: Dictionary) -> Dictio
 			if not role in rigs[species.rig]:
 				_fail(str(species.id), "职员骨架缺少岗位：" + role)
 	var bound_species: Dictionary = {}
+	var bound_diseases: Dictionary = {}
 	for binding: Dictionary in indexes.treatment_bindings.values():
 		var species: Dictionary = indexes.species[binding.species_id]
 		if binding.animation_profile != species.rig:
 			_fail(str(binding.id), "病例骨架与种族不符")
 		var symptom: Dictionary = binding.get("symptom_envelope", species.body)
-		_validate_body(symptom, str(binding.id))
+		_validate_body(symptom, str(binding.id), maximum_standing)
 		var effective: Dictionary = {}
 		for axis: String in AXES:
 			effective[axis] = maxf(float(species.body[axis]), float(symptom[axis]))
@@ -303,6 +314,7 @@ func _validate_semantics(collections: Dictionary, indexes: Dictionary) -> Dictio
 			_fail(str(binding.id), "同种族病症组合的逐轴有效包络冲突：" + pair)
 		envelopes[pair] = effective
 		bound_species[binding.species_id] = true
+		bound_diseases[binding.disease_id] = true
 		for presentation: String in ["symptom_variant", "treatment_variant", "recovery_variant"]:
 			if str(binding[presentation]).strip_edges().is_empty():
 				_fail(str(binding.id), "缺少身体表现适配")
@@ -316,8 +328,18 @@ func _validate_semantics(collections: Dictionary, indexes: Dictionary) -> Dictio
 				_fail(identifier, "同一实体拥有多个设施定义")
 			facility_ids[identifier] = true
 	for door: Dictionary in indexes.doors.values():
-		if float(door.clear_width_m) <= 0.0 or float(door.clear_width_m) >= float(door.span_cells)*1.5 or float(door.clear_height_m) <= 0.0 or door.fit_policy != "automatic":
+		if float(door.clear_width_m) <= 0.0 or float(door.clear_width_m) >= float(door.span_cells)*1.5 or float(door.clear_height_m) <= 0.0 or float(door.clear_height_m) > maximum_opening or door.fit_policy != "automatic":
 			_fail(str(door.id), "门的净宽/高或自动适配规则无效")
+	var lift_count: int = 0
+	for connector: Dictionary in indexes.vertical_connectors.values():
+		if connector.kind == "lift":
+			lift_count += 1
+			if not connector.max_passengers is int or connector.max_passengers<=0: _fail(str(connector.id), "电梯最大人数必须为正整数")
+		elif connector.max_passengers!=null: _fail(str(connector.id), "楼梯沿用单人通行规则")
+		if not is_equal_approx(float(connector.clear_height_m), maximum_opening):
+			_fail(str(connector.id), "跨层设施的可见净空必须匹配统一过门净高")
+	if lift_count != 1:
+		_fail("vertical_connectors", "医院只提供一种医用电梯")
 	for routine: Dictionary in indexes.treatment_routines.values():
 		if routine.beats.size() != 4 or float(routine.service_seconds) <= 0.0 or float(routine.service_seconds) > 300.0:
 			_fail(str(routine.id), "治疗演出必须有合法工时和四段")
@@ -340,6 +362,8 @@ func _validate_semantics(collections: Dictionary, indexes: Dictionary) -> Dictio
 			disease_protocols[plan.disease_id] = []
 		disease_protocols[plan.disease_id].append(indexes.treatment_protocols[plan.protocol_id])
 	for disease_id: String in indexes.diseases:
+		if not bound_diseases.has(disease_id):
+			_fail(disease_id, "病症必须至少有一条完整病例适配")
 		var has_routine: bool = false
 		var has_gentle: bool = false
 		for protocol: Dictionary in disease_protocols.get(disease_id, []):
@@ -371,19 +395,20 @@ func _validate_semantics(collections: Dictionary, indexes: Dictionary) -> Dictio
 			_fail(str(incident.id), "事件缺少有界终止及资源释放")
 	return envelopes
 
-func _validate_body(body: Dictionary, path: String) -> void:
+func _validate_body(body: Dictionary, path: String, maximum_standing: float) -> void:
 	if body.size() != AXES.size():
 		_fail(path, "身体必须提供完整米制宽深高")
 		return
 	for axis: String in AXES:
-		if not body.has(axis) or not (body[axis] is int or body[axis] is float) or not is_finite(float(body[axis])) or float(body[axis]) <= 0.0 or float(body[axis]) > 7.0:
+		var limit: float = maximum_standing if axis=="height_m" else 7.0
+		if not body.has(axis) or not (body[axis] is int or body[axis] is float) or not is_finite(float(body[axis])) or float(body[axis]) <= 0.0 or float(body[axis]) > limit:
 			_fail(path, "身体包络数值无效")
 
 func _validate_dimensions(value: Variant, path: String) -> void:
 	if value is Dictionary:
 		for key: String in value:
 			var child: Variant = value[key]
-			if key in ["footprint", "min_inner_size", "cabin_size"] and child != null:
+			if key in ["footprint", "cabin_size"] and child != null:
 				if not child is Array or child.size() != 2:
 					_fail(path, "占地必须是二维格数组")
 				else:
@@ -505,8 +530,12 @@ func _version_compare(left: String, right: String) -> int:
 	return 0
 
 func _version_matches(actual: String, requested: String) -> bool:
+	var any_matched: bool = false
 	for alternative: String in requested.split("||"):
-		var matched: bool = not alternative.strip_edges().is_empty()
+		if alternative.strip_edges().is_empty():
+			_fail(requested, "语义版本范围缺少条件")
+			return false
+		var matched: bool = true
 		for token: String in alternative.strip_edges().split(" ", false):
 			if token == "*":
 				continue
@@ -535,9 +564,8 @@ func _version_matches(actual: String, requested: String) -> bool:
 						upper = "0.0.%d" % (int(parts[2]) + 1)
 					matched = matched and comparison >= 0 and _version_compare(actual, upper) < 0
 				_: matched = matched and comparison == 0
-		if matched:
-			return true
-	return false
+		any_matched = any_matched or matched
+	return any_matched
 
 func _fail(path: String, reason: String) -> void:
 	if _error.is_empty():

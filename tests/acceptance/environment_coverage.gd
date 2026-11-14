@@ -43,11 +43,9 @@ func _compare(x: Dictionary, label: String, floor_id: int, origin: Array, radius
 	return {"ok":actual==expected and actual.keys()==expected.keys() and x.world.freeze()==frozen,"label":label,"origin":origin,"radius":radius,"noise":noise,"complete_distances_equal":actual==expected,"complete_discovery_order_equal":actual.keys()==expected.keys(),"cells":actual.size(),"native_calls":_count(x,"native_calls")-native,"fallback_calls":_count(x,"fallbacks")-fallback,"actual":actual}
 
 func _dispose(x: Dictionary) -> void:
-	x.a.dispose()
 	x.p.waiting_life = null
 	x.p.environment = null
 	x.l.environment = null
-	x.l.visitors = null
 	x.c.recruitment = null
 	x.clear()
 
@@ -146,18 +144,17 @@ func _cache_lifecycle() -> Dictionary:
 	var retained_keys: Array = service._coverage_cache[1].coverage.keys()
 	for key: String in service._query.coverage[1]:
 		if not retained_keys.has(key): retained_keys.append(key)
-	retained_keys = retained_keys.slice(maxi(0,retained_keys.size()-128))
 	service.end_query()
-	checks.original_128_result_limit_kept = service._coverage_cache[1].coverage.size()==128
-	checks.original_insertion_order_eviction_kept = service._coverage_cache[1].coverage.keys()==retained_keys
-	x.world.facts.floors.height_intervals[0].last = 10
+	checks.all_distinct_results_retained = service._coverage_cache[1].coverage.size()==retained_keys.size() and retained_keys.size()>=140
+	checks.distinct_query_key_order_preserved = service._coverage_cache[1].coverage.keys()==retained_keys
+
 	for floor_id: int in range(2,11): x.world.facts.floors.overrides[str(floor_id)] = {"plots":[[1,2]],"blocked":[],"doors":[],"paths":[]}
 	x.world.touch()
 	for floor_id: int in range(2,11): service._coverage_edges(x.world,floor_id)
-	checks.original_eight_floor_limit_kept = service._coverage_cache.size()==8 and not service._coverage_cache.has(1)
+	checks.all_queried_floors_retained = service._coverage_cache.size()==10 and service._coverage_cache.has(1)
 	var builds: int = _count(x,"mask_builds")
 	service._coverage_edges(x.world,1)
-	checks.evicted_source_rebuilds_its_mask = _count(x,"mask_builds")==builds+1 and service._coverage_cache.size()==8
+	checks.retained_source_reuses_its_mask = _count(x,"mask_builds")==builds and service._coverage_cache.size()==10
 	var result: Dictionary = {"ok":not checks.values().has(false),"checks":checks,"mask_builds":_count(x,"mask_builds"),"native_misses":_count(x,"native_calls"),"fallback_misses":_count(x,"fallbacks")}
 	_dispose(x)
 	return result
@@ -165,8 +162,8 @@ func _cache_lifecycle() -> Dictionary:
 func run_barriers(database: HospitalContent) -> Dictionary:
 	_content = database
 	var x: Dictionary = _fixture()
-	HospitalFactory._add_room(x.world,{"id":"coverage_room","type":"rest","anchor":[40,70],"size":[8,8],"door":{"definition_id":"DR04","offset":3}},database)
-	_facility(x,"coverage_screen","FUR23",[45,75],"coverage_room")
+	HospitalFactory._add_room(x.world,{"id":"coverage_room","type":"core:rest","anchor":[40,70],"size":[8,8],"door":{"definition_id":"core:DR04","offset":3}},database)
+	_facility(x,"coverage_screen","core:FUR23",[45,75],"coverage_room")
 	x.world.touch()
 	var rows: Array = []
 	var checks: Dictionary = {"legal_input":x.world.validate(database).is_empty()}

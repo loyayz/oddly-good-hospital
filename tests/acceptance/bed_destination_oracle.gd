@@ -7,7 +7,7 @@ static func blocker(world: WorldState, actor_id: String, floor_id: int, rect: Re
 	for id: String in world.facts.adaptations:
 		var reservation: Dictionary=world.facts.adaptations[id]
 		if reservation.get("kind","")!="facility" or int(reservation.floor_id)!=floor_id: continue
-		if world.facts.facilities.get(reservation.get("facility_id",""),{}).get("definition_id","")!="EQ05": continue
+		if world.facts.facilities.get(reservation.get("facility_id",""),{}).get("definition_id","")!="core:EQ05": continue
 		if actor_id==reservation.actor_id or actor_id in reservation.staff_ids or reservation.actor_id in members: continue
 		for ordinal: int in range(1,reservation.regions.size()):
 			var area: Array=reservation.regions[ordinal]

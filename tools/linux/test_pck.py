@@ -24,7 +24,7 @@ class PckContracts(unittest.TestCase):
         result=self.parse(fixture());self.assertEqual(result['resource_count'],1);self.assertEqual(result['forbidden_resources'],[])
         self.assertEqual(result['files'][0]['sha256'],hashlib.sha256(b'content').hexdigest())
     def test_forbidden_paths_are_reported(self):
-        for name in ['docs/reports/secret.json','docs/data/stage01-feasibility.json','tests/x.gdc','tools/x.json','art-source/x.res','game/platform/windows/bin/x.dll','game/platform/windows/x.cpp','game/platform/linux/x.h','other/x.lib','debug.log','private/report.json','content/core/private.log','assets/models/report.json']:
+        for name in ['docs/reports/secret.json','docs/data/stage01-feasibility.json','docs/data/content-catalog.json','docs/data/balance.json','docs/data/clinical-layouts.json','docs/data/starter-layout.json','tests/x.gdc','tools/x.json','art-source/x.res','game/platform/windows/bin/x.dll','game/platform/windows/x.cpp','game/platform/linux/x.h','other/x.lib','debug.log','private/report.json','content/core/private.log','assets/models/report.json']:
             self.assertEqual(self.parse(fixture((name,)))['forbidden_resources'],[name])
     def test_unknown_encrypted_flags_rejected(self):
         for flags in (0,1,3,4,8):

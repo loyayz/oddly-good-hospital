@@ -1,92 +1,148 @@
 class_name HospitalExperience
 extends RefCounted
 
+const EMPTY_MAP: Dictionary = {}
+const REST_PHASES: Array = ["rest","sleep","offsite"]
+const GUIDANCE_WAITS: Array = ["wait_desk","desk_queue","to_counter","blocked_destination"]
+const DOCTOR_WAITS: Array = ["gp","consult","outpatient"]
+
+const REASON_PRIORITY: Dictionary = {"core:JC08":0,"core:JC04":0,"core:JC07":0,"core:JC06":2,"core:JC05":2}
+
 var content: HospitalContent
-var space: HospitalSpace
 var clinic: RefCounted
-var waiting_life: RefCounted
+var waiting_life: HospitalWaitingLife
 var environment: RefCounted
 var sample_workers_enabled: bool = true
 var sample_worker_tasks: int = 4
 var sample_worker_diagnostics: bool = false
 var _worker_sample_batch: RefCounted
 var _pruned_boundary: Array = []
+var _anger_causes: Dictionary = {}
+var _sampled_experiences: Dictionary = {}
+var _next_patient_sample: int = -1
 
-func _init(database: HospitalContent, geometry: HospitalSpace) -> void:
+func _init(database: HospitalContent) -> void:
 	content = database
-	space = geometry
+	for cause: Dictionary in content.balance.get("anger",{}).get("causes",[]):
+		_anger_causes.get_or_add(cause.id,{"grace_ticks":_ticks(cause.grace_seconds),"per_update":float(cause.per_update)})
 
-func ensure(world: WorldState) -> void:
+func ensure(world: WorldState, visit_ids: Array = []) -> void:
 	if not world.facts.has("patient_experience"):
 		world.facts.patient_experience = {"experience":{},"cases":[],"staff_jobs":{},"staff_consumed":{},"staff_days":{}}
 	var state: Dictionary = world.facts.patient_experience
-	for visit_id: String in world.active_visit_ids():
+	for visit_id: String in (world.active_visit_ids() if visit_ids.is_empty() else visit_ids):
 		if not state.experience.has(visit_id):
 			var visit: Dictionary = world.facts.visits[visit_id]
 			if visit.phase=="departed": continue
-			state.experience[visit_id] = {"visit_id":visit_id,"arrival_tick":int(visit.get("arrival_tick",world.sim_tick)),"phase":visit.phase,"phase_started_tick":world.sim_tick,
-				"phase_totals":{},"details":[],"early_details_merged":false,"retired_tickets":{},"excess_wait_ticks":0,"environment_total":0.0,"environment_ticks":0,
+			state.experience[visit_id] = {"visit_id":visit_id,"phase":visit.phase,"phase_started_tick":world.sim_tick,
+				"phase_totals":{},"details":[],"early_details_merged":false,"retired_tickets":{},"excess_wait_ticks":0,"environment_score":null,
 				"helps":{},"unhandled":{},"broken_promises":{},"started_services":{},"completed_services":{},"staff_ids":[],
-				"cause_clocks":{},"anger_sources":{},"next_anger_tick":world.sim_tick+_ticks(content.balance.anger.update_seconds),"last_progress_tick":world.sim_tick,"closed_tick":-1}
+				"next_anger_tick":world.sim_tick+_ticks(content.balance.anger.update_seconds),"last_progress_tick":world.sim_tick,"closed_tick":-1}
+			_next_patient_sample = mini(_next_patient_sample,int(state.experience[visit_id].next_anger_tick))
 
 func sample(world: WorldState) -> void:
-	ensure(world)
-	# Sampling changes experience records, not bodies or facility ownership.
-	# Share read-only water fit/occupancy views only inside this sample; a
-	# hypothetical world keeps its own scope and the view ends before movement.
-	var shared_water_scope: bool=(environment!=null
-		and environment.get_script()==preload("res://game/operations/environment_service.gd")
-		and environment.space!=null and environment.space.get_script()==preload("res://game/building/hospital_space.gd")
-		and (environment.waiting_life==null or environment.waiting_life.get_script()==preload("res://game/life/waiting_life.gd")))
-	if shared_water_scope:environment.space.begin_route_query(world,{},environment.space.nominal_query(world))
-	if environment!=null: environment.begin_query(world)
-	var _worker_visit_ids: Array = world.active_visit_ids()
-	var _worker_sample_active: bool = sample_workers_enabled and environment!=null and environment.get_script()==preload("res://game/operations/environment_service.gd") and environment.space!=null and environment.space.get_script()==preload("res://game/building/hospital_space.gd")
-	if _worker_sample_active:
-		if _worker_sample_batch==null: _worker_sample_batch = preload("res://game/operations/environment_sample_batch.gd").new()
-		_worker_sample_active = _worker_sample_batch.prepare(world,environment,_worker_visit_ids,sample_worker_tasks,sample_worker_diagnostics)
-		if _worker_sample_active: _worker_sample_batch.begin_apply()
-	for visit_id: String in _worker_visit_ids:
-		var visit: Dictionary = world.facts.visits[visit_id]
-		if not world.facts.patient_experience.experience.has(visit_id): continue
-		var experience: Dictionary = world.facts.patient_experience.experience[visit_id]
-		if int(experience.closed_tick)>=0: continue
+	var state: Dictionary = world.facts.patient_experience
+	var experiences: Dictionary = state.experience
+	var visits: Dictionary = world.facts.visits
+	var now: int = world.sim_tick
+	var due_visits: Array[String] = []
+	var sample_ids: Array = world.pending_fact_ids("experience_phases","visit_phases",visits,self)
+	if now>=_next_patient_sample or not is_same(_sampled_experiences,experiences):
+		_sampled_experiences = experiences
+		_next_patient_sample = now+_ticks(content.balance.anger.update_seconds)
+		sample_ids = world.active_visit_ids()
+	else:
+		sample_ids.sort()
+	for visit_id: String in sample_ids:
+		var experience: Variant = experiences.get(visit_id)
+		if experience==null or experience.is_empty() or int(experience.closed_tick)>=0 or not visits.has(visit_id): continue
+		var visit: Dictionary = visits[visit_id]
 		if visit.has("continuation_complaint") and not experience.unhandled.has("original_doctor_absent"):
 			experience.unhandled.original_doctor_absent={"staff_id":str(visit.continuation_complaint.doctor_id),"tick":int(visit.continuation_complaint.tick),"reason":"第三日原医生仍未在班"}
-		_track_phase(world,visit,experience)
-		var actor: Dictionary = world.facts.actors[visit.actor_id]
-		var observation: Dictionary = {}
-		if actor.location.kind=="floor":
-			observation = _worker_sample_batch.consume(world,environment,visit_id,str(visit.actor_id)) if _worker_sample_active else _environment(world,visit.actor_id,int(actor.location.floor_id),actor.location.cell)
-			experience.environment_total += float(observation.value)
-			experience.environment_ticks += 1
-			_update_cause_clocks(world,visit,experience,observation)
-		if world.sim_tick>=int(experience.next_anger_tick):
-			experience.next_anger_tick = world.sim_tick+_ticks(content.balance.anger.update_seconds)
-			_sample_anger(world,visit,experience,observation)
-			var reasons: Array = reason_cards(world,visit_id)
-			if not reasons.is_empty(): _detail(world,experience,{"kind":"cause","tick":world.sim_tick,"cause_id":reasons[0].id,"text":reasons[0].reason})
-	if _worker_sample_active: _worker_sample_batch.end_apply(environment)
-	if environment!=null: environment.end_query()
-	if shared_water_scope:environment.space.end_route_query()
+		if experience.phase!=visit.phase: _track_phase(world,visit,experience)
+		var due: int = int(experience.next_anger_tick)
+		if now>=due: due_visits.append(visit_id)
+		else: _next_patient_sample = mini(_next_patient_sample,due)
+	if not due_visits.is_empty(): _sample_patients(world,due_visits)
+
 	var staff_ids: Array = world.ids("staff")
 	if staff_ids.is_empty(): return
 	# All employees in this synchronous sample share the same hospital day.
-	var day_key: String = str(world.sim_tick/WorldState.TICKS_PER_DAY)
-	if not world.facts.patient_experience.staff_days.has(day_key): world.facts.patient_experience.staff_days[day_key] = {}
-	var days: Dictionary = world.facts.patient_experience.staff_days[day_key]
+	var day_key: String = str(now/WorldState.TICKS_PER_DAY)
+	if not state.staff_days.has(day_key): state.staff_days[day_key] = {}
+	var days: Dictionary = state.staff_days[day_key]
+	var staff_records: Dictionary = world.facts.staff
 	for staff_id: String in staff_ids:
 		if not days.has(staff_id): days[staff_id] = {"energy_total":0.0,"ticks":0,"rest_ticks":0,"required_rest_ticks":0}
 		var daily: Dictionary = days[staff_id]
-		daily.energy_total += float(world.facts.staff[staff_id].energy)
+		var staff: Dictionary = staff_records[staff_id]
+		var energy: float = float(staff.energy)
+		daily.energy_total += energy
 		daily.ticks += 1
-		var task: Dictionary = world.facts.staff[staff_id].get("life_task",{})
-		if task.get("phase","") in ["rest","sleep","offsite"]: daily.rest_ticks += 1
-		if not world.facts.staff[staff_id].get("on_shift",false) or float(world.facts.staff[staff_id].energy)<=35.0: daily.required_rest_ticks += 1
+		var task: Dictionary = staff.get("life_task",EMPTY_MAP)
+		if task.get("phase","") in REST_PHASES: daily.rest_ticks += 1
+		if not staff.get("on_shift",false) or energy<=35.0: daily.required_rest_ticks += 1
+
+func _sample_patients(world: WorldState, due_visits: Array[String]) -> void:
+	if environment!=null: environment.begin_query(world)
+	var visit_places: Array = []
+	var use_batch: bool = sample_workers_enabled and environment!=null and environment.get_script()==preload("res://game/operations/environment_service.gd") and environment.space!=null and environment.space.get_script()==preload("res://game/building/hospital_space.gd")
+	if use_batch:
+		if _worker_sample_batch==null: _worker_sample_batch = preload("res://game/operations/environment_sample_batch.gd").new()
+		use_batch = _worker_sample_batch.prepare(world,environment,due_visits,sample_worker_tasks,sample_worker_diagnostics,visit_places)
+		if use_batch: _worker_sample_batch.begin_apply()
+	var experiences: Dictionary = world.facts.patient_experience.experience
+	var visits: Dictionary = world.facts.visits
+	var tickets: Dictionary = world.facts.tickets
+	var needs: Dictionary = world.facts.get("waiting_life",{}).get("needs",{})
+	var incidents: Dictionary = world.facts.get("incidents",{})
+	var next_tick: int = world.sim_tick+_ticks(content.balance.anger.update_seconds)
+	var personalities: Dictionary = {}
+	var observations: Dictionary = {}
+	var first_text_cause: Dictionary = {"":""}
+	for index: int in due_visits.size():
+		var visit_id: String = due_visits[index]
+		var visit: Dictionary = visits[visit_id]
+		var experience: Dictionary = experiences[visit_id]
+		var observation: Dictionary = EMPTY_MAP
+		if use_batch:
+			if visit_places[index]!=null: observation = _worker_sample_batch.consume(environment,visit_places[index])
+		else:
+			var geometry: HospitalSpace = environment.space if environment is HospitalEnvironment else (waiting_life.space if waiting_life!=null else null)
+			var place: Variant = HospitalEnvironment.patient_observation_place(world,visit,geometry)
+			if place!=null:
+				if not observations.has(place): observations[place] = _environment(world,place.x,[place.y,place.z])
+				observation = observations[place]
+		experience.next_anger_tick = next_tick
+		var personality_id: String = visit.personality_id
+		if not personalities.has(personality_id): personalities[personality_id] = content.definition("patient_personalities",personality_id)
+		var need: Dictionary = needs.get(visit_id,EMPTY_MAP)
+		var ticket: Dictionary = tickets.get(visit.get("ticket_id",""),EMPTY_MAP)
+		_apply_patient_sample(world,visit,observation,personalities[personality_id],need,ticket)
+		if visit.phase in ["departed","leaving"]: continue
+		var reason: String = str(visit.get("waiting_reason",""))
+		var id: String = "core:JC06"
+		if need.is_empty():
+			if not first_text_cause.has(reason):
+				var matches: Array[String] = _text_reason_ids(reason)
+				first_text_cause[reason] = "" if matches.is_empty() else matches[0]
+			id = first_text_cause[reason]
+			if id.is_empty() and not incidents.get(visit.actor_id,EMPTY_MAP).is_empty(): id = "core:JC07"
+			if id.is_empty() and not ticket.is_empty(): id = "core:JC05"
+		if id.is_empty(): continue
+		var details: Array = experience.details
+		if not details.is_empty() and details[-1].kind=="cause" and details[-1].cause_id==id: continue
+		var text: String = reason if not reason.is_empty() else content.definition("journey_reason_cards",id).name
+		_detail(experience,{"kind":"cause","tick":world.sim_tick,"cause_id":id,"text":text})
+	if use_batch: _worker_sample_batch.end_apply(environment)
+	if environment!=null: environment.end_query()
+
+func _moving(world: WorldState, actor_id: String) -> bool:
+	return world.facts.moves.has(actor_id) or (waiting_life!=null and not waiting_life.space.movement._member_owner(world,actor_id).is_empty())
 
 func settle(world: WorldState) -> void:
-	ensure(world)
-	for visit_id: String in world.active_visit_ids():
+	for visit_id: String in world.pending_fact_ids("experience_departures","visits",world.facts.visits,self):
+		if not world.facts.visits.has(visit_id): continue
 		var visit: Dictionary = world.facts.visits[visit_id]
 		if not world.facts.patient_experience.experience.has(visit_id): continue
 		var experience: Dictionary = world.facts.patient_experience.experience[visit_id]
@@ -112,7 +168,6 @@ func settle(world: WorldState) -> void:
 	_prune(world)
 
 func service_started(world: WorldState, session: Dictionary) -> void:
-	ensure(world)
 	var experience: Dictionary = world.facts.patient_experience.experience[session.visit_id]
 	if experience.started_services.has(session.id): return
 	experience.started_services[session.id] = {"kind":session.kind,"tick":world.sim_tick,"facility_id":session.facility_id,"staff_ids":session.staff_ids.duplicate()}
@@ -124,11 +179,10 @@ func service_started(world: WorldState, session: Dictionary) -> void:
 	if not experience.get("service_relief",{}).has(stage_key):
 		if not experience.has("service_relief"): experience.service_relief = {}
 		experience.service_relief[stage_key] = true
-		_anger_change(visit,experience,"clinical_service",-float(content.balance.anger.new_service_relief))
+		visit.anger = maxf(0.0,float(visit.anger)-float(content.balance.anger.new_service_relief))
 	experience.last_progress_tick = world.sim_tick
 
 func service_completed(world: WorldState, session: Dictionary) -> void:
-	ensure(world)
 	var experience: Dictionary = world.facts.patient_experience.experience[session.visit_id]
 	if experience.completed_services.has(session.id): return
 	experience.completed_services[session.id] = {"kind":session.kind,"tick":world.sim_tick,"staff_ids":session.staff_ids.duplicate(),"facility_id":session.facility_id,"attempt_id":session.get("attempt_id","")}
@@ -140,7 +194,6 @@ func service_completed(world: WorldState, session: Dictionary) -> void:
 		if session.kind=="care": _record_help(world,session.visit_id,staff_id,session.id,"care")
 
 func retire_ticket(world: WorldState, visit_id: String) -> void:
-	ensure(world)
 	var visit: Dictionary = world.facts.visits[visit_id]
 	var data: Dictionary = world.facts.patient_experience.experience.get(visit_id,{})
 	var ticket: Dictionary = world.facts.tickets.get(visit.get("ticket_id",""),{})
@@ -166,7 +219,7 @@ func patient_rating(world: WorldState, visit_id: String) -> Dictionary:
 	if not ticket.is_empty() and not data.retired_tickets.has(ticket.id): excess += maxi(0,int(ticket.get("waited_ticks",0))-_grace_ticks(str(ticket.kind)))
 	parts.flow = clampf(100.0-float(excess)*WorldState.TICK_SECONDS/float(content.balance.ratings.flow_seconds_per_point)-data.broken_promises.size()*float(content.balance.ratings.broken_promise_penalty),0.0,100.0)
 	parts.care = clampf(float(content.balance.ratings.care_base)+data.helps.size()*float(content.balance.ratings.care_help_bonus)-data.unhandled.size()*float(content.balance.ratings.care_unhandled_penalty),0.0,100.0)
-	if int(data.environment_ticks)>0: parts.environment = float(data.environment_total)/float(data.environment_ticks)
+	if data.environment_score!=null: parts.environment = float(data.environment_score)
 	return {"score":_weighted(parts,content.balance.ratings.weights.patient),"samples":1,"parts":parts,"status":"已离院" if visit.phase=="departed" else "进行中"}
 
 func aggregate_rating(world: WorldState) -> Dictionary:
@@ -240,18 +293,8 @@ func reason_cards(world: WorldState, visit_id: String) -> Array:
 	var visit: Dictionary = world.facts.visits.get(visit_id,{})
 	if visit.is_empty() or visit.phase in ["departed","leaving"]: return []
 	var reason: String = str(visit.get("waiting_reason",""))
-	var ids: Array = []
-	var need: Dictionary = world.facts.get("waiting_life",{}).get("needs",{}).get(visit_id,{})
-	if not need.is_empty(): ids.append("JC06")
-	if "治疗包" in reason or "耗材" in reason: ids.append("JC09")
-	if "床" in reason or "护理覆盖" in reason: ids.append("JC04")
-	if "故障" in reason or "检修" in reason or "设备暂停" in reason: ids.append("JC02")
-	if "路线" in reason or "通路" in reason or "展开" in reason or "身体" in reason or "墙" in reason: ids.append("JC03")
-	if "职员" in reason or "当班" in reason or "资格" in reason or "医生" in reason or "护士" in reason: ids.append("JC01")
-	if world.facts.get("incidents",{}).get(visit.actor_id,{})!={}: ids.append("JC07")
-	if ids.is_empty() and world.facts.tickets.has(visit.get("ticket_id","")): ids.append("JC05")
 	var cards: Array = []
-	for id: String in ids:
+	for id: String in _reason_ids(world,visit,reason):
 		var definition: Dictionary = content.definition("journey_reason_cards",id)
 		var card: Dictionary = definition.duplicate(true)
 		card.visit_id = visit_id
@@ -261,15 +304,37 @@ func reason_cards(world: WorldState, visit_id: String) -> Array:
 		cards.append(card)
 	return cards
 
+func _reason_ids(world: WorldState, visit: Dictionary, reason: String) -> Array[String]:
+	var ids: Array[String] = _text_reason_ids(reason)
+	var need: Dictionary = world.facts.get("waiting_life",{}).get("needs",{}).get(visit.id,{})
+	if not need.is_empty(): ids.push_front("core:JC06")
+	if not world.facts.get("incidents",{}).get(visit.actor_id,{}).is_empty(): ids.append("core:JC07")
+	if ids.is_empty() and world.facts.tickets.has(visit.get("ticket_id","")): ids.append("core:JC05")
+	return ids
+
+func _text_reason_ids(reason: String) -> Array[String]:
+	var ids: Array[String] = []
+	if "治疗包" in reason or "耗材" in reason: ids.append("core:JC09")
+	if "床" in reason or "护理覆盖" in reason: ids.append("core:JC04")
+	if "故障" in reason or "检修" in reason or "设备暂停" in reason: ids.append("core:JC02")
+	if "路线" in reason or "通路" in reason or "展开" in reason or "身体" in reason or "墙" in reason: ids.append("core:JC03")
+	if "职员" in reason or "当班" in reason or "资格" in reason or "医生" in reason or "护士" in reason: ids.append("core:JC01")
+	return ids
+
 func hospital_reasons(world: WorldState) -> Array:
 	var grouped: Dictionary = {}
 	for visit_id: String in world.active_visit_ids():
 		for card: Dictionary in reason_cards(world,visit_id):
 			if not grouped.has(card.id): grouped[card.id] = {"id":card.id,"name":card.name,"target_panel":card.target_panel,"visit_ids":[],"reason":card.reason}
 			grouped[card.id].visit_ids.append(visit_id)
-	var cards: Array = []
-	for id: String in _sorted(grouped): cards.append(grouped[id])
-	return cards
+	var cards: Array = grouped.values()
+	cards.sort_custom(func(a: Dictionary,b: Dictionary) -> bool:
+		var left: int = REASON_PRIORITY.get(a.id,1)
+		var right: int = REASON_PRIORITY.get(b.id,1)
+		if left!=right: return left<right
+		if a.visit_ids.size()!=b.visit_ids.size(): return a.visit_ids.size()>b.visit_ids.size()
+		return a.id<b.id)
+	return cards.slice(0,3)
 
 func receipt(world: WorldState, visit_id: String) -> Dictionary:
 	var visit: Dictionary = world.facts.visits.get(visit_id,{})
@@ -289,10 +354,15 @@ func summary(world: WorldState) -> Dictionary:
 func patient_summary(world: WorldState, visit_id: String) -> Dictionary:
 	var visit: Dictionary = world.facts.visits.get(visit_id,{})
 	if visit.is_empty(): return {}
-	var data: Dictionary = world.facts.get("patient_experience",{}).get("experience",{}).get(visit_id,{})
 	var anger: float = float(visit.anger)
 	var thresholds: Array = content.balance.anger.thresholds
-	return {"personality_id":visit.personality_id,"anger":anger,"mood":clampf(100.0-anger,0.0,100.0),"expression":"平静" if anger<float(thresholds[0]) else "烦躁" if anger<float(thresholds[1]) else "生气" if anger<float(thresholds[2]) else "请求帮助","anger_sources":data.get("anger_sources",{}).duplicate(true),"rating":patient_rating(world,visit_id),"reasons":reason_cards(world,visit_id)}
+	var environmental_reason: String = ""
+	var location: Dictionary = world.facts.actors.get(visit.actor_id,{}).get("location",{})
+	if location.get("kind","")=="floor" and not visit.phase in ["leaving","departed"]:
+		var observation: Dictionary = _environment(world,int(location.floor_id),location.cell)
+		if not bool(observation.get("clean",true)): environmental_reason = "附近有垃圾"
+		elif int(observation.get("noise",0))>0: environmental_reason = "附近太吵"
+	return {"personality_id":visit.personality_id,"anger":anger,"mood":clampf(100.0-anger,0.0,100.0),"expression":"平静" if anger<float(thresholds[0]) else "烦躁" if anger<float(thresholds[1]) else "生气" if anger<float(thresholds[2]) else "请求帮助","environment_reason":environmental_reason,"rating":patient_rating(world,visit_id),"reasons":reason_cards(world,visit_id)}
 
 func validate(world: WorldState) -> String:
 	var state: Variant = world.facts.get("patient_experience")
@@ -302,8 +372,9 @@ func validate(world: WorldState) -> String:
 	if not state.get("cases") is Array: return "医院评分窗口无效"
 	for visit_id: Variant in state.experience:
 		var data: Variant = state.experience[visit_id]
-		if not visit_id is String or not world.facts.visits.has(visit_id) or not data is Dictionary or not data.get("details") is Array or data.details.size()>int(content.balance.journey_review.details_per_visit) or not data.get("phase_totals") is Dictionary or not _natural(data.get("environment_ticks")) or not _natural(data.get("excess_wait_ticks")): return "就诊体验进度无效"
-		for field: String in ["helps","unhandled","broken_promises","started_services","completed_services","cause_clocks","anger_sources","retired_tickets"]:
+		if not visit_id is String or not world.facts.visits.has(visit_id) or not data is Dictionary or not data.get("details") is Array or data.details.size()>int(content.balance.journey_review.details_per_visit) or not data.get("phase_totals") is Dictionary or not _natural(data.get("excess_wait_ticks")): return "就诊体验进度无效"
+		if not data.has("environment_score") or (data.environment_score!=null and (not _natural(data.environment_score) or int(data.environment_score)>100)): return "就诊环境分无效"
+		for field: String in ["helps","unhandled","broken_promises","started_services","completed_services","retired_tickets"]:
 			if not data.get(field) is Dictionary: return "体验来源集合无效："+field
 	for staff_id: Variant in state.staff_jobs:
 		if not staff_id is String or not world.facts.staff.has(staff_id) or not world.facts.staff[staff_id] is Dictionary or not state.staff_jobs[staff_id] is Array or state.staff_jobs[staff_id].size()>int(content.balance.ratings.staff_job_limit): return "员工评价窗口引用无效"
@@ -320,79 +391,73 @@ func _record_help(world: WorldState, visit_id: String, staff_id: String, source_
 	var key: String = stage+":"+staff_id
 	if not data.helps.has(key): data.helps[key] = {"source_id":source_id,"staff_id":staff_id,"stage":stage,"tick":world.sim_tick}
 
-func _sample_anger(world: WorldState, visit: Dictionary, data: Dictionary, provided: Variant = null) -> void:
-	var active: Dictionary = {}
-	var actor: Dictionary = world.facts.actors[visit.actor_id]
-	var observation: Dictionary = provided if provided!=null else (_environment(world,visit.actor_id,int(actor.location.floor_id),actor.location.cell) if actor.location.kind=="floor" else {})
-	var need: Dictionary = world.facts.get("waiting_life",{}).get("needs",{}).get(visit.id,{})
-	var ticket: Dictionary = world.facts.tickets.get(visit.get("ticket_id",""),{})
+func _apply_patient_sample(world: WorldState, visit: Dictionary, observation: Dictionary, personality: Dictionary = EMPTY_MAP, need: Variant = null, ticket: Variant = null) -> void:
+	var facts: Dictionary = world.facts
+	var balance: Dictionary = content.balance
+	if need==null: need = facts.get("waiting_life",EMPTY_MAP).get("needs",EMPTY_MAP).get(visit.id,EMPTY_MAP)
+	if ticket==null: ticket = facts.tickets.get(visit.get("ticket_id",""),EMPTY_MAP)
+	var guidance_phase: String = ""
+	var queued: bool = (need.is_empty() and not ticket.is_empty() and str(visit.phase).begins_with("wait_")
+		and ticket.get("pause_reasons",EMPTY_MAP).is_empty()
+		and (not ticket.get("service_assigned",false) or int(ticket.get("called_tick",-1))<0))
+	if queued:
+		var guidance: Dictionary = facts.get("floor_guidance",EMPTY_MAP).get("visits",EMPTY_MAP).get(visit.id,EMPTY_MAP)
+		if guidance.get("ticket_id","")==ticket.id: guidance_phase = str(guidance.phase)
+		queued = guidance_phase!="working"
+	var anger_rules: Dictionary = balance.anger
+	if personality.is_empty(): personality = content.definition("patient_personalities",visit.personality_id)
+	var decay: float = float(anger_rules.natural_decay)*float(personality.anger_decay_multiplier)
+	if observation.is_empty() and need.is_empty() and not queued:
+		visit.anger = clampf(float(visit.anger)-decay,0.0,100.0)
+		return
+	var actor: Dictionary = facts.actors[visit.actor_id]
+	var posture: String = actor.get("posture","standing")
+	var standing_wait: bool = queued and posture=="standing"
+	var observed_floor: bool = observation.get("status","")=="current"
+	var eligible_for_score: bool = observed_floor and (queued or posture=="lying")
+	var stationary: bool = (eligible_for_score or standing_wait) and actor.location.kind=="floor" and not _moving(world,visit.actor_id)
+	if eligible_for_score and stationary:
+		var rated: bool = queued
+		if posture=="lying":
+			var stay: Dictionary = world.ward_stay_for_visit(visit.id)
+			rated = not stay.is_empty() and actor.get("support_facility_id","")==stay.bed_id
+		if rated:
+			facts.patient_experience.experience[visit.id].environment_score = int(observation.value)
+
+	var waiting: float = 0.0
 	if not need.is_empty():
-		if need.purpose=="toilet" and need.phase=="local_wait" and not world.facts.moves.has(visit.actor_id): active.wait_toilet = int(need.queued_ticks)
-	elif not ticket.is_empty() and ticket.get("pause_reasons",{}).is_empty():
-		active["wait_doctor" if ticket.kind in ["gp","consult","outpatient"] else "wait_clinical"] = int(ticket.get("waited_ticks",0))
-		if not HospitalWaitingLife.is_seated(world,str(visit.id)): active.no_compatible_seat = _clock(world,data,"no_compatible_seat")
-	if not observation.is_empty():
-		if not bool(observation.get("clean",true)): active.dirty = _clock(world,data,"dirty")
-		if float(observation.get("noise",0.0))>0.0: active.construction_noise = _clock(world,data,"construction_noise")
-	var base: float = 0.0
-	var contributions: Dictionary = {}
-	for cause_id: String in active:
-		var cause: Dictionary = _cause(cause_id)
-		if int(active[cause_id])<_ticks(cause.grace_seconds): continue
-		var amount: float = float(cause.per_update)
-		if cause_id=="construction_noise" and waiting_life!=null: amount *= waiting_life.noise_multiplier(world,visit.id)
-		contributions[cause_id] = amount
-		base += amount
-	var personality: Dictionary = content.definition("patient_personalities",visit.personality_id)
+		if need.purpose=="toilet" and need.phase=="local_wait" and not facts.moves.has(visit.actor_id):
+			var toilet: Dictionary = _cause("wait_toilet")
+			if int(need.queued_ticks)>=int(toilet.grace_ticks): waiting = float(toilet.per_update)
+	elif queued:
+		var guidance_wait: bool = guidance_phase in GUIDANCE_WAITS
+		var cause_id: String = "wait_doctor" if ticket.kind in DOCTOR_WAITS else "wait_clinical"
+		var wait_cause: Dictionary = _cause("wait_guidance" if guidance_wait else cause_id)
+		if int(ticket.get("waited_ticks",0))>=int(wait_cause.grace_ticks): waiting = float(wait_cause.per_update)
+		if standing_wait and stationary:
+			waiting += float(_cause("no_compatible_seat").per_update)
+	var dirty: float = 0.0 if bool(observation.get("clean",true)) else float(_cause("dirty").per_update)
+	var noisy: float = 0.0
+	if int(observation.get("noise",0))>0:
+		noisy = float(_cause("construction_noise").per_update)
+		if posture=="seated" and waiting_life!=null: noisy *= waiting_life.noise_multiplier(world,visit.id)
+	if waiting>0.0 and dirty==0.0 and noisy==0.0 and not observation.is_empty():
+		for buffer: Dictionary in balance.environment.anger_buffer:
+			if float(observation.value)>=float(buffer.min_value):
+				waiting *= float(buffer.multiplier)
+				break
+	var base: float = minf(waiting+maxf(dirty,noisy),float(anger_rules.continuous_base_cap))
+	var change: float
 	if base>0:
-		var cap_multiplier: float = minf(1.0,float(content.balance.anger.continuous_base_cap)/base)
-		var environment_multiplier: float = 1.0 if observation.is_empty() or float(observation.value)<60.0 else 0.75 if float(observation.value)<80.0 else 0.5
-		var increase: float = base*cap_multiplier*float(personality.anger_growth_multiplier)
-		for cause_id: String in contributions:
-			_anger_change(visit,data,cause_id,float(contributions[cause_id])*cap_multiplier*float(personality.anger_growth_multiplier)*environment_multiplier)
-		data.anger_sources.environment_buffer = float(data.anger_sources.get("environment_buffer",0.0))+increase*(1.0-environment_multiplier)
+		change = base*float(personality.anger_growth_multiplier)
 	else:
-		var decay: float = float(content.balance.anger.natural_decay)*float(personality.anger_decay_multiplier)
-		var seat_reason: bool = false
-		if waiting_life!=null:
-			if waiting_life.get_script()==HospitalWaitingLife:
-				seat_reason = waiting_life.has_positive_seat_reason(world,visit.id)
-			else:
-				# Custom waiting services retain their existing summary contract.
-				var summary: Dictionary = waiting_life.patient_summary(world,visit.id)
-				seat_reason = not summary.get("seat",{}).is_empty() and summary.seat.phase=="seated" and not summary.get("reasons",[]).is_empty()
-		if seat_reason: decay += float(content.balance.anger.preferred_seat_decay)
-		_anger_change(visit,data,"natural_calm",-decay)
-
-func _update_cause_clocks(world: WorldState, visit: Dictionary, data: Dictionary, observation: Dictionary) -> void:
-	var ticket: Dictionary = world.facts.tickets.get(visit.get("ticket_id",""),{})
-	var no_seat: bool = not ticket.is_empty() and ticket.get("pause_reasons",{}).is_empty() and not HospitalWaitingLife.is_seated(world,str(visit.id))
-	var dirty: bool = not bool(observation.get("clean",true))
-	var noisy: bool = float(observation.get("noise",0.0))>0
-	var clocks: Dictionary = data.cause_clocks
-	if clocks.size()==int(no_seat)+int(dirty)+int(noisy) and (not no_seat or clocks.has("no_compatible_seat")) and (not dirty or clocks.has("dirty")) and (not noisy or clocks.has("construction_noise")): return
-	var active: Dictionary = {}
-	if no_seat: active.no_compatible_seat = true
-	if dirty: active.dirty = true
-	if noisy: active.construction_noise = true
-	for id: String in active:
-		if not data.cause_clocks.has(id): data.cause_clocks[id] = world.sim_tick
-	for id: String in data.cause_clocks.keys():
-		if not active.has(id): data.cause_clocks.erase(id)
-
-func _clock(world: WorldState, data: Dictionary, cause_id: String) -> int:
-	if not data.cause_clocks.has(cause_id): data.cause_clocks[cause_id] = world.sim_tick
-	return world.sim_tick-int(data.cause_clocks[cause_id])
+		change = -decay
+		if posture=="seated" and need.is_empty() and waiting_life!=null and not observation.is_empty() and waiting_life.has_positive_seat_reason(world,visit.id,observation):
+			change -= float(anger_rules.preferred_seat_decay)
+	visit.anger = clampf(float(visit.anger)+change,0.0,100.0)
 
 func _cause(id: String) -> Dictionary:
-	for cause: Dictionary in content.balance.anger.causes:
-		if cause.id==id: return cause
-	return {}
-
-func _anger_change(visit: Dictionary, data: Dictionary, source: String, delta: float) -> void:
-	var previous: float = float(visit.anger)
-	visit.anger = clampf(previous+delta,0.0,100.0)
-	data.anger_sources[source] = float(data.anger_sources.get(source,0.0))+float(visit.anger)-previous
+	return _anger_causes.get(id,EMPTY_MAP)
 
 func _record_staff_job(world: WorldState, source: Dictionary) -> void:
 	var state: Dictionary = world.facts.patient_experience
@@ -408,12 +473,11 @@ func _record_staff_job(world: WorldState, source: Dictionary) -> void:
 func _track_phase(world: WorldState, visit: Dictionary, data: Dictionary) -> void:
 	if data.phase==visit.phase: return
 	data.phase_totals[data.phase] = int(data.phase_totals.get(data.phase,0))+maxi(0,world.sim_tick-int(data.phase_started_tick))
-	_detail(world,data,{"kind":"phase","phase":data.phase,"start_tick":data.phase_started_tick,"end_tick":world.sim_tick})
+	_detail(data,{"kind":"phase","phase":data.phase,"start_tick":data.phase_started_tick,"end_tick":world.sim_tick})
 	data.phase = visit.phase
 	data.phase_started_tick = world.sim_tick
 
-func _detail(_world: WorldState, data: Dictionary, detail: Dictionary) -> void:
-	if not data.details.is_empty() and detail.kind=="cause" and data.details[-1].kind=="cause" and data.details[-1].cause_id==detail.cause_id: return
+func _detail(data: Dictionary, detail: Dictionary) -> void:
 	data.details.append(detail)
 	while data.details.size()>int(content.balance.journey_review.details_per_visit):
 		data.details.pop_front()
@@ -485,12 +549,11 @@ func _prune(world: WorldState) -> void:
 func sample_worker_report() -> Dictionary:
 	return _worker_sample_batch.report() if _worker_sample_batch!=null else {"batches":0,"jobs":0,"processed":0,"consumed":0,"failed_batches":0,"threads":{}}
 
-func _environment(world: WorldState, actor_id: String, floor_id: int, cell: Array) -> Dictionary:
-	if environment==null: return {"value":float(content.balance.environment.base)+float(content.balance.environment.clean_bonus),"noise":0.0,"clean":true}
-	return environment.sample_at(world,floor_id,cell,actor_id) if environment.has_method("sample_at") else environment.environment_at(world,floor_id,cell,actor_id,false)
+func _environment(world: WorldState, floor_id: int, cell: Array) -> Dictionary:
+	return {} if environment==null else environment.sample_at(world,floor_id,cell)
 
 func _grace_ticks(kind: String) -> int:
-	return _ticks(_cause("wait_doctor" if kind in ["gp","consult","outpatient"] else "wait_clinical").grace_seconds)
+	return int(_cause("wait_doctor" if kind in ["gp","consult","outpatient"] else "wait_clinical").grace_ticks)
 
 func _weighted(parts: Dictionary, weights: Dictionary) -> Variant:
 	var total: float = 0.0
@@ -511,11 +574,6 @@ func _stars(score: Variant) -> float:
 
 func _natural(value: Variant) -> bool:
 	return (value is int or value is float) and is_finite(float(value)) and float(value)>=0 and float(value)<=1000000000000.0 and float(value)==floor(float(value))
-
-func _sorted(value: Dictionary) -> Array:
-	var keys: Array = value.keys()
-	keys.sort()
-	return keys
 
 func _ticks(seconds: Variant) -> int:
 	return ceili(float(seconds)/WorldState.TICK_SECONDS)

@@ -11,7 +11,7 @@ class FrozenPublicAreas extends HospitalPublicAreas:
 			var area: Dictionary = _cell_region(floor_id,point)
 			if area.is_empty(): return false
 			geometry = _entry_geometry_view(world,actor,area)
-		if not geometry.points.has(origin): geometry.points[origin] = _safe_wait_geometry(world,actor,floor_id,origin,geometry.geometry,geometry.get("doors",{}))
+		if not geometry.points.has(origin): geometry.points[origin] = _safe_wait_geometry(world,actor,floor_id,origin,geometry.geometry,geometry.doors)
 		if not geometry.points[origin]: return false
 		var current: Dictionary = space.read_view(world,"public_wait_clearance:"+actor_id+":"+str(floor_id),func()->Dictionary:
 			return {"query":RouteClearance.new(space,world,actor,floor_id,[],{},true,space._navigation.floor_source(space,world,floor_id),geometry.geometry)})
@@ -87,8 +87,8 @@ func run_focused(content: HospitalContent) -> Dictionary:
 					var result: bool=x.actual.public_areas.safe_wait(x.world,ACTOR,1,cell)
 					var expected: bool=x.original.public_areas.safe_wait(x.world,ACTOR,1,cell)
 					_record(rows,"public_%s_%s_%s"%[fraction,kind,owner],result==expected and before==x.world.freeze())
-		# Same query-key snapshot: permission mutation stays frozen until scope
-		# closes. The actual dynamic tail remains live and is not cached away.
+		# Close the read-only query before publishing a different reservation
+		# owner. A fresh query must apply the new permission.
 		x.world.facts.adaptations=saved.duplicate(true)
 		x.world.facts.adaptations.probe={"kind":"facility","actor_id":"foreign","staff_ids":[],"floor_id":1,"facility_id":"probe_facility","regions":[[point.x,point.y,0.5,0.8]]}
 		x.actual._reservation_views.clear();x.original._reservation_views.clear()
@@ -96,13 +96,15 @@ func run_focused(content: HospitalContent) -> Dictionary:
 		var cell: Array=[point.x,point.y]
 		var a: bool=x.actual.public_areas.safe_wait(x.world,ACTOR,1,cell)
 		var b: bool=x.original.public_areas.safe_wait(x.world,ACTOR,1,cell)
-		x.world.facts.adaptations.probe.actor_id=ACTOR
-		var frozen_a: bool=x.actual.public_areas.safe_wait(x.world,ACTOR,1,cell)
-		var frozen_b: bool=x.original.public_areas.safe_wait(x.world,ACTOR,1,cell)
 		_field_end(x)
+		x.world.facts.adaptations.probe.actor_id=ACTOR
+		x.actual.reservation_changed(x.world,"probe")
+		x.original.reservation_changed(x.world,"probe")
+		_field_begin(x)
 		var live_a: bool=x.actual.public_areas.safe_wait(x.world,ACTOR,1,cell)
 		var live_b: bool=x.original.public_areas.safe_wait(x.world,ACTOR,1,cell)
-		_record(rows,"scope_permission_snapshot_and_live_next_call",not a and a==b and not frozen_a and frozen_a==frozen_b and live_a and live_a==live_b)
+		_field_end(x)
+		_record(rows,"fresh_scope_observes_published_owner",not a and a==b and live_a and live_a==live_b)
 		# Raw same-place region edit: no change notification or geometry bump.
 		x.world.facts.adaptations.probe.actor_id="foreign"
 		x.world.facts.adaptations.probe.regions=[[point.x,point.y,0.5,0.8]]
@@ -112,7 +114,7 @@ func run_focused(content: HospitalContent) -> Dictionary:
 	x.world.facts.adaptations=saved.duplicate(true)
 	var species: String=str(actor.species_id)
 	var posture: String=str(actor.posture)
-	actor.species_id="S01"
+	actor.species_id="core:S01"
 	for pose: String in ["standing","lying"]:
 		actor.posture=pose
 		var rect: Rect2=x.actual._actor_rect(actor,Vector2(40.35,76.35))

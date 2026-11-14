@@ -22,8 +22,8 @@ static func from_record(record: Dictionary) -> MoveActorPayload:
 	for value: Variant in point:
 		if not value is int and not value is float or not is_finite(float(value)) or float(value)!=floorf(float(value)) or float(value)<-2147483648.0 or float(value)>2147483647.0:
 			return null
-	var confirmation: Variant = record.get("confirmed_location",{})
-	if not confirmation is Dictionary or not confirmation.is_empty() and not _valid_confirmation(confirmation):
+	var confirmation: Variant = record.get("confirmed_location")
+	if not confirmation is Dictionary or not _valid_confirmation(confirmation):
 		return null
 	return MoveActorPayload.new(record.actor_id,record.floor_id,Vector2i(int(point[0]),int(point[1])),confirmation)
 

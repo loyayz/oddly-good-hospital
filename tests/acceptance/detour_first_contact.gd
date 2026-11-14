@@ -21,9 +21,9 @@ func run(content: HospitalContent) -> Dictionary:
 	var suite: RefCounted = load("res://tests/acceptance/space.gd").new()
 	suite.content = content
 	var sim: HospitalSimulation = suite._fixture()
-	suite._add_actor(sim,"walker","S49",[35,70])
-	suite._add_actor(sim,"owner","S49",[50,85])
-	HospitalFactory._add_facility(sim.world,{"id":"first_hit_facility","definition_id":"M37","anchor":[44,76],"size":content.facility_definition("M37").footprint.duplicate(),"room_id":null},content)
+	suite._add_actor(sim,"walker","core:S49",[35,70])
+	suite._add_actor(sim,"owner","core:S49",[50,85])
+	HospitalFactory._add_facility(sim.world,{"id":"first_hit_facility","definition_id":"core:M37","anchor":[44,76],"size":content.facility_definition("core:M37").footprint.duplicate(),"room_id":null},content)
 	var error: String = sim.space.reserve_facility(sim.world,"first_hit_facility","owner","owner")
 	if not error.is_empty():
 		sim.dispose()
@@ -50,13 +50,10 @@ func run(content: HospitalContent) -> Dictionary:
 	var checks: Dictionary = {
 		"real_environment_worker_gate_preserved":sim.services.experience.sample_workers_enabled and sim.services.environment.get_script()==preload("res://game/operations/environment_service.gd") and sim.services.environment.space.get_script()==preload("res://game/building/hospital_space.gd"),
 		"default_mode_collects_all_actors":both.full.blocker_actor_ids==["alpha","beta"],
-		"default_mode_collects_reservation":both.full.reservation_ids==["first_hit_facility"],
-		"first_mode_stops_after_true_actor_hit":both.first.blocker_actor_ids==["alpha"] and both.first.reservation_ids.is_empty(),
-		"first_mode_still_queries_reservations":both.reservation_queries==1 and both.reservation_count_equal,
+		"first_mode_stops_after_true_actor_hit":both.first.blocker_actor_ids==["alpha"],
+		"neither_mode_queries_reservations":both.reservation_queries==0 and both.reservation_count_equal,
 		"first_mode_preserves_full_candidate_count":both.candidate_count_equal,
-		"reservation_denied":denied.first.blocked and denied.first.reservation_ids==["first_hit_facility"],
-		"permission_granted":not granted.first.blocked,
-		"permission_revoked":revoked.first.blocked,
+		"claim_and_permission_leave_the_body_query_clear":not denied.first.blocked and not granted.first.blocked and not revoked.first.blocked,
 		"empty_is_clear":not empty.first.blocked,
 		"only_return_scratch_opts_in":HospitalMovement.ReturnContactScratch.new().result.first_contact_only and not HospitalMovement.MotionResult.new().first_contact_only
 	}

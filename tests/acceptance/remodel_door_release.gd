@@ -2,7 +2,7 @@ extends SceneTree
 
 # Focused semantic-boundary regression. Arguments: immutable full-world .bin,
 # unused evidence prefix. Input must be a completed-renovation exit with live
-# source-door ownership and two independently prepared room moves.
+# actual occupation of the source doorway and two independently prepared room moves.
 var content: HospitalContent
 var suite
 var f: Dictionary
@@ -54,7 +54,7 @@ func waiting_queries(label: String, expected_blocked: bool) -> bool:
 	var all: Dictionary = remodel.waiting_all(f.w)
 	var a: Dictionary = remodel.preview(f.w,aid)
 	var b: Dictionary = remodel.preview(f.w,bid)
-	return ck(label,raw==f.w.freeze() and a.ok and b.ok!=expected_blocked and all[aid].is_empty() and all[bid].is_empty()!=expected_blocked and remodel._waiting(f.w,f.w.facts.remodels[bid],view)==all[bid],{"a_ok":a.ok,"b_ok":b.ok,"all":all,"view_rooms":view.occupied_door_rooms})
+	return ck(label,raw==f.w.freeze() and a.ok and b.ok!=expected_blocked and all[aid].is_empty() and all[bid].is_empty()!=expected_blocked and remodel._waiting(f.w,f.w.facts.remodels[bid],view)==all[bid],{"a_ok":a.ok,"b_ok":b.ok,"all":all,"door_occupied":remodel._room_door_occupied(f.w,"room_b")})
 func apply_one(rid: String) -> bool:
 	var before: Dictionary = f.w.freeze().duplicate(true)
 	var plan: Dictionary = f.s.services.remodel.preview(f.w,rid)
@@ -66,6 +66,13 @@ func apply_one(rid: String) -> bool:
 	var preserved: bool = before.actors==f.w.facts.actors and before.moves==f.w.facts.moves and before.environment.receipts==f.w.facts.environment.receipts and before.environment.orders==f.w.facts.environment.orders and ledger_ok
 	save("after-"+rid,f.w.freeze())
 	return ck("apply-"+rid,result.accepted and preserved and HospitalLedger.balance(f.w)==int(before.ledger.opening_balance)+_entries_total(before.ledger.entries)+int(plan.refund)-int(plan.price),result.to_record()) and safety("validate-immediately-"+rid)
+func source_door_occupied() -> bool:
+	for floor: String in f.w.facts.floors.overrides:
+		for door: Dictionary in f.w.facts.floors.overrides[floor].doors:
+			if door.id!=door_id: continue
+			return f.s.space.intersects_actor_body(f.w,int(floor),f.s.space._door_rect(door,int(door.span)))
+	return false
+
 func _entries_total(entries: Dictionary) -> int:
 	var total: int = 0
 	for entry: Dictionary in entries.values(): total += int(entry.amount)
@@ -87,7 +94,7 @@ func run():
 	for layout: Dictionary in f.w.facts.floors.overrides.values():
 		for door: Dictionary in layout.get("doors",[]):
 			if door.room_id=="room_b": door_id = door.id
-	if not ck("exact-full-world-bind",raw==f.w.freeze() and not aid.is_empty() and not bid.is_empty() and f.w.facts.adaptations.has(door_id) and not door_id in f.w.facts.remodels[bid].member_ids) or not safety("initial-valid-body"): finish(); return
+	if not ck("exact-full-world-bind",raw==f.w.freeze() and not aid.is_empty() and not bid.is_empty() and source_door_occupied() and not door_id in f.w.facts.remodels[bid].member_ids) or not safety("initial-valid-body"): finish(); return
 	if not waiting_queries("saved-orders-affected-door-blocks-only-room-b",true): finish(); return
 	var before: Dictionary = f.w.freeze().duplicate(true)
 	var result: CommandResult = command("remodel_apply",{"order_id":bid,"quote":{}})
@@ -122,7 +129,7 @@ func run():
 		suite._work_tick(f,"environment")
 		trace.append({"step":step,"tick":f.w.sim_tick,"actors":f.w.facts.actors.duplicate(true),"moves":f.w.facts.moves.duplicate(true),"adaptations":f.w.facts.adaptations.duplicate(true)})
 		if not safety("real-step-"+str(step)): finish(); return
-		if not f.w.facts.adaptations.has(door_id): released = true; break
+		if not source_door_occupied(): released = true; break
 		if not waiting_queries("held-step-"+str(step),true): finish(); return
 	if not ck("terminal-natural-door-release-before-long-route-end",released and f.w.facts.moves.has("ops_decorator") and f.w.facts.moves.ops_decorator.request_sequence==raw.moves.ops_decorator.request_sequence): finish(); return
 	save("naturally-released",f.w.freeze())

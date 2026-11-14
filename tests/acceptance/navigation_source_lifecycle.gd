@@ -30,7 +30,8 @@ func run_case(suite: RefCounted) -> Dictionary:
 		var result: CommandResult = suite._command(sim,"connector_extend",{"connection_id":suite._connection(sim),"floor_id":floor_id})
 		extended = extended and result.accepted
 	for floor_id: int in [2,3,4]: HospitalSpace.materialize_layout(sim.world,floor_id)
-	suite._add_actor(sim,ACTOR,"S49",[44,80])
+	# Start outside the real queue area so the test has a floor leg to edit.
+	suite._add_actor(sim,ACTOR,"core:S49",[54,89])
 	var world: WorldState = sim.world
 	var space: HospitalSpace = HospitalSpace.new(suite.content)
 	var cache: SourceProbe = SourceProbe.new()
@@ -101,13 +102,14 @@ func run_case(suite: RefCounted) -> Dictionary:
 
 func _active_path(sim: HospitalSimulation, space: HospitalSpace, cache: SourceProbe) -> Dictionary:
 	var world: WorldState = sim.world
-	# The real movement owner requests and dispatches this complete journey.
+	# The real movement owner requests the journey and dispatches its first leg.
 	# Its graphs are independent of the tested cache, which stays graph-free.
 	var request: String = sim.space.request_move(world,ACTOR,4,[48,84])
 	sim.space.movement._dispatch_routes(world,world.present_actor_count())
 	var movement: Dictionary = world.facts.moves.get(ACTOR,{})
-	if not request.is_empty() or movement.get("route_pending",true) or movement.get("path",[]).is_empty():
-		return {"ok":false,"request":request,"pending":movement.get("route_pending",true),"reason":movement.get("waiting_reason","")}
+	var path: Array = movement.get("path",[])
+	if not request.is_empty() or movement.get("route_pending",true) or path.size()<2 or path[-2].kind!="floor" or path[-1].kind!="connector":
+		return {"ok":false,"request":request,"pending":movement.get("route_pending",true),"reason":movement.get("waiting_reason",""),"path":path}
 	var actor: Dictionary = world.facts.actors[ACTOR]
 	var floors: Dictionary = {}
 	for segment: Dictionary in movement.path:
@@ -120,16 +122,23 @@ func _active_path(sim: HospitalSimulation, space: HospitalSpace, cache: SourcePr
 	for _round: int in 5:
 		_versions(cache,space,world)
 		unchanged = unchanged and space.movement._active_route_clear(world,actor,movement,{})
-	var stable: bool = unchanged and floors.size()>=2 and revalidations==1 and int(space.query_counts.route_revalidations)==revalidations and cache.refreshes==refreshes and cache._entries.is_empty() and before==world.freeze()
+	var ride: Dictionary = HospitalTransit.journey(movement)
+	var stable: bool = unchanged and floors.keys()==[1] and ride.get("from",0)==1 and ride.get("to",0)==4 and revalidations==1 and int(space.query_counts.route_revalidations)==revalidations and cache.refreshes==refreshes and cache._entries.is_empty() and before==world.freeze()
 	world.facts.floors.overrides["4"].blocked.append([48,84])
+	world.touch()
+	before = world.freeze()
+	var remote_edit: bool = space.movement._active_route_clear(world,actor,movement,{}) and int(space.query_counts.route_revalidations)==revalidations and before==world.freeze()
+	world.facts.floors.overrides["4"].blocked.erase([48,84])
+	var local_cell: Array = movement.path[-2].cell
+	world.facts.floors.overrides["1"].blocked.append(local_cell)
 	world.touch()
 	before = world.freeze()
 	var blocked: bool = not space.movement._active_route_clear(world,actor,movement,{})
 	var blocked_readonly: bool = before==world.freeze()
-	world.facts.floors.overrides["4"].blocked.erase([48,84])
+	world.facts.floors.overrides["1"].blocked.erase(local_cell)
 	world.touch()
 	before = world.freeze()
 	var restored: bool = space.movement._active_route_clear(world,actor,movement,{})
 	var after_restore: int = int(space.query_counts.route_revalidations)
 	var hit: bool = space.movement._active_route_clear(world,actor,movement,{})
-	return {"ok":stable and blocked and blocked_readonly and restored and hit and after_restore==2 and int(space.query_counts.route_revalidations)==after_restore and cache._entries.is_empty() and before==world.freeze(),"real_requested_path_floors":floors.keys(),"five_unchanged_checks_add_no_revalidation":stable,"real_goal_block_rejected":blocked,"restored_path_accepted":restored,"revalidations_including_block_and_restore":after_restore,"no_graph_built_for_proof":cache._entries.is_empty()}
+	return {"ok":stable and remote_edit and blocked and blocked_readonly and restored and hit and after_restore==2 and int(space.query_counts.route_revalidations)==after_restore and cache._entries.is_empty() and before==world.freeze(),"real_requested_path_floors":floors.keys(),"five_unchanged_checks_add_no_revalidation":stable,"destination_floor_edit_keeps_current_leg":remote_edit,"real_current_leg_block_rejected":blocked,"restored_path_accepted":restored,"revalidations_including_block_and_restore":after_restore,"no_graph_built_for_proof":cache._entries.is_empty()}

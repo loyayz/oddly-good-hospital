@@ -8,7 +8,7 @@ class ObserveMovement extends HospitalMovement:
 	func _init(geometry: HospitalSpace) -> void: super(geometry)
 	func _move_step(world: WorldState, actor: Dictionary, movement: Dictionary, segment: Dictionary) -> MotionResult:
 		var result: MotionResult=super._move_step(world,actor,movement,segment)
-		if actor.id=="walker" and result.blocker_actor_ids.has("leaver"): contacts+=1
+		if actor.id=="walker" and result!=null and result.blocker_actor_ids.has("leaver"): contacts+=1
 		return result
 
 func _point(cell: Array) -> Dictionary:
@@ -23,8 +23,8 @@ func _run() -> void:
 	var suite: RefCounted=load("res://tests/acceptance/space.gd").new()
 	suite.content=content
 	var sim: HospitalSimulation=suite._fixture()
-	suite._add_actor(sim,"walker","S49",[40,70])
-	suite._add_actor(sim,"leaver","S49",[40.6,70])
+	suite._add_actor(sim,"walker","core:S49",[40,70])
+	suite._add_actor(sim,"leaver","core:S49",[40.6,70])
 	var paths: Dictionary={"walker":[_point([41,70]),_point([43,70])],"leaver":[_point([41,70]),_point([45,70])]}
 	var goals: Dictionary={"walker":[43,70],"leaver":[45,70]}
 	sim.world.facts.move_request_next=2

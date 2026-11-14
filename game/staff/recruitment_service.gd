@@ -5,10 +5,6 @@ const ROLES: Array[String] = ["doctor","nurse","cleaner","researcher"]
 const ORDINARY_ROLES: Array[String] = ["cleaner","researcher"]
 var content: HospitalContent
 var space: HospitalSpace
-var _completion_world: WorldState
-var _completion_facts: Dictionary = {}
-var _queued_completions: Array = []
-
 func _init(database: HospitalContent, geometry: HospitalSpace) -> void:
 	content = database
 	space = geometry
@@ -170,10 +166,11 @@ func _validate_saved_candidate(candidate: Dictionary, today: int) -> String:
 func _saved_integer(value: Variant, minimum: int = 0, maximum: int = 1000000000000) -> bool:
 	return value is int and int(value)>=minimum and int(value)<=maximum
 
-func ensure(world: WorldState) -> void:
+func ensure(world: WorldState, staff_ids: Array = []) -> void:
 	if not world.facts.has("recruitment"):
 		world.facts.recruitment = {"standard_ordinals":{},"candidates":{},"active_search":{},"searches":{},"last_passive_day":0,"last_notice_day":0}
-	for staff: Dictionary in world.facts.staff.values():
+	for staff_id: String in (world.ids("staff") if staff_ids.is_empty() else staff_ids):
+		var staff: Dictionary = world.facts.staff[staff_id]
 		if staff.role in ORDINARY_ROLES:
 			if not staff.has("skill"):
 				staff.skill = 1
@@ -186,7 +183,7 @@ func ensure(world: WorldState) -> void:
 
 func standard_key(filter: Dictionary) -> String:
 	var role: String = str(filter.get("role","cleaner"))
-	return "%s|%s|%s"%[role,str(filter.get("title_id","DT01")) if role=="doctor" else "",str(filter.get("primary_track","treatment")) if role=="doctor" else ""]
+	return "%s|%s|%s"%[role,str(filter.get("title_id","core:DT01")) if role=="doctor" else "",str(filter.get("primary_track","treatment")) if role=="doctor" else ""]
 
 func standard_preview(world: WorldState, filter: Dictionary = {}) -> Dictionary:
 	var normalized: Dictionary = filter.duplicate(true)
@@ -237,7 +234,6 @@ func query(world: WorldState, filter: Dictionary = {}) -> Dictionary:
 		"roles":ROLES.duplicate(),"species_count":content.catalog.species.size(),"asset_status":"阶段35全量正式资源待验收"}
 
 func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandResult:
-	ensure(world)
 	if payload.has("filter") and not payload.filter is Dictionary:
 		return _result(world,false,"invalid_filter","筛选条件结构无效")
 	if kind=="recruitment_bookmark" and payload.has("enabled") and not payload.enabled is bool:
@@ -256,12 +252,11 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 			if not world.facts.recruitment.candidates.has(id):
 				return _result(world,false,"candidate_missing","简历已归档或录用")
 			world.facts.recruitment.candidates.erase(id)
-			world.touch()
+			world.touch(false)
 			return _result(world,true,"applied","")
 	return _result(world,false,"unknown_command","未知招聘命令")
 
 func boundaries(world: WorldState) -> void:
-	ensure(world)
 	var state: Dictionary = world.facts.recruitment
 	var day: int = world.sim_tick/WorldState.TICKS_PER_DAY+1
 	if day<=int(state.last_passive_day):
@@ -293,7 +288,6 @@ func boundaries(world: WorldState) -> void:
 		state.notice = "%d份过期简历已归档"%expired
 
 func advance(world: WorldState) -> void:
-	ensure(world)
 	var search: Dictionary = world.facts.recruitment.active_search
 	if search.is_empty():
 		return
@@ -347,7 +341,7 @@ func _cancel_search(world: WorldState) -> CommandResult:
 		return _result(world,false,"search_missing","当前没有寻访")
 	state.searches[state.active_search.id].status = "cancelled"
 	state.active_search = {}
-	world.touch()
+	world.touch(false)
 	return _result(world,true,"applied","")
 
 func _hire(world: WorldState, payload: Dictionary) -> CommandResult:
@@ -393,14 +387,14 @@ func _hire(world: WorldState, payload: Dictionary) -> CommandResult:
 	ledger.direct_paid = cost-paid
 	ledger.funding_source = "community_aid"
 	ledger.summary = candidate.name
-	world.facts.actors[id] = {"id":id,"name":candidate.name,"species_id":candidate.species_id,"location":{"kind":"floor","floor_id":1,"cell":entry.cell.duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
-	world.facts.staff[id] = {"id":id,"candidate_id":candidate.id,"role":candidate.role,"title_id":candidate.title_id,
+	world.put("actors",id,{"id":id,"name":candidate.name,"species_id":candidate.species_id,"location":{"kind":"floor","floor_id":1,"cell":entry.cell.duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"})
+	world.put("staff",id,{"id":id,"candidate_id":candidate.id,"role":candidate.role,"title_id":candidate.title_id,
 		"abilities":candidate.abilities.duplicate(true),"certificates":_certificates(candidate),"practice":{"diagnosis":0,"treatment":0,"care":0,"surgery":0},"completed_jobs":{},
 		"energy":float(content.balance.recruitment.initial_energy),"fatigue":float(content.balance.recruitment.initial_doctor_fatigue) if candidate.role=="doctor" else 0.0,
 		"stress_milli":roundi(float(content.balance.recruitment.initial_stress)*1000.0),"on_shift":true,"hired_tick":world.sim_tick,
-		"wage_numerator":0,"wage_accrued_tick":world.sim_tick-1,"social_personality_id":candidate.social_personality_id,"work_style_id":candidate.work_style_id,
+		"wage_remainder":0,"wage_settled_tick":world.sim_tick-1,"social_personality_id":candidate.social_personality_id,"work_style_id":candidate.work_style_id,
 		"biography_id":candidate.biography_id,"personality_id":candidate.personality_id,"growth_direction":candidate.primary_track,"primary_track":candidate.primary_track,"arrival_status":"waiting_for_assignment","arrival_tick":world.sim_tick,
-		"research_practice_ticks":0,"first_job_tick":-1}
+		"research_practice_ticks":0,"first_job_tick":-1})
 	if candidate.role in ORDINARY_ROLES:
 		world.facts.staff[id].skill = candidate.skill
 		world.facts.staff[id].job_practice = 0
@@ -409,7 +403,7 @@ func _hire(world: WorldState, payload: Dictionary) -> CommandResult:
 	else:
 		state.candidates.erase(candidate_id)
 	space.sync_actor(world,id)
-	world.touch()
+	world.touch(false)
 	return CommandResult.new(true,"applied","",[id],world.revision)
 
 func _bookmark(world: WorldState, id: String, enabled: bool) -> CommandResult:
@@ -429,32 +423,34 @@ func _bookmark(world: WorldState, id: String, enabled: bool) -> CommandResult:
 			return _result(world,false,"candidate_capacity","原简历池已满，先关闭其他简历")
 		else:
 			candidate.pool = candidate.original_pool
-	world.touch()
+	world.touch(false)
 	return _result(world,true,"applied","")
 
 func _filter_error(world: WorldState, filter: Dictionary, targeted: bool) -> String:
+	var invalid: String = _validate_saved_filter(filter)
+	if not invalid.is_empty(): return invalid
 	var role: String = str(filter.get("role","cleaner"))
 	if not role in ROLES:
 		return "岗位不存在"
 	var species_id: String = str(filter.get("species_id",""))
 	if not species_id.is_empty() and content.definition("species",species_id).is_empty():
 		return "种族定义不存在"
-	var title: String = str(filter.get("title_id","DT01"))
+	var title: String = str(filter.get("title_id","core:DT01"))
 	if role=="doctor" and not title in _titles(world):
 		return "该医生职称尚未开放"
 	var track: String = str(filter.get("primary_track","treatment"))
-	if role=="doctor" and (not track in ["diagnosis","treatment","surgery"] or (track=="surgery" and not "R34" in world.facts.research)):
+	if role=="doctor" and (not track in ["diagnosis","treatment","surgery"] or (track=="surgery" and not "core:R34" in world.facts.research)):
 		return "该医生主方向尚未开放"
 	if targeted and filter.has("min_ability"):
 		var ability: String = str(filter.get("ability",track if role=="doctor" else "care" if role=="nurse" else "skill"))
 		var level: int = int(filter.min_ability)
-		if level<1 or level>5 or (level>1 and not "R11" in world.facts.research):
+		if level<1 or level>5 or (level>1 and not "core:R11" in world.facts.research):
 			return "能力等级超出当前合法范围"
 		if role=="nurse" and (not ability in ["diagnosis","care"] or level>3):
 			return "新护士不能通过寻访获得手术资格"
 		if role in ORDINARY_ROLES and (ability!="skill" or level>3):
 			return "当前新职员技能范围为1至3"
-		if role=="doctor" and (not ability in ["diagnosis","treatment","surgery"] or (ability=="surgery" and ((filter.has("primary_track") and track!="surgery") or not "R34" in world.facts.research))):
+		if role=="doctor" and (not ability in ["diagnosis","treatment","surgery"] or (ability=="surgery" and ((filter.has("primary_track") and track!="surgery") or not "core:R34" in world.facts.research))):
 			return "该方向不能生成要求的能力"
 		if role=="doctor" and _doctor_choices(world,filter).is_empty():
 			return "该职称和主方向没有满足等级的候选"
@@ -492,14 +488,14 @@ func _generate(world: WorldState, filter: Dictionary, pool: String, day: int, id
 			track = choice.primary_track
 		else:
 			var titles: Array = _titles(world)
-			title_id = str(filter.get("title_id",titles[_draw(world,titles.size(),random)] if pool!="standard" else "DT01"))
-			var tracks: Array = ["diagnosis","treatment"]+(["surgery"] if "R34" in world.facts.research else [])
+			title_id = str(filter.get("title_id",titles[_draw(world,titles.size(),random)] if pool!="standard" else "core:DT01"))
+			var tracks: Array = ["diagnosis","treatment"]+(["surgery"] if "core:R34" in world.facts.research else [])
 			track = str(filter.get("primary_track",tracks[_draw(world,tracks.size(),random)] if pool!="standard" else "treatment"))
 		var rank: int = int(content.definition("doctor_titles",title_id).rank)
 		abilities.diagnosis = maxi(1,rank)
 		abilities.treatment = 1
 		abilities[track] = rank+1
-		if pool!="standard" and "R11" in world.facts.research and _draw(world,10000,random)<roundi(float(content.balance.recruitment.secondary_ability_probability)*10000.0):
+		if pool!="standard" and "core:R11" in world.facts.research and _draw(world,10000,random)<roundi(float(content.balance.recruitment.secondary_ability_probability)*10000.0):
 			var learned: Array = []
 			for ability: String in ["diagnosis","treatment","surgery"]:
 				if ability!=track and int(abilities[ability])>0 and int(abilities[ability])<4:
@@ -507,16 +503,16 @@ func _generate(world: WorldState, filter: Dictionary, pool: String, day: int, id
 			if not learned.is_empty():
 				abilities[learned[_draw(world,learned.size(),random)]] += 1
 	elif role=="nurse":
-		abilities.diagnosis = 1+(_draw(world,3,random) if pool!="standard" and "R11" in world.facts.research else 0)
-		abilities.care = 1+(_draw(world,3,random) if pool!="standard" and "R11" in world.facts.research else 0)
+		abilities.diagnosis = 1+(_draw(world,3,random) if pool!="standard" and "core:R11" in world.facts.research else 0)
+		abilities.care = 1+(_draw(world,3,random) if pool!="standard" and "core:R11" in world.facts.research else 0)
 	else:
-		skill = 1+(_draw(world,3,random) if pool!="standard" and "R11" in world.facts.research else 0)
+		skill = 1+(_draw(world,3,random) if pool!="standard" and "core:R11" in world.facts.research else 0)
 	if pool=="targeted" and filter.has("min_ability"):
 		var required: String = str(filter.get("ability",track if role=="doctor" else "care" if role=="nurse" else "skill"))
 		if required=="skill":
-			skill = int(filter.min_ability)+_draw(world,(3 if "R11" in world.facts.research else 1)-int(filter.min_ability)+1,random)
+			skill = int(filter.min_ability)+_draw(world,(3 if "core:R11" in world.facts.research else 1)-int(filter.min_ability)+1,random)
 		elif role=="nurse":
-			abilities[required] = int(filter.min_ability)+_draw(world,(3 if "R11" in world.facts.research else 1)-int(filter.min_ability)+1,random)
+			abilities[required] = int(filter.min_ability)+_draw(world,(3 if "core:R11" in world.facts.research else 1)-int(filter.min_ability)+1,random)
 		else:
 			abilities[required] = maxi(int(abilities[required]),int(filter.min_ability))
 	var pay: Dictionary = _pay(role,title_id)
@@ -538,7 +534,7 @@ func _doctor_maximum(title: String, primary: String, ability: String) -> int:
 
 func _doctor_choices(world: WorldState, filter: Dictionary) -> Array:
 	var titles: Array = [str(filter.title_id)] if filter.has("title_id") else _titles(world)
-	var tracks: Array = [str(filter.primary_track)] if filter.has("primary_track") else ["diagnosis","treatment"]+(["surgery"] if "R34" in world.facts.research else [])
+	var tracks: Array = [str(filter.primary_track)] if filter.has("primary_track") else ["diagnosis","treatment"]+(["surgery"] if "core:R34" in world.facts.research else [])
 	var choices: Array = []
 	for title: String in titles:
 		for track: String in tracks:
@@ -599,20 +595,12 @@ func _pool_count(world: WorldState, pool: String) -> int:
 			count += 1
 	return count
 
-func _staff_count(world: WorldState, role: String) -> int:
-	var count: int = 0
-	for staff: Dictionary in world.facts.staff.values():
-		if staff.role==role and not staff.get("departed",false):
-			count += 1
-	return count
-
 func _entry(world: WorldState, candidate: Dictionary) -> Dictionary:
-	var entry: Dictionary = world.facts.get("entry",{"anchor":[47,93],"size":[3,3]})
-	var anchor: Array = entry.get("cell",entry.get("anchor",[47,93]))
-	var size: Array = entry.get("size",[3,3])
+	var entry: Dictionary = world.facts.entry
+	var anchor: Array = entry.cell
 	var actor: Dictionary = {"id":"candidate_preview","species_id":candidate.species_id,"facing":0.0,"location":{"kind":"floor","floor_id":1,"cell":anchor.duplicate()}}
-	for y: int in range(int(anchor[1]),int(anchor[1])+int(size[1])):
-		for x: int in range(int(anchor[0]),int(anchor[0])+int(size[0])):
+	for y: int in range(int(anchor[1]),int(anchor[1])+3):
+		for x: int in range(int(anchor[0]),int(anchor[0])+3):
 			var cell: Vector2i = Vector2i(x,y)
 			if not space.static_reason(world,actor,1,cell).is_empty():
 				continue
@@ -629,7 +617,7 @@ func _certificates(candidate: Dictionary) -> Array:
 
 func adapter(species_id: String) -> Dictionary:
 	var species: Dictionary = content.definition("species",species_id)
-	return content.definition("staff_rig_adapters","SRA_"+str(species.get("rig","")))
+	return content.definition("staff_rig_adapters","core:SRA_"+str(species.get("rig","")))
 
 func talent(species_id: String) -> Dictionary:
 	for definition: Dictionary in content.catalog.staff_talents:
@@ -655,7 +643,7 @@ func work_rate(world: WorldState, staff_id: String, action: String, patient_id: 
 	var staff: Dictionary = world.facts.staff[staff_id]
 	var rate: float = 1.0+float(content.balance.staff_practice.speed_per_extra_level)*(int(staff.get("skill",1))-1) if staff.role in ORDINARY_ROLES else 1.0
 	var effect: Dictionary = talent_effect(world,staff_id,action,patient_id,specialty)
-	if effect.get("handler_id","")=="work_speed":
+	if effect.get("handler_id","")=="core:work_speed":
 		rate *= 1.0+float(effect.value)
 	return rate
 
@@ -664,7 +652,7 @@ func service_mood(world: WorldState, staff_id: String, action: String, visit_id:
 		return 0
 	var visit: Dictionary = world.facts.visits[visit_id]
 	var effect: Dictionary = talent_effect(world,staff_id,action,visit.actor_id)
-	if effect.get("handler_id","")!="service_mood":
+	if effect.get("handler_id","")!="core:service_mood":
 		return 0
 	var amount: int = mini(int(effect.value),maxi(0,int(content.balance.staff_species.talent_mood_cap_per_visit)-int(visit.get("staff_talent_mood",0))))
 	visit.staff_talent_mood = int(visit.get("staff_talent_mood",0))+amount
@@ -673,8 +661,6 @@ func service_mood(world: WorldState, staff_id: String, action: String, visit_id:
 	return amount
 
 func settle(world: WorldState) -> void:
-	ensure(world)
-	_completion_scope(world)
 	for collection: String in ["environment","maintenance"]:
 		var receipts: Dictionary = world.facts.get(collection,{}).get("receipts",{})
 		for id: String in world.completion_receipt_ids(collection,"recruitment_practice"):
@@ -683,27 +669,13 @@ func settle(world: WorldState) -> void:
 			var kind: String = str(receipt.kind)
 			var source: String = {"repair_completed":"maintenance_order_completed","maintenance_completed":"maintenance_order_completed","upgrade_completed":"machine_upgrade_completed","renovation_completed":"surface_unit_completed"}.get(kind,kind)
 			consume_completion(world,source,receipt)
-	var queued: Array = _queued_completions
-	_queued_completions = []
-	for completion: Dictionary in queued:
-		consume_completion(world,completion.source,completion.receipt)
-	for staff: Dictionary in world.facts.staff.values():
+	for staff_id: String in world.pending_fact_ids("recruitment_growth","staff_growth",world.facts.staff,self):
+		if not world.facts.staff.has(staff_id): continue
+		var staff: Dictionary = world.facts.staff[staff_id]
 		if staff.role=="nurse" and int(staff.first_job_tick)<0 and not staff.get("completed_jobs",{}).is_empty():
 			_first_job(world,staff,"clinical_completed")
-		if staff.role in ORDINARY_ROLES and "R11" in world.facts.research:
+		if staff.role in ORDINARY_ROLES and "core:R11" in world.facts.research:
 			_convert_practice(staff)
-
-func _completion_scope(world: WorldState) -> void:
-	if _completion_world!=world or not is_same(_completion_facts,world.facts):
-		_completion_world = world
-		_completion_facts = world.facts
-		_queued_completions.clear()
-
-# Producers may explicitly resubmit an updated receipt. The original settlement
-# phase, current qualification and the receipt's own idempotency flag still decide.
-func queue_completion(world: WorldState, source: String, receipt: Dictionary) -> void:
-	_completion_scope(world)
-	_queued_completions.append({"source":source,"receipt":receipt})
 
 func consume_completion(world: WorldState, source: String, receipt: Dictionary) -> bool:
 	if receipt.get("practice_awarded",false) or int(receipt.get("standard_work_milli",0))<=0:
@@ -741,7 +713,7 @@ func research_work(world: WorldState, staff_id: String, ticks: int, receipt: Dic
 func _award_practice(world: WorldState, staff: Dictionary, units: int) -> void:
 	var cap: int = (int(content.balance.staff_practice.max_level)-int(staff.skill))*int(content.balance.staff_practice.units_per_level)
 	staff.job_practice = mini(cap,int(staff.job_practice)+units)
-	if "R11" in world.facts.research:
+	if "core:R11" in world.facts.research:
 		_convert_practice(staff)
 
 func _convert_practice(staff: Dictionary) -> void:

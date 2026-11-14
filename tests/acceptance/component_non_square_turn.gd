@@ -2,7 +2,7 @@ extends RefCounted
 func run(content:HospitalContent)->Dictionary:
  var h:RefCounted=load("res://tests/acceptance/space.gd").new();h.content=content
  var sim:HospitalSimulation=h._fixture()
- h._add_actor(sim,"walker","S49",[40,75]);h._add_actor(sim,"obstacle","S49",[35,80])
+ h._add_actor(sim,"walker","core:S49",[40,75]);h._add_actor(sim,"obstacle","core:S49",[35,80])
  var actor:Dictionary=sim.world.facts.actors.walker;var obstacle:Dictionary=sim.world.facts.actors.obstacle
  var found:bool=false;var evidence:Dictionary={}
  # Fresh fixture body selection only. No actor is moved during tested ticks.
@@ -34,7 +34,6 @@ func run(content:HospitalContent)->Dictionary:
  sim.world.touch(false);sim.space.sync_actor(sim.world,"walker");sim.space.sync_actor(sim.world,"obstacle")
  var request:String=sim.space.request_move(sim.world,"walker",1,[45,74])
  var move:Dictionary=sim.world.facts.moves.walker;var sequence:int=move.request_sequence
- move.path=[{"kind":"floor","floor_id":1,"cell":[45,74]}];move.cursor=0;move.route_pending=true;move.live_floor_route=true;move.rejoin_origin=[40,74]
  var validation:String=sim.world.validate(content)
  var observer:RefCounted=load("res://tests/acceptance/unified_local_behavior.gd").new()
  var errors:Array=[];var kept:bool=true;var trace:Array=[];var returned_path:Array=[]

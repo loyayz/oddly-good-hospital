@@ -2,7 +2,7 @@
   {
     "body": {
       "depth_m": 2.0,
-      "height_m": 4.8,
+      "height_m": 3.1,
       "width_m": 1.7
     },
     "family_id": "F01",
@@ -126,7 +126,7 @@
   {
     "body": {
       "depth_m": 2.0,
-      "height_m": 4.2,
+      "height_m": 2.83,
       "width_m": 2.2
     },
     "family_id": "F02",
@@ -886,7 +886,7 @@
   {
     "body": {
       "depth_m": 3.5,
-      "height_m": 3.8,
+      "height_m": 3.1,
       "width_m": 3.1
     },
     "family_id": "F01",
@@ -920,7 +920,7 @@
   {
     "body": {
       "depth_m": 0.7,
-      "height_m": 3.8,
+      "height_m": 3.1,
       "width_m": 0.7
     },
     "family_id": "F02",
@@ -988,7 +988,7 @@
   {
     "body": {
       "depth_m": 3.2,
-      "height_m": 6.2,
+      "height_m": 3.1,
       "width_m": 3.4
     },
     "family_id": "F03",
@@ -1052,7 +1052,7 @@
   {
     "body": {
       "depth_m": 3.5,
-      "height_m": 3.2,
+      "height_m": 3.1,
       "width_m": 3.5
     },
     "family_id": "F05",

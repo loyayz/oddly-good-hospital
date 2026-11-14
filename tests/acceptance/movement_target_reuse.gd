@@ -1,7 +1,7 @@
 extends SceneTree
 
 # Only legal boundary inputs are declared here. Every tested walk, encounter,
-# ticket acquisition, boarding and arrival uses the real 0.1-second stage.
+# queue admission, boarding and arrival uses the real 0.1-second stage.
 const OPTIONAL_FIELDS: Array[String] = ["waiting_seat_id","waiting_need_id","waiting_safety_visit","floor_guidance_key","guidance_nurse_desk","floor_only"]
 const CASES: Array[String] = ["single","group","single_restore","group_restore","distinct","floor_invalid","detour","transit","optional","malformed"]
 var suite = preload("res://tests/acceptance/space.gd").new()
@@ -47,12 +47,12 @@ func _run() -> void:
 func _fixture(group: bool, transit: bool = false) -> HospitalSimulation:
 	var sim: HospitalSimulation = suite._transit_fixture() if transit else suite._fixture()
 	# Declared already-assembled legal starting queue; formation is not tested.
-	suite._add_actor(sim,"leader","S49",[54,80])
-	if group: suite._add_actor(sim,"follower","S49",[52,80])
+	suite._add_actor(sim,"leader","core:S49",[54,80])
+	if group: suite._add_actor(sim,"follower","core:S49",[52,80])
 	return sim
 
 func _request(sim: HospitalSimulation, group: bool, floor_id: int, target: Array) -> String:
-	return sim.space.request_group_move(sim.world,"leader",["leader","follower"],{},floor_id,target) if group else sim.space.request_move(sim.world,"leader",floor_id,target)
+	return sim.space.request_group_move(sim.world,"leader",["leader","follower"],floor_id,target) if group else sim.space.request_move(sim.world,"leader",floor_id,target)
 
 func _tick(label: String, sim: HospitalSimulation) -> void:
 	var before: Dictionary = sim.world.facts.actors.duplicate(true)
@@ -182,8 +182,8 @@ func _floor_invalid() -> Dictionary:
 
 func _detour() -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
-	suite._add_actor(sim,"leader","S49",[34,88])
-	suite._add_actor(sim,"other","S49",[34,92])
+	suite._add_actor(sim,"leader","core:S49",[34,88])
+	suite._add_actor(sim,"other","core:S49",[34,92])
 	var c: Dictionary = {"legal_input":sim.world.validate(suite.content).is_empty(),"requests":sim.space.request_move(sim.world,"leader",1,[34,94]).is_empty() and sim.space.request_move(sim.world,"other",1,[34,66]).is_empty()}
 	var repeats: Array = []
 	var steps: int = 0
@@ -208,23 +208,24 @@ func _detour() -> Dictionary:
 
 func _transit() -> Dictionary:
 	var sim: HospitalSimulation = suite._transit_fixture()
-	suite._add_actor(sim,"earlier","S49",[36,76])
+	var lift: Dictionary = sim.world.facts.connectors[suite._connection(sim)]
+	suite._add_actor(sim,"earlier","core:S49",[36,76])
 	var c: Dictionary = {"earlier_request":sim.space.request_move(sim.world,"earlier",2,[52,84]).is_empty()}
 	var steps: int = 0
 	while sim.world.facts.actors.earlier.location.kind!="transit" and steps<100:
 		_tick("transit_earlier_real_boarding",sim);steps+=1
 	c.earlier_actually_boarded = sim.world.facts.actors.earlier.location.kind=="transit"
 	# Legal newly-present queue boundary, before its own request or movement.
-	suite._add_actor(sim,"leader","S49",[36,77])
-	suite._add_actor(sim,"follower","S49",[36,79])
+	suite._add_actor(sim,"leader","core:S49",[36,77])
+	suite._add_actor(sim,"follower","core:S49",[36,79])
 	c.group_input_valid = sim.world.validate(suite.content).is_empty()
 	c.group_request = _request(sim,true,2,[46,84]).is_empty()
 	var repeats: Array = []
 	var phases: Dictionary = {}
 	while sim.world.facts.moves.has("leader") and steps<1400:
-		var move: Dictionary = sim.world.facts.moves.leader
 		var actor: Dictionary = sim.world.facts.actors.leader
-		var phase: String = "riding" if actor.location.kind=="transit" else "waiting" if move.has("transit_ticket") else ""
+		var waiting: bool = not suite._directional_queue_entry(lift,"leader").is_empty()
+		var phase: String = "riding" if actor.location.kind=="transit" else "waiting" if waiting else ""
 		if not phase.is_empty() and not phases.has(phase):
 			phases[phase] = true
 			var row: Dictionary = _repeat(sim,true,[46.0,84.0])
@@ -233,7 +234,7 @@ func _transit() -> Dictionary:
 		_tick("transit_real_group_journey",sim);steps+=1
 	c.real_waiting_and_riding_repeats = phases.has("waiting") and phases.has("riding") and repeats.all(func(row: Dictionary)->bool:return row.ok)
 	c.real_group_arrival = not sim.world.facts.moves.has("leader") and sim.space.at(sim.world,"leader",2,[46,84]) and sim.world.facts.actors.follower.location.kind=="floor" and int(sim.world.facts.actors.follower.location.floor_id)==2
-	var result: Dictionary = {"case":"repeat_preserves_real_transit_ticket","ok":not c.values().has(false),"checks":c,"repeats":repeats,"steps":steps}
+	var result: Dictionary = {"case":"repeat_preserves_real_landing_queue","ok":not c.values().has(false),"checks":c,"repeats":repeats,"steps":steps}
 	sim.dispose();return result
 
 func _numeric_other_representation(target: Array) -> Array:
@@ -263,7 +264,7 @@ func _optional() -> Dictionary:
 	# A legal public chair is enough for this ownership boundary. The retired
 	# waiting-room type is not part of the current room catalogue.
 	var x: Dictionary = waiting._fixture()
-	waiting._facility(x,"west_chair","FUR09",[36,82])
+	waiting._facility(x,"west_chair","core:FUR09",[36,82])
 	var visit: Dictionary = waiting._visit(x,"target_reuse",[38,90])
 	# Named legal scheduling input; this is ownership handoff, not seat arrival.
 	x.world.facts.sim_tick = 50

@@ -6,19 +6,19 @@ signal locate_requested(entity_id: String)
 var _visit_id: String = ""
 var _visits: OptionButton
 var _beds: OptionButton
+var _bed_list_revision: Array = []
 var _transfer: Button
 var _refer: Button
 var _allow: Button
 var _decline: Button
 
 const STATES: Dictionary = {
-	"admitting":"正在前往病房入住", "waiting_surgery":"在病房等待手术安排", "to_surgery":"正在前往手术室", "return_preop":"准备中止，正在返回原床",
+	"admitting":"已安排，患者在途", "waiting_surgery":"在病房等待手术安排", "to_surgery":"正在前往手术室", "return_preop":"准备中止，正在返回原床",
 	"outside":"夜间已离院，白天返回", "walking":"家属正在实际行走",
 	"reserved":"已承诺床位", "transfer":"护送转床", "recovery":"住院恢复",
 	"release_wait":"等待安全离床",
 	"referral_release":"等待安全转诊", "surgery":"手术中", "wake":"苏醒中",
-	"to_waiting":"正前往候诊区", "waiting":"在候诊区等候", "to_bed":"正前往床边",
-	"visiting":"在病房陪伴患者", "yielding":"为医疗离开病房", "leaving":"正在离院"
+	"waiting":"家属正在等候", "visiting":"在病房陪伴患者", "leaving":"正在离院"
 }
 
 func build_controls() -> void:
@@ -40,13 +40,8 @@ func build_controls() -> void:
 		var visit: Dictionary = simulation.world.facts.visits.get(_visit_id,{})
 		if not visit.is_empty(): locate_requested.emit(str(visit.actor_id)))
 	action("定位承诺床位",_locate_bed)
-	var beds: Array = []
-	for id: String in simulation.world.ids("facilities"):
-		var facility: Dictionary = simulation.world.facts.facilities[id]
-		var definition: Dictionary = simulation.content.facility_definition(str(facility.definition_id))
-		if "bed" in definition.get("integrated_functions",[]):
-			beds.append({"id":id,"name":str(definition.get("name","病床"))+" · "+id})
-	_beds = choice("安全转床目标（提交时核验）",beds)
+	_beds = choice("安全转床目标（提交时核验）",[])
+	_bed_list_revision.clear()
 	_beds.fit_to_longest_item = false
 	_beds.clip_text = true
 	_transfer = action("申请安全转床",func() -> void: send("clinical_transfer_bed",{"visit_id":_visit_id,"bed_id":selected(_beds)}),false)
@@ -55,6 +50,23 @@ func build_controls() -> void:
 	_allow = action("允许家属探视",func() -> void: send("clinical_visit_consent",{"visit_id":_visit_id,"allow":true}),false)
 	_decline = action("婉拒探视（无惩罚）",func() -> void: send("clinical_visit_consent",{"visit_id":_visit_id,"allow":false}),false)
 	report(_details)
+
+func _refresh_beds() -> void:
+	var revision := [simulation.world.geometry_revision,simulation.world.fact_revision("ward_stays")]
+	if revision==_bed_list_revision: return
+	_bed_list_revision=revision
+	var beds: Array = []
+	var incoming: Dictionary = {}
+	for stay: Dictionary in simulation.world.facts.ward_stays.values():
+		if stay.phase=="admitting": incoming[stay.bed_id]=true
+	for id: String in simulation.world.ids("facilities"):
+		var facility: Dictionary = simulation.world.facts.facilities[id]
+		var definition: Dictionary = simulation.content.facility_definition(str(facility.definition_id))
+		if "bed" in definition.get("integrated_functions",[]):
+			var label := str(definition.get("name","病床"))+" · "+id
+			if incoming.has(id): label+=" · "+str(STATES.admitting)
+			beds.append({"id":id,"name":label})
+	refresh_choices(_beds,beds)
 
 func _actor_name(id: String) -> String:
 	return str(simulation.world.facts.actors.get(id,{}).get("name",id))
@@ -71,6 +83,7 @@ func _locate_bed() -> void:
 			return
 
 func _details() -> String:
+	_refresh_beds()
 	var facts: Dictionary = simulation.world.facts
 	var visit: Dictionary = facts.get("visits",{}).get(_visit_id,{})
 	_allow.disabled = visit.is_empty() or bool(visit.get("visitor_consent",true))
@@ -87,7 +100,7 @@ func _details() -> String:
 		if active.get("visit_id","")==_visit_id and active.get("kind","") in ["surgery","wake","care"]:
 			var kind: String = str(active.kind)
 			var label: String = "床边护理" if kind=="care" else str(STATES.get(kind,"医疗服务"))
-			lines.append("%s · 剩余约 %d 医院分钟\n设施：%s" % [label,ceili(float(active.get("remaining_ticks",0))/12.5),str(active.get("facility_id",""))])
+			lines.append("%s · 剩余 %s\n设施：%s" % [label,hospital_duration(int(active.get("remaining_ticks",0))),str(active.get("facility_id",""))])
 	for stay: Dictionary in facts.get("ward_stays",{}).values():
 		if stay.get("visit_id","")!=_visit_id: continue
 		var phase: String = str(stay.get("phase",""))
@@ -96,7 +109,7 @@ func _details() -> String:
 		var nurse: Dictionary = facts.get("staff",{}).get(stay.get("nurse_id",""),{})
 		var bed: Dictionary = facts.get("facilities",{}).get(stay.get("bed_id",""),{})
 		lines.append("%s · %s" % [str(STATES.get(phase,"住院处理中")),str(stay.get("bed_id",""))])
-		if phase=="recovery": lines.append("恢复剩余工作量约 %d 医院分钟\n主动护理：%s" % [ceili(float(stay.get("remaining_ticks",0))/12.5),"已完成" if stay.get("care_completed",false) else "尚未完成"])
+		if phase=="recovery": lines.append("恢复剩余工作量 %s\n主动护理：%s" % [hospital_duration(int(stay.get("remaining_ticks",0))),"已完成" if stay.get("care_completed",false) else "尚未完成"])
 		lines.append("覆盖护士：%s\n当班：%s · 分配于本病房：%s" % [_actor_name(str(stay.get("nurse_id",""))),"是" if nurse.get("on_shift",false) else "否","是" if not nurse.is_empty() and nurse.get("ward_id","")==bed.get("room_id","") else "否"])
 		var nurse_actor: Dictionary = facts.get("actors",{}).get(stay.get("nurse_id",""),{})
 		var location: Dictionary = nurse_actor.get("location",{})
@@ -113,7 +126,7 @@ func _details() -> String:
 	lines.append("家属探视："+("允许" if visit.get("visitor_consent",true) else "已婉拒"))
 	var relatives: Dictionary = facts.get("visitors",{})
 	for request: Dictionary in relatives.get("requests",{}).values():
-		if request.get("visit_id","")==_visit_id: lines.append("家属有到场意向，正在等待真实入口与候诊位置。")
+		if request.get("visit_id","")==_visit_id: lines.append("家属有到场意向，正在等待从医院入口入院。")
 	for relative: Dictionary in relatives.get("stays",{}).values():
 		if relative.get("visit_id","")!=_visit_id: continue
 		lines.append("%s · %s\n%s%s" % [_actor_name(str(relative.actor_id)),"住院陪同" if relative.get("purpose","")=="companion" else "探视",str(STATES.get(str(relative.get("phase","")),"家属在院")),"\n"+str(relative.waiting_reason) if not str(relative.get("waiting_reason","")).is_empty() else ""])

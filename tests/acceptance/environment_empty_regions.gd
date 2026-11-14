@@ -8,8 +8,8 @@ class CustomSpace extends HospitalSpace:
 func _outside(bounds: Dictionary, cell: Array) -> bool:
 	var regions: Variant = bounds.get(1,[])
 	if not regions is Array: return false
-	for region: Rect2i in regions:
-		if region.has_point(Vector2i(int(cell[0]),int(cell[1]))): return false
+	for region: BitMap in regions:
+		if region!=null and region.get_bitv(Vector2i(int(cell[0]),int(cell[1]))): return false
 	return true
 
 func _sample(x: Dictionary, name: String, cell: Array, excluded: bool, value: Variant = null) -> Dictionary:
@@ -39,7 +39,7 @@ func run(database: HospitalContent) -> Dictionary:
 	var rules: Dictionary = _content.balance.environment
 	var plain: int = clampi(int(rules.base)+int(rules.clean_bonus),0,100)
 	var rows: Array = [_sample(x,"empty_floor",[44,80],true,plain)]
-	_facility(x,"bounds_plant","FUR25",[44,80])
+	_facility(x,"bounds_plant","core:FUR25",[44,80])
 	x.world.touch()
 	var radius: int = int(rules.range_cells)
 	for direction: Array in [[1,0],[-1,0],[0,1],[0,-1]]:
@@ -47,7 +47,12 @@ func run(database: HospitalContent) -> Dictionary:
 			var cell: Array = [44+int(direction[0])*distance,80+int(direction[1])*distance]
 			rows.append(_sample(x,"positive_inclusive_edge",cell,distance>radius,plain if distance>radius else null))
 	rows.append(_sample(x,"conservative_corner_keeps_full_path",[44+radius,80+radius],false,plain))
-	x.world.facts.research.append("R15")
+	_facility(x,"second_plant","core:FUR25",[60,80])
+	x.world.touch()
+	rows.append(_sample(x,"gap_between_separate_sources",[52,80],true,plain))
+	rows.append(_sample(x,"second_source_inclusive_edge",[60-radius,80],false))
+	x.world.erase("facilities","second_plant")
+	x.world.facts.research.append("core:R15")
 	var upgraded: int = int(rules.upgraded_range_cells)
 	rows.append(_sample(x,"research_positive_outer_edge",[44+upgraded,80],false))
 	rows.append(_sample(x,"outside_research_positive_range",[45+upgraded,80],true,plain))
@@ -56,8 +61,8 @@ func run(database: HospitalContent) -> Dictionary:
 	rows.append(_sample(x,"next_query_reads_moved_source",[44,80],true,plain))
 	x.world.facts.facilities.clear()
 	x.world.touch()
-	_surface(x,[44,80],"","MAT01")
-	var material: Dictionary = _content.definition("renovation_materials","MAT01")
+	_surface(x,[44,80],"","core:MAT01")
+	var material: Dictionary = _content.definition("renovation_materials","core:MAT01")
 	rows.append(_sample(x,"floor_finish_keeps_full_scoring",[44,80],true,clampi(plain+mini(int(rules.floor_cap),int(material.environment_value)),0,100)))
 	x.world.facts.environment.surfaces.clear()
 	var before: Dictionary = x.world.freeze()

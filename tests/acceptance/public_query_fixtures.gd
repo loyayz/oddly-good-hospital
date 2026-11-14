@@ -5,8 +5,8 @@ extends "res://tests/acceptance/staff_fixtures.gd"
 func _public_query_fixture() -> Dictionary:
 	var x: Dictionary = _fixture()
 	for entry: Array in [["west",34,36],["east",48,54]]:
-		HospitalFactory._add_room(x.world,{"id":entry[0],"type":"","anchor":[entry[1],66],"size":[10,12],"door":{"definition_id":"DR04","offset":3}},_content)
-		_facility(x,str(entry[0])+"_chair","FUR09",[int(entry[2]),82])
+		HospitalFactory._add_room(x.world,{"id":entry[0],"type":"","anchor":[entry[1],66],"size":[10,12],"door":{"definition_id":"core:DR04","offset":3}},_content)
+		_facility(x,str(entry[0])+"_chair","core:FUR09",[int(entry[2]),82])
 	x.world.touch()
 	var expected: Array[Vector2i] = _public_query_candidates()
 	var reference: Dictionary = x.space.public_areas.for_facility(x.world,"west_chair")

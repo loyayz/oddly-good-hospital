@@ -122,4 +122,4 @@ func _add_card(card: Dictionary, filter: Dictionary, standard: bool) -> void:
 
 func _search_status() -> String:
 	var search: Dictionary = simulation.services.recruitment.search_status(simulation.world)
-	return "暂无正在进行的寻访" if search.is_empty() else "寻访进行中 · 剩余 %.1f 秒" % (float(search.get("remaining_ticks",0))*WorldState.TICK_SECONDS)
+	return "暂无正在进行的寻访" if search.is_empty() else "寻访进行中 · 剩余 "+hospital_duration(int(search.get("remaining_ticks",0)))

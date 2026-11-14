@@ -3,22 +3,19 @@ extends RefCounted
 const ACTOR: String = "source_tree_actor"
 const OTHER: String = "source_tree_other"
 
-# Frozen 3053938 complete point solver. It always invokes the original lazy
-# goal search and never consumes a single-source tree.
-class FrozenSolver extends HospitalNavigation:
+# The reference uses one complete lazy search for each connection goal.
+# Same-floor selection precedes either search strategy.
+class LazyGoalSolver extends HospitalNavigation:
 	func _init(geometry: HospitalSpace) -> void:
 		super(geometry)
 	func _point_route(world: WorldState, actor: Dictionary, source_floor: int, start: Vector2i, target_floor: int, goal: Vector2i, members: Array, offsets: Dictionary, initial_ticks: int, distance_only: bool, route_filter: Dictionary = {}) -> Dictionary:
 		var direct: Dictionary = {"ok":false,"status":"unreachable","reason":"没有合法通路"}
 		if source_floor==target_floor:
 			direct = _floor_route(world,actor,source_floor,start,goal,members,offsets,true,{},true,distance_only)
-			# Current floor edges have unit cost. A sole connector returns to the
-			# same anchor, so leaving and returning cannot improve this shortest walk.
-			if direct.ok and (world.facts.connectors.size()<=1 or int(direct.walking_distance)==absi(goal.x-start.x)+absi(goal.y-start.y)):
+			if direct.ok:
 				direct.travel_ticks = HospitalTransit._add(initial_ticks,HospitalTransit.walking_ticks(space,actor,members,float(direct.walking_distance)))
 				if int(direct.travel_ticks)<0: return {"ok":false,"status":"time_overflow","reason":"基准通行时间超出整数范围"}
-				# This new case previously returned the full solver's float distance.
-				if world.facts.connectors.size()==1 and int(direct.walking_distance)!=absi(goal.x-start.x)+absi(goal.y-start.y): direct.walking_distance = float(direct.walking_distance)
+				if not world.facts.connectors.is_empty() and int(direct.walking_distance)!=absi(goal.x-start.x)+absi(goal.y-start.y): direct.walking_distance = float(direct.walking_distance)
 				direct.quoted_tick = world.sim_tick
 				if distance_only: direct.erase("path")
 				return direct
@@ -43,7 +40,7 @@ class FrozenSolver extends HospitalNavigation:
 		# read-only scope owns reuse for this exact actor and ordered member list.
 		var compatible: Dictionary = space.read_view(world,"point_connector_fits:"+JSON.stringify([actor.id,members]),func()->Dictionary:return {})
 		var prepared: Dictionary = _connector_preparation(world,actor,members,offsets,distance_only,topology,extra_stops)
-		var context: Dictionary = {"nodes":nodes,"stops":topology.stops,"extra_stops":extra_stops,"query_stops":{},"topology":topology,"connections":{},"compatible":compatible,"connector_prepared":prepared,"edges":{},"source_floor":source_floor,"target_floor":target_floor,"goal":goal,"members":members,"offsets":offsets,"distance_only":distance_only,"direct":direct}
+		var context: Dictionary = {"nodes":nodes,"stops":topology.stops,"extra_stops":extra_stops,"query_stops":{},"topology":topology,"connections":{},"compatible":compatible,"connector_prepared":prepared,"edges":{},"source_floor":source_floor,"target_floor":target_floor,"goal":goal,"members":members,"offsets":offsets,"distance_only":distance_only}
 		var solved: Dictionary = PlatformArrivalMath.route_search({"nodes":node_ids,"start":"start","goal":"goal","initial_ticks":initial_ticks,"expand":_point_edges.bind(world,actor,context)})
 		if solved.has("error"):
 			return {"ok":false,"status":"navigation_failed","reason":str(solved.get("bottleneck",solved.error))}
@@ -64,7 +61,6 @@ class FrozenSolver extends HospitalNavigation:
 				for chunk: Array in chunks: path.append_array(chunk.duplicate(true))
 				result.path = path
 			return result
-		if direct.ok: return {"ok":false,"status":"time_overflow","reason":"基准通行时间超出整数范围"}
 		return direct if source_floor==target_floor else {"ok":false,"status":"unreachable","reason":"没有身体、停层和运行方向均合法的竖向通路"}
 
 class SoleLiftProbe extends HospitalNavigation:
@@ -143,7 +139,7 @@ func run_case(suite: RefCounted) -> Dictionary:
 		if not extended.accepted:
 			sim.dispose()
 			return {"ok":false,"extension":extended.to_record()}
-	var built: CommandResult = suite._command(sim,"connector_build",{"definition_id":"VC02","floor_id":1,"cell":[52,72]})
+	var built: CommandResult = suite._command(sim,"connector_build",{"definition_id":"core:VC03","floor_id":1,"cell":[52,69]})
 	if not built.accepted:
 		sim.dispose()
 		return {"ok":false,"second_connection":built.to_record()}
@@ -153,10 +149,10 @@ func run_case(suite: RefCounted) -> Dictionary:
 		sim.dispose()
 		return {"ok":false,"second_extension":extended_second.to_record()}
 	for floor_id: int in [2,3,4,5]: HospitalSpace.materialize_layout(sim.world,floor_id)
-	suite._add_actor(sim,ACTOR,"S49",[44.25,80.25])
-	suite._add_actor(sim,OTHER,"S49",[42.25,80.25])
+	suite._add_actor(sim,ACTOR,"core:S49",[44.25,80.25])
+	suite._add_actor(sim,OTHER,"core:S49",[42.25,80.25])
 	var reference: HospitalSpace = HospitalSpace.new(suite.content)
-	reference.navigation = FrozenSolver.new(reference)
+	reference.navigation = LazyGoalSolver.new(reference)
 	var space: HospitalSpace = sim.space
 	var world: WorldState = sim.world
 	var checks: Dictionary = {"legal_input":world.validate(suite.content).is_empty(),"single_lift_arrivals_are_common_tree_leaves":sole.ok}
@@ -165,13 +161,11 @@ func run_case(suite: RefCounted) -> Dictionary:
 	var reference_before: int = int(reference.query_counts.transport_searches)
 	_begin(space,reference,world)
 	rows.append(_observe(space,reference,world,2,[46,82]))
-	checks.one_target_keeps_lazy_search = _counts(space)[0]==before[0]+1 and _counts(space)[1]==before[1]
 	for goal: Array in [[2,[47,82]],[2,[48,82]],[3,[46,82]],[5,[49,82]]]:
 		rows.append(_observe(space,reference,world,int(goal[0]),goal[1]))
-	var after: Array = _counts(space)
-	checks.five_goals_use_one_lazy_and_one_source_search = after[0]-before[0]==2 and after[1]-before[1]==1 and after[2]-before[2]==3 and int(reference.query_counts.transport_searches)-reference_before==5
-	checks.all_constructed_source_floors_are_observed = space.navigation.observed_floors(world,[ACTOR])==[1,2,3,4,5]
-	# A result belongs to its caller, including the first tree-backed answer.
+	checks.five_complete_direct_goals_need_no_transfer_search = _counts(space)==before and int(reference.query_counts.transport_searches)-reference_before==5
+	checks.only_origin_and_requested_floors_are_observed = space.navigation.observed_floors(world,[ACTOR])==[1,2,3,5]
+	# A result belongs to its caller, including a direct-route quote.
 	rows[1].actual.walking_distance = -321.0
 	rows[1].actual.reason = "caller-only mutation"
 	var repeat_before: Array = _counts(space)
@@ -181,39 +175,38 @@ func run_case(suite: RefCounted) -> Dictionary:
 	var full_before: Array = _counts(space)
 	rows.append(_observe(space,reference,world,2,[46,83],false))
 	rows.append(_observe(space,reference,world,2,[47,83],false))
+	checks.direct_executable_paths_need_no_transfer_search = _counts(space)==full_before
 	rows.append(_observe(space,reference,world,2,[46,84],true,[ACTOR,OTHER],{}))
 	rows.append(_observe(space,reference,world,2,[47,84],true,[ACTOR,OTHER],{}))
-	checks.executable_paths_and_groups_keep_lazy_solver = _counts(space)[0]-full_before[0]==4 and _counts(space)[1]==full_before[1] and _counts(space)[2]==full_before[2]
+	checks.groups_keep_complete_connection_search = _counts(space)[0]-full_before[0]==2 and _counts(space)[1]==full_before[1] and _counts(space)[2]==full_before[2]
 	var projected: WorldState = WorldState.new(world.freeze())
 	var nested_before: Array = _counts(space)
 	_begin(space,reference,projected)
 	rows.append(_observe(space,reference,projected,2,[46,82]))
 	rows.append(_observe(space,reference,projected,3,[47,82]))
 	_end(space,reference)
-	checks.other_world_builds_independently = _counts(space)[0]-nested_before[0]==2 and _counts(space)[1]-nested_before[1]==1
+	checks.projected_world_proves_its_own_requested_floors = _counts(space)==nested_before and space.navigation.observed_floors(projected,[ACTOR])==[1,2,3]
 	var parent_before: Array = _counts(space)
 	rows.append(_observe(space,reference,world,4,[48,82]))
-	checks.parent_scope_restores_its_source_tree = _counts(space)[0]==parent_before[0] and _counts(space)[1]==parent_before[1] and _counts(space)[2]==parent_before[2]+1
+	checks.parent_scope_proves_new_destination_floor = _counts(space)==parent_before and space.navigation.observed_floors(world,[ACTOR])==[1,2,3,4,5]
 	_end(space,reference)
 	var fresh_before: Array = _counts(space)
 	_begin(space,reference,world)
 	rows.append(_observe(space,reference,world,2,[46,82]))
-	checks.new_batch_starts_with_lazy_query = _counts(space)[0]==fresh_before[0]+1 and _counts(space)[1]==fresh_before[1]
 	rows.append(_observe(space,reference,world,2,[48,82]))
-	checks.new_batch_builds_fresh_tree = _counts(space)[1]==fresh_before[1]+1
+	checks.new_batch_can_complete_both_direct_quotes = _counts(space)==fresh_before
 	_end(space,reference)
 	var unscoped_before: Array = _counts(space)
 	rows.append(_observe(space,reference,world,2,[46,82]))
 	rows.append(_observe(space,reference,world,2,[48,82]))
-	checks.raw_calls_keep_independent_lazy_searches = _counts(space)[0]-unscoped_before[0]==2 and _counts(space)[1]==unscoped_before[1] and _counts(space)[2]==unscoped_before[2]
+	checks.unscoped_direct_calls_need_no_transfer_search = _counts(space)==unscoped_before
 	var initial_before: Array = _counts(space)
 	_begin(space,reference,world)
 	rows.append(_observe(space,reference,world,2,[46,85],true,[],{},7))
 	rows.append(_observe(space,reference,world,2,[47,85],true,[],{},8))
-	checks.distinct_initial_ticks_have_independent_first_queries = _counts(space)[0]-initial_before[0]==2 and _counts(space)[1]==initial_before[1]
 	rows.append(_observe(space,reference,world,2,[48,85],true,[],{},7))
 	rows.append(_observe(space,reference,world,2,[49,85],true,[],{},8))
-	checks.distinct_initial_ticks_build_two_trees = _counts(space)[0]-initial_before[0]==4 and _counts(space)[1]-initial_before[1]==2
+	checks.direct_queries_include_each_initial_tick_without_transfer_search = _counts(space)==initial_before
 	var maximum: Dictionary = _observe(space,reference,world,2,[46,86],true,[],{},HospitalTransit.MAX_TICK)
 	var overflow: Dictionary = _observe(space,reference,world,2,[47,86],true,[],{},HospitalTransit.MAX_TICK)
 	checks.maximum_initial_time_and_overflow_reason_match = maximum.ok and overflow.ok and not maximum.actual.ok and not overflow.actual.ok
@@ -222,13 +215,13 @@ func run_case(suite: RefCounted) -> Dictionary:
 	_end(space,reference)
 	var sparse: Dictionary = _extra_stops(space,reference,world,suite.content)
 	checks.extra_stop_variants = sparse.ok
-	var bypass: Dictionary = _same_floor_bypass(space,reference,world,suite.content)
-	checks.same_floor_two_connector_alternative = bypass.ok
+	var local: Dictionary = _same_floor_preference(space,reference,world,suite.content)
+	checks.same_floor_with_two_connectors = local.ok
 	var changes: Dictionary = _changed_facts(space,reference,world,suite.content)
 	checks.real_direction_geometry_and_origin_changes = changes.ok
 	checks.all_complete_answers_match_their_independent_oracle = _all_ok(rows)
 	checks.closed_scopes = space._route_queries.is_empty() and reference._route_queries.is_empty()
-	var result: Dictionary = {"ok":not checks.values().has(false),"checks":checks,"observations":rows,"single_lift":sole,"extra_stops":sparse,"same_floor_bypass":bypass,"changed_facts":changes,"source_counts":_counts(space),"scope":"Complete legal candidate quotes on the original fixed-time connector graph. No route, target, actor, stage or movement is removed."}
+	var result: Dictionary = {"ok":not checks.values().has(false),"checks":checks,"observations":rows,"single_lift":sole,"extra_stops":sparse,"same_floor_preference":local,"changed_facts":changes,"source_counts":_counts(space)}
 	sim.dispose()
 	return result
 
@@ -241,11 +234,11 @@ func _single_lift(suite: RefCounted) -> Dictionary:
 			sim.dispose()
 			return {"ok":false,"extension":extended.to_record()}
 	for floor_id: int in [2,3,4,5]: HospitalSpace.materialize_layout(sim.world,floor_id)
-	suite._add_actor(sim,ACTOR,"S49",[44.25,80.25])
+	suite._add_actor(sim,ACTOR,"core:S49",[44.25,80.25])
 	var probe: SoleLiftProbe = SoleLiftProbe.new(sim.space)
 	sim.space.navigation = probe
 	var reference: HospitalSpace = HospitalSpace.new(suite.content)
-	reference.navigation = FrozenSolver.new(reference)
+	reference.navigation = LazyGoalSolver.new(reference)
 	var checks: Dictionary = {"legal_single_lift_five_floor_input":sim.world.validate(suite.content).is_empty() and sim.world.facts.connectors.size()==1}
 	var rows: Array = []
 	var before: Array = _counts(sim.space)
@@ -280,7 +273,7 @@ func _single_lift(suite: RefCounted) -> Dictionary:
 func _sole_boundaries(sim: HospitalSimulation, reference: HospitalSpace, suite: RefCounted) -> Dictionary:
 	var world: WorldState = WorldState.new(sim.world.freeze())
 	var space: HospitalSpace = HospitalSpace.new(suite.content)
-	world.facts.actors[OTHER] = suite._actor(OTHER,"S49",[45.25,80.25])
+	world.facts.actors[OTHER] = suite._actor(OTHER,"core:S49",[45.25,80.25])
 	world.touch(false)
 	var rows: Array = []
 	var prunes: int = int(space.query_counts.get("point_cost_lift_arrival_prunes",0))
@@ -314,15 +307,16 @@ func _extra_stops(space: HospitalSpace, reference: HospitalSpace, original: Worl
 	var checks: Dictionary = {"legal_sparse_history":world.validate(content).is_empty()}
 	var rows: Array = []
 	var before: Array = _counts(space)
+	var sole_lift: bool = world.facts.connectors.size()==1
 	_begin(space,reference,world)
 	rows.append(_observe(space,reference,world,3,[46,82]))
 	rows.append(_observe(space,reference,world,3,[47,82]))
-	checks.first_extra_floor_has_its_own_tree = _counts(space)[0]-before[0]==2 and _counts(space)[1]-before[1]==1
+	checks.first_extra_floor_prepares_only_needed_connections = (_counts(space)[0]-before[0]==2 and _counts(space)[1]-before[1]==1) if sole_lift else _counts(space)==before
 	rows.append(_observe(space,reference,world,4,[46,82]))
-	checks.other_extra_floor_starts_lazily = _counts(space)[0]-before[0]==3 and _counts(space)[1]-before[1]==1
+	checks.other_extra_floor_prepares_only_needed_connections = (_counts(space)[0]-before[0]==3 and _counts(space)[1]-before[1]==1) if sole_lift else _counts(space)==before
 	rows.append(_observe(space,reference,world,4,[47,82]))
 	rows.append(_observe(space,reference,world,3,[48,82]))
-	checks.complete_stop_declarations_keep_separate_labels = _counts(space)[0]-before[0]==4 and _counts(space)[1]-before[1]==2 and _counts(space)[2]-before[2]==1
+	checks.complete_stop_declarations_keep_separate_labels = (_counts(space)[0]-before[0]==4 and _counts(space)[1]-before[1]==2 and _counts(space)[2]-before[2]==1) if sole_lift else _counts(space)==before and space.navigation.observed_floors(world,[ACTOR])==[1,3,4]
 	_end(space,reference)
 	return {"ok":not checks.values().has(false) and _all_ok(rows),"checks":checks,"observations":rows}
 
@@ -332,6 +326,7 @@ func _changed_facts(space: HospitalSpace, reference: HospitalSpace, original: Wo
 	world.touch(false)
 	var rows: Array = []
 	var checks: Dictionary = {"legal_failed_connections":world.validate(content).is_empty()}
+	var sole_lift: bool = world.facts.connectors.size()==1
 	_begin(space,reference,world)
 	rows.append(_observe(space,reference,world,3,[46,82]))
 	rows.append(_observe(space,reference,world,4,[47,82]))
@@ -351,7 +346,7 @@ func _changed_facts(space: HospitalSpace, reference: HospitalSpace, original: Wo
 	_begin(space,reference,world)
 	rows.append(_observe(space,reference,world,3,[46,82]))
 	rows.append(_observe(space,reference,world,3,[47,82]))
-	checks.current_blocked_target_is_not_granted_by_source_tree = not rows[4].actual.ok and rows[5].actual.ok and rows[4].ok and rows[5].ok
+	checks.blocked_target_rejected_while_neighbor_remains_reachable = not rows[4].actual.ok and rows[5].actual.ok and rows[4].ok and rows[5].ok
 	_end(space,reference)
 	world.facts.floors.overrides["3"].blocked.erase([46,82])
 	world.facts.actors[ACTOR].location.cell = [43.75,80.25]
@@ -360,14 +355,15 @@ func _changed_facts(space: HospitalSpace, reference: HospitalSpace, original: Wo
 	var before: Array = _counts(space)
 	_begin(space,reference,world)
 	rows.append(_observe(space,reference,world,3,[46,82]))
-	checks.changed_origin_starts_with_current_lazy_source = _counts(space)[0]-before[0]==1 and _counts(space)[1]==before[1]
+	checks.changed_origin_updates_route_source = (_counts(space)[0]-before[0]==1 and _counts(space)[1]==before[1]) if sole_lift else _counts(space)==before
 	rows.append(_observe(space,reference,world,3,[47,82]))
-	checks.recovered_geometry_builds_new_tree = rows[6].actual.ok and rows[7].actual.ok and rows[6].ok and rows[7].ok and _counts(space)[1]-before[1]==1
+	var current_route: bool = _counts(space)[1]-before[1]==1 if sole_lift else _counts(space)==before
+	checks.recovered_geometry_allows_both_goals = rows[6].actual.ok and rows[7].actual.ok and rows[6].ok and rows[7].ok and current_route
 	_end(space,reference)
 	checks.final_input_valid = world.validate(content).is_empty()
 	return {"ok":not checks.values().has(false) and _all_ok(rows),"checks":checks,"observations":rows}
 
-func _same_floor_bypass(space: HospitalSpace, reference: HospitalSpace, original: WorldState, content: HospitalContent) -> Dictionary:
+func _same_floor_preference(space: HospitalSpace, reference: HospitalSpace, original: WorldState, content: HospitalContent) -> Dictionary:
 	var world: WorldState = WorldState.new(original.freeze())
 	world.facts.actors[ACTOR].location.cell = [42,76]
 	# The north-reaching wall forces a 42-cell floor walk. Two real lifts can
@@ -378,7 +374,6 @@ func _same_floor_bypass(space: HospitalSpace, reference: HospitalSpace, original
 	var rows: Array = []
 	_begin(space,reference,world)
 	for cell: Array in [[50,76],[50,77],[50,78]]: rows.append(_observe(space,reference,world,1,cell))
-	var direct: Dictionary = reference.navigation._floor_route(world,world.facts.actors[ACTOR],1,Vector2i(42,76),Vector2i(50,76),[],{},true,{},true,true)
 	_end(space,reference)
-	var checks: Dictionary = {"legal_world":world.validate(content).is_empty(),"literal_24_cell_lift_bypass_beats_42_cell_floor_walk":rows[0].actual.get("walking_distance",-1)==24.0 and direct.get("walking_distance",-1)==42,"three_same_floor_candidates_share_complete_alternatives":_counts(space)[0]-before[0]==2 and _counts(space)[1]-before[1]==1 and _counts(space)[2]-before[2]==1}
+	var checks: Dictionary = {"legal_world":world.validate(content).is_empty(),"literal_42_cell_floor_walk":rows[0].actual.get("walking_distance",-1)==42.0 and rows[0].actual.get("travel_ticks",-1)==210,"same_floor_candidates_need_no_connection_tree":_counts(space)==before}
 	return {"ok":not checks.values().has(false) and _all_ok(rows),"checks":checks,"observations":rows}

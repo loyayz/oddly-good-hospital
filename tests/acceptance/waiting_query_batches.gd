@@ -35,30 +35,26 @@ class CountedSpace extends HospitalSpace:
 class CountedLife extends HospitalWaitingLife:
 	var condition_calls: int = 0
 	var actor_visits: int = 0
-	var index_actor_visits: int = 0
 	var quote_calls: int = 0
 	var quoted: Array = []
-	func _score_seat(world: WorldState, visit: Dictionary, facility_id: String, quote: Dictionary, observation: Dictionary, actor_index: Variant = null) -> Dictionary:
+	func _score_seat(world: WorldState, visit: Dictionary, facility_id: String, quote: Dictionary, observation: Dictionary) -> Dictionary:
 		quote_calls += 1
-		var result: Dictionary = super._score_seat(world,visit,facility_id,quote,observation,actor_index)
+		var result: Dictionary = super._score_seat(world,visit,facility_id,quote,observation)
 		quoted.append(result.duplicate(true))
 		return result
-	func _condition_actor_index(world: WorldState) -> Dictionary:
-		index_actor_visits += world.facts.actors.size()
-		return super._condition_actor_index(world)
-	func _condition_actors(world: WorldState, floor_id: int, cell: Array, actor_index: Variant) -> Array:
-		var result: Array = super._condition_actors(world,floor_id,cell,actor_index)
+	func _condition_actors(world: WorldState, floor_id: int, cell: Array) -> Array:
+		var result: Array = super._condition_actors(world,floor_id,cell)
 		actor_visits += result.size()
 		return result
-	func _conditions(world: WorldState, visit: Dictionary, facility: Dictionary, cell: Array, observation: Dictionary, actor_index: Variant = null) -> Dictionary:
+	func _conditions(world: WorldState, visit: Dictionary, facility: Dictionary, cell: Array, observation: Dictionary) -> Dictionary:
 		condition_calls += 1
 		(space as CountedSpace).condition_scope = true
-		var result: Dictionary = super._conditions(world,visit,facility,cell,observation,actor_index)
+		var result: Dictionary = super._conditions(world,visit,facility,cell,observation)
 		(space as CountedSpace).condition_scope = false
 		return result
 
 class FrozenLife extends CountedLife:
-	func _conditions(world: WorldState, visit: Dictionary, facility: Dictionary, cell: Array, observation: Dictionary, _actor_index: Variant = null) -> Dictionary:
+	func _conditions(world: WorldState, visit: Dictionary, facility: Dictionary, cell: Array, observation: Dictionary) -> Dictionary:
 		condition_calls += 1
 		actor_visits += world.facts.actors.size()
 		(space as CountedSpace).condition_scope = true
@@ -112,8 +108,8 @@ class FrozenLife extends CountedLife:
 			var relationship: Variant = world.facts.get("relationships",{}).get(":".join(pair),{})
 			if relationship is Dictionary and relationship.get("kind","")=="friend" and _original_idle_public_friend(world,actor): friendly = true
 		return {"quiet":float(observation.noise)<=0,"less_crowded":nearby<int(content.balance.patient_behavior.crowded_neighbors_min),"friendly_neighbor":friendly,
-			"calm_available":facility.definition_id=="FUR49" and float(visit.anger)>=float(content.balance.seat_choice.calm_minimum_anger) and not visit.get("chair_calm_claimed",false),
-			"noise_reduction":facility.definition_id=="FUR50" and float(observation.noise)>0,"clean_ground":bool(observation.clean),
+			"calm_available":facility.definition_id=="core:FUR49" and float(visit.anger)>=float(content.balance.seat_choice.calm_minimum_anger) and not visit.get("chair_calm_claimed",false),
+			"noise_reduction":facility.definition_id=="core:FUR50" and float(observation.noise)>0,"clean_ground":bool(observation.clean),
 			"decor_nearby":observation.get("decor_nearby",false),"casual_scene_nearby":observation.get("casual_scene_nearby",false)}
 
 	func _original_idle_public_friend(world: WorldState, actor: Dictionary) -> bool:
@@ -123,7 +119,7 @@ class FrozenLife extends CountedLife:
 			var ticket: Dictionary=world.facts.tickets.get(patient.get("ticket_id",""),{})
 			if not _waiting_ticket(world,patient) or int(ticket.get("called_tick",-1))>=0 or world.facts.preparations.has(patient.id) or world.facts.waiting_life.needs.has(patient.id): return false
 		for stay: Dictionary in world.facts.get("visitors",{}).get("stays",{}).values():
-			if stay.actor_id==actor.id and (not stay.phase in ["waiting","to_waiting"] or not stay.get("life_task",{}).is_empty()): return false
+			if stay.actor_id==actor.id and (stay.phase!="waiting" or not stay.life_task.is_empty()): return false
 		var point:=Vector2i(roundi(actor.location.cell[0]),roundi(actor.location.cell[1]))
 		return space.room_use.public_point(world,int(actor.location.floor_id),point)
 
@@ -159,7 +155,7 @@ func run_cases(database: HospitalContent) -> Dictionary:
 
 func _water_view_case() -> Dictionary:
 	var x: Dictionary = _fixture()
-	_facility(x,"water","FUR17",[42,75])
+	_facility(x,"water","core:FUR17",[42,75])
 	var visit: Dictionary = _visit(x,"water_observer",[38,79])
 	x.world.touch()
 	var service: HospitalWaitingLife = x.l
@@ -174,7 +170,7 @@ func _water_view_case() -> Dictionary:
 	x.space.end_route_query()
 	var readonly: bool = x.world.freeze()==before
 	var cell: Array = x.space.facility_layout(x.world,"water").patient_cell
-	x.world.facts.actors.new_water_user = {"id":"new_water_user","name":"饮水处来人","species_id":"S49","location":{"kind":"floor","floor_id":1,"cell":cell.duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
+	x.world.facts.actors.new_water_user = {"id":"new_water_user","name":"饮水处来人","species_id":"core:S49","location":{"kind":"floor","floor_id":1,"cell":cell.duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
 	# Dynamic facts can change between batches without a geometry revision.
 	x.space.begin_dynamic_route_query(x.world)
 	var blocked: Dictionary = service.facility_availability(x.world,visit.actor_id,"water")
@@ -185,25 +181,25 @@ func _water_view_case() -> Dictionary:
 
 func _input(kind: String) -> Dictionary:
 	var x: Dictionary = _fixture({"excluded_staff":"doctor"})
-	_facility(x,"seat_A","FUR06",[42,75])
-	_facility(x,"seat_B","FUR06",[48,75])
+	_facility(x,"seat_A","core:FUR06",[42,75])
+	_facility(x,"seat_B","core:FUR06",[48,75])
 	x.world.facts.facilities.seat_A.patient_cell = [42,76]
 	x.world.facts.facilities.seat_B.patient_cell = [48,76]
-	var visit: Dictionary = _visit(x,"choice",[38,79],"PP04")
+	var visit: Dictionary = _visit(x,"choice",[38,79],"core:PP04")
 	if kind=="large_body":
-		var binding: Dictionary = _content.definition("treatment_bindings","B_S08_D04_M04")
+		var binding: Dictionary = _content.definition("treatment_bindings","core:B_S08_D04_M04")
 		var actor: Dictionary = x.world.facts.actors[visit.actor_id]
 		actor.species_id = binding.species_id
 		actor.body_binding_id = binding.id
 		visit.binding_id = binding.id
 		visit.disease_id = binding.disease_id
-		visit.requested_plan_id = "P_"+str(binding.disease_id)+"_COMMON"
+		visit.requested_plan_id = "core:P_"+str(binding.disease_id).get_slice(":",1)+"_COMMON"
 	else:
-		# Deliberately reverse lexical IDs and cross bucket borders. Spatial
-		# selection must retain the source dictionary's visitation order.
+		# Reverse lexical IDs and cross bucket borders. Spatial selection must
+		# preserve the complete business result independently of candidate order.
 		for item: Array in [["z_neighbor",[44.0,76.0]],["a_neighbor",[41.5,78.0]],["m_neighbor",[40.0,77.0]]]:
 			var id: String = item[0]
-			x.world.facts.actors[id] = {"id":id,"name":id,"species_id":"S49","location":{"kind":"floor","floor_id":1,"cell":item[1].duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
+			x.world.facts.actors[id] = {"id":id,"name":id,"species_id":"core:S49","location":{"kind":"floor","floor_id":1,"cell":item[1].duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
 		var pair: Array = [visit.actor_id,"z_neighbor"]
 		pair.sort()
 		if not x.world.facts.has("relationships"): x.world.facts.relationships = {}
@@ -212,7 +208,7 @@ func _input(kind: String) -> Dictionary:
 			var extra: Array = [[41,76],[43,77],[40,76],[44,77],[40,78],[43,78]]
 			for index: int in extra.size():
 				var id: String = "crowd_"+str(index)
-				x.world.facts.actors[id] = {"id":id,"name":id,"species_id":"S49","location":{"kind":"floor","floor_id":1,"cell":extra[index].duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
+				x.world.facts.actors[id] = {"id":id,"name":id,"species_id":"core:S49","location":{"kind":"floor","floor_id":1,"cell":extra[index].duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
 		if kind=="wall":
 			x.world.facts.actors.z_neighbor.location.cell = [45.0,76.0]
 			x.world.facts.actors.a_neighbor.location.cell = [38.0,82.0]
@@ -244,7 +240,7 @@ func _bind_life(world: WorldState, original: bool) -> Dictionary:
 	return {"space":geometry,"life":life,"environment":environment}
 
 func metrics(bound: Dictionary) -> Dictionary:
-	return {"conditions":bound.life.condition_calls,"actor_records":bound.life.actor_visits,"index_build_actor_records":bound.life.index_actor_visits,"actor_records_total":bound.life.actor_visits+bound.life.index_actor_visits,"neighbor_routes":bound.space.condition_routes,"neighbor_route_us":bound.space.condition_route_us,"neighbor_route_trace":bound.space.condition_trace.duplicate(true),"facility_routes":bound.space.route_calls,"facility_route_us":bound.space.route_us,"full_quotes":bound.life.quote_calls}
+	return {"conditions":bound.life.condition_calls,"neighbor_actor_records":bound.life.actor_visits,"neighbor_routes":bound.space.condition_routes,"neighbor_route_us":bound.space.condition_route_us,"neighbor_route_trace":bound.space.condition_trace.duplicate(true),"facility_routes":bound.space.route_calls,"facility_route_us":bound.space.route_us,"full_quotes":bound.life.quote_calls}
 
 func compare(world: WorldState, visit_id: String) -> Dictionary:
 	var before: Dictionary = _bind_life(world,true)
@@ -268,7 +264,7 @@ func _release_bound(bound: Dictionary) -> void:
 
 func _reservation_case() -> Dictionary:
 	var x: Dictionary = _fixture()
-	_facility(x,"last_seat","FUR06",[42,75])
+	_facility(x,"last_seat","core:FUR06",[42,75])
 	_visit(x,"first",[38,79])
 	_visit(x,"second",[46,79])
 	x.world.touch()
@@ -291,7 +287,7 @@ func _reservation_case() -> Dictionary:
 
 func _empty_bound_case() -> Dictionary:
 	var x: Dictionary = _fixture()
-	_facility(x,"far_seat","FUR06",[42,75])
+	_facility(x,"far_seat","core:FUR06",[42,75])
 	x.world.facts.floors.overrides["1"].plots.append([1,1])
 	x.world.facts.floors.overrides["1"].plots.append([1,0])
 	var visit: Dictionary = _visit(x,"far",[42,13])

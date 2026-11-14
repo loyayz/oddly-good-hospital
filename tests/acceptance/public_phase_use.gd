@@ -10,50 +10,41 @@ class WaitingWorkProbe extends HospitalWaitingLife:
 		quotes += 1
 		quoted_facilities[facility_id] = int(quoted_facilities.get(facility_id,0))+1
 		return super._facility_quote_in_query(world,visit,facility_id)
-	func _score_seat(world: WorldState, visit: Dictionary, facility_id: String, quote: Dictionary, observation: Dictionary, actor_index: Variant = null) -> Dictionary:
+	func _score_seat(world: WorldState, visit: Dictionary, facility_id: String, quote: Dictionary, observation: Dictionary) -> Dictionary:
 		scores += 1
-		return super._score_seat(world,visit,facility_id,quote,observation,actor_index)
+		return super._score_seat(world,visit,facility_id,quote,observation)
 
 # A cold-current calculation reference: identical rules, with an explicit
 # forced physical index refresh at every regional choice.
 class FreshEntryAreas extends HospitalPublicAreas:
 	func _candidate_regions(_definitions: Array) -> Array:
 		return _regions
-	func select(world: WorldState, actor_id: String, definitions: Array, room_kinds: Array, purpose: String, members: Array = [], maximum_travel_ticks: int = 9223372036854775807, selected_entries: Dictionary = {}, current_floor_only: bool = false, excluded_rooms: Array = []) -> Dictionary:
-		space.begin_dynamic_route_query(world,true)
-		var result: Dictionary = super.select(world,actor_id,definitions,room_kinds,purpose,members,maximum_travel_ticks,selected_entries,current_floor_only,excluded_rooms)
+	func select(world: WorldState, actor_id: String, definitions: Array, room_kinds: Array, purpose: String, members: Array = [], maximum_travel_ticks: int = 9223372036854775807, selected_entries: Dictionary = {}, current_floor_only: bool = false, excluded_rooms: Array = [], failed_targets: Array = []) -> Dictionary:
+		space._indexed_revision = -1
+		space.begin_dynamic_route_query(world)
+		var result: Dictionary = super.select(world,actor_id,definitions,room_kinds,purpose,members,maximum_travel_ticks,selected_entries,current_floor_only,excluded_rooms,failed_targets)
 		space.end_route_query()
 		return result
 
 # Count real area searches without replacing geometry, selection or movement.
 class SeatAreaSearchProbe extends HospitalPublicAreas:
 	var searches: int = 0
-	func select(world: WorldState, actor_id: String, definitions: Array, room_kinds: Array, purpose: String, members: Array = [], maximum_travel_ticks: int = 9223372036854775807, selected_entries: Dictionary = {}, current_floor_only: bool = false, excluded_rooms: Array = []) -> Dictionary:
+	func select(world: WorldState, actor_id: String, definitions: Array, room_kinds: Array, purpose: String, members: Array = [], maximum_travel_ticks: int = 9223372036854775807, selected_entries: Dictionary = {}, current_floor_only: bool = false, excluded_rooms: Array = [], failed_targets: Array = []) -> Dictionary:
 		if purpose=="seat": searches += 1
-		return super.select(world,actor_id,definitions,room_kinds,purpose,members,maximum_travel_ticks,selected_entries,current_floor_only,excluded_rooms)
-
-class WaitSignatureProbe extends HospitalPublicAreas:
-	var signatures: int = 0
-	func _capture_wait_signature(world: WorldState, intent: Dictionary, definitions: Array, members: Array, extra: Dictionary, route_floors: Array, observed: Dictionary, collect_signature: bool = true) -> Array:
-		signatures += 1
-		return super._capture_wait_signature(world,intent,definitions,members,extra,route_floors,observed,collect_signature)
+		return super.select(world,actor_id,definitions,room_kinds,purpose,members,maximum_travel_ticks,selected_entries,current_floor_only,excluded_rooms,failed_targets)
 
 func _observe_waiting(x: Dictionary) -> WaitingWorkProbe:
 	var probe: WaitingWorkProbe = WaitingWorkProbe.new(_content,x.space)
 	probe.environment = x.e
-	probe.visitors = x.c.visitors
 	x.l = probe
 	x.p.waiting_life = probe
 	return probe
 
-func _occupied_west(observe_signatures: bool = false) -> Dictionary:
+func _occupied_west() -> Dictionary:
 	var x: Dictionary = _areas()
 	var holder: Dictionary = _visit(x,"holder",[36,70])
 	var waiter: Dictionary = _visit(x,"waiter",[37,70])
 	var held: bool = _seat_checkpoint(x,holder,"west_chair")
-	if observe_signatures:
-		x.signatures = WaitSignatureProbe.new(x.space)
-		x.space.public_areas = x.signatures
 	var probe: WaitingWorkProbe = _observe_waiting(x)
 	x.world.facts.sim_tick = 50
 	x.l.dispatch(x.world)
@@ -64,8 +55,7 @@ func _occupied_west(observe_signatures: bool = false) -> Dictionary:
 	return x
 
 func _case_69(t) -> void:
-	# Optional chairs use the original five-second behavior scan, not the
-	# failed-service dependency queue. Real bodies still own their occupied chair.
+	# An occupied chair becomes available only after its holder actually leaves.
 	var missing_area: Dictionary = _missing_seat_area_retry()
 	var x: Dictionary = _occupied_west()
 	var intent: Dictionary = x.world.facts.waiting_life.seats.get(x.waiter.id,{})
@@ -75,262 +65,52 @@ func _case_69(t) -> void:
 	_tick_waiting(x,49)
 	var between_scans: bool = x.probe.quotes==quotes and x.probe.scores==scores and not HospitalWaitingLife.is_seated(x.world,x.waiter.id)
 	_tick_waiting(x)
-	var rescanned: bool = x.probe.quotes>quotes and x.probe.scores==scores and intent.phase=="local_wait"
+	var no_rescan: bool = x.probe.quotes==quotes and x.probe.scores==scores and intent.phase=="local_wait"
 	var no_failed_queue: bool = not x.space.public_areas._wait_results.has(str(intent.id)) and not x.space.public_areas._wait_dependencies.waiters.has(str(intent.id))
 	var reaction: Dictionary = _standing_seat_reaction(x)
-	var standing_clocks: Dictionary = preload("res://tests/acceptance/department_cause_clocks.gd").new().run(x.world,x.waiter,x.p,true)
 	x.l.execute(x.world,"waiting_release_seat",{"visit_id":x.holder.id})
 	x.c.execute(x.world,"clinical_refer",{"visit_id":x.holder.id})
 	var release_move: String = x.space.request_move(x.world,x.holder.actor_id,1,[40,76])
 	var seated: bool = _until_seated(x,x.waiter)
 	var actual: bool = seated and intent.get("facility_id","")=="west_chair" and not x.space.overlaps_facility(x.world,x.holder.actor_id,"west_chair")
-	var data: Dictionary = {"anger_sources":{},"cause_clocks":{"no_compatible_seat":0}}
-	x.p._update_cause_clocks(x.world,x.waiter,data,{"value":50.0,"clean":true,"noise":0.0})
-	var cleared: bool = actual and not data.cause_clocks.has("no_compatible_seat")
-	var seated_clocks: Dictionary = preload("res://tests/acceptance/department_cause_clocks.gd").new().run(x.world,x.waiter,x.p,false)
-	cleared = cleared and standing_clocks.ok and seated_clocks.ok
-	reaction.cause_clock_boundaries = {"standing":standing_clocks,"seated":seated_clocks}
-	t.check("STAFF-69",missing_area.ok and x.held and arrived and between_scans and rescanned and no_failed_queue and reaction.ok and release_move.is_empty() and actual and cleared and x.l.validate(x.world).is_empty(),{"missing_area_retry":missing_area,"arrived_standing":arrived,"no_search_between_behavior_scans":between_scans,"occupied_area_rechecked_on_scan":rescanned,"no_failed_seat_subscription":no_failed_queue,"standing_reaction":reaction,"actual_holder_exit":release_move,"actually_seated_after_release":actual,"real_seating_clears_no_seat_clock":cleared,"intent":intent})
+	var seated_reaction: Dictionary = _standing_seat_reaction(x)
+	var seated_without_penalty: bool = seated_reaction.contribution==0.0
+	t.check("STAFF-69",missing_area.ok and x.held and arrived and between_scans and no_rescan and no_failed_queue and reaction.ok and release_move.is_empty() and actual and seated_without_penalty and x.l.validate(x.world).is_empty(),{"missing_area_retry":missing_area,"arrived_standing":arrived,"no_search_between_behavior_scans":between_scans,"occupied_area_stays_waiting":no_rescan,"no_failed_seat_subscription":no_failed_queue,"standing_reaction":reaction,"actual_holder_exit":release_move,"actually_seated_after_release":actual,"seated_without_no_seat_reaction":seated_without_penalty,"intent":intent})
 
 func _missing_seat_area_retry() -> Dictionary:
 	var x: Dictionary = _areas()
-	var probe: SeatAreaSearchProbe = SeatAreaSearchProbe.new(x.space)
-	x.space.public_areas = probe
 	var visit: Dictionary = _visit(x,"missing_area",[37,70])
-	var ticket: String = str(visit.ticket_id)
-	x.world.facts.sim_tick = 50
-	x.l.dispatch(x.world)
-	var origin: Dictionary = x.world.facts.actors[visit.actor_id].location.duplicate(true)
-	_tick_waiting(x)
-	var intent: Dictionary = x.world.facts.waiting_life.seats[visit.id]
-	var started: int = int(intent.started_tick)
-	var walking: bool = intent.phase=="local_travel" and x.world.facts.moves.has(visit.actor_id) and x.world.facts.actors[visit.actor_id].location!=origin and x.world.facts.adaptations.is_empty()
-	# Remove the last chairs after the real journey starts. No body is moved
-	# or chair claim fabricated to prepare the missing-area boundary.
 	for id: String in ["west_chair","east_chair"]: x.world.facts.facilities.erase(id)
 	x.world.touch()
-	var input_validation: String = x.world.validate(_content)
-	var searches: int = probe.searches
-	var previous_target: Dictionary = x.world.facts.moves[visit.actor_id].duplicate(true)
-	var kept_original_leg: bool = true
-	# Losing optional furniture does not cancel a still-reachable floor leg.
-	# The waiter only rediscovers the missing area after real arrival.
-	for _tick: int in 49:
-		if not x.world.facts.moves.has(visit.actor_id): break
-		kept_original_leg = kept_original_leg and probe.searches==searches and x.world.facts.moves[visit.actor_id].target_cell==previous_target.target_cell
-		_tick_waiting(x)
-	var arrived_original: bool = not x.world.facts.moves.has(visit.actor_id) and x.space.at(x.world,visit.actor_id,int(previous_target.target_floor),previous_target.target_cell)
-	_tick_waiting(x)
-	var failed_once: bool = probe.searches==searches+1 and not x.world.facts.moves.has(visit.actor_id) and intent.phase=="local_wait" and intent.area.is_empty() and intent.facility_id.is_empty() and int(intent.started_tick)==started
-	var standing_reason: bool = x.l.patient_summary(x.world,visit.id).get("reason","")=="附近没有可用候诊位"
-	var stopped: Dictionary = x.world.facts.actors[visit.actor_id].location.duplicate(true)
-	var retry_tick: int = (x.world.sim_tick/50+1)*50
-	_tick_waiting(x,retry_tick-x.world.sim_tick-1)
-	var non_scan_searches: int = probe.searches-searches
-	var no_spin: bool = non_scan_searches==1 and x.world.facts.actors[visit.actor_id].location==stopped and x.world.facts.adaptations.is_empty()
-	var called: Dictionary = _restore(x)
-	var clinical_ready: bool = called.l.call_patient(called.world,visit.id) and not called.world.facts.waiting_life.seats.has(visit.id) and called.world.facts.visits[visit.id].ticket_id==ticket
-	_tick_waiting(x)
-	var retried: bool = x.world.sim_tick==retry_tick and probe.searches==searches+2 and intent.phase=="local_wait" and intent.area.is_empty()
-	var before: Dictionary = x.world.freeze()
+	var probe := SeatAreaSearchProbe.new(x.space)
+	x.space.public_areas = probe
+	x.l.dispatch(x.world)
+	var first: bool = probe.searches==1 and x.world.facts.waiting_life.seats[visit.id].phase=="local_wait"
+	_tick_waiting(x,60)
+	var stayed: bool = probe.searches==1 and not HospitalWaitingLife.is_seated(x.world,visit.id)
 	x = _restore(x)
-	var restored: bool = x.world.freeze()==before
-	visit = x.world.facts.visits[visit.id]
-	intent = x.world.facts.waiting_life.seats[visit.id]
 	probe = SeatAreaSearchProbe.new(x.space)
 	x.space.public_areas = probe
-	_tick_waiting(x) # A restored standing intent does not scan early.
-	_facility(x,"restored_chair","FUR09",[50,68])
-	x.world.touch()
-	_tick_waiting(x,48)
-	var waits_for_scan: bool = probe.searches==0 and not x.world.facts.moves.has(visit.actor_id) and not HospitalWaitingLife.is_seated(x.world,visit.id)
-	_tick_waiting(x)
-	var resumed: bool = x.world.sim_tick==retry_tick+50 and probe.searches==1 and intent.area.get("facility_id","")=="restored_chair" and intent.facility_id.is_empty() and x.world.facts.moves.has(visit.actor_id) and x.world.facts.adaptations.is_empty() and int(intent.started_tick)==started
-	var seated: bool = _until_seated(x,visit)
-	var actual: bool = seated and intent.facility_id=="restored_chair" and x.space.at(x.world,visit.actor_id,1,x.space.facility_layout(x.world,"restored_chair").patient_cell) and visit.ticket_id==ticket and int(intent.started_tick)==started
-	var no_failed_queue: bool = not probe._wait_results.has(str(intent.id)) and not probe._wait_dependencies.waiters.has(str(intent.id))
-	var final_validation: String = x.world.validate(_content)
-	return {"ok":walking and kept_original_leg and arrived_original and input_validation.is_empty() and failed_once and standing_reason and no_spin and clinical_ready and retried and restored and waits_for_scan and resumed and actual and no_failed_queue and final_validation.is_empty(),"real_walk_before_chairs_removed":walking,"input_validation":input_validation,"old_reachable_leg_intact":kept_original_leg,"arrived_at_original_endpoint":arrived_original,"failed_reselection_after_arrival":failed_once,"standing_reason_not_false_travel":standing_reason,"clinical_call_does_not_wait_for_chair":clinical_ready,"area_searches_after_arrival_before_scan":non_scan_searches,"no_search_between_scans":no_spin,"retry_on_exact_scan_tick":retried,"retry_tick":retry_tick,"snapshot_restored":restored,"new_chair_waits_for_next_scan":waits_for_scan,"real_area_journey_resumed":resumed,"actually_seated_at_restored_chair":actual,"no_failed_seat_subscription":no_failed_queue,"final_validation":final_validation}
+	_tick_waiting(x,60)
+	var restored: bool = probe.searches==0 and x.world.facts.waiting_life.seats[visit.id].phase=="local_wait"
+	var called: bool = x.l.call_patient(x.world,visit.id) and not x.world.facts.waiting_life.seats.has(visit.id)
+	return {"ok":first and stayed and restored and called,"first_search":first,"no_rescan":stayed,"restored_wait":restored,"called":called}
 
 func _standing_seat_reaction(x: Dictionary) -> Dictionary:
-	# An explicit arithmetic boundary for the existing anger rule. It does not
-	# stand in for the real movement and seat acquisition exercised above.
-	var observation: Dictionary = {"value":50.0,"clean":true,"noise":0.0}
-	var cause: Dictionary = x.p._cause("no_compatible_seat")
-	var grace: int = ceili(float(cause.grace_seconds)/WorldState.TICK_SECONDS)
-	var before: WorldState = WorldState.new(x.world.freeze())
-	before.facts.sim_tick = grace-1
-	var at: WorldState = WorldState.new(x.world.freeze())
-	at.facts.sim_tick = grace
-	var before_data: Dictionary = {"anger_sources":{},"cause_clocks":{"no_compatible_seat":0}}
-	var at_data: Dictionary = before_data.duplicate(true)
-	x.p._sample_anger(before,before.facts.visits[x.waiter.id],before_data,observation)
-	x.p._sample_anger(at,at.facts.visits[x.waiter.id],at_data,observation)
-	var expected: float = float(cause.per_update)*float(_content.definition("patient_personalities",x.waiter.personality_id).anger_growth_multiplier)
-	var boundary: bool = float(before_data.anger_sources.get("no_compatible_seat",0.0))==0.0 and _near(float(at_data.anger_sources.get("no_compatible_seat",0.0)),expected)
-	var data: Dictionary = {"anger_sources":{},"cause_clocks":{}}
-	x.p._update_cause_clocks(x.world,x.waiter,data,observation)
-	return {"ok":boundary and data.cause_clocks.has("no_compatible_seat"),"standing_intent_keeps_no_seat_clock":data.cause_clocks.has("no_compatible_seat"),"grace_ticks":grace,"before_grace":before_data.anger_sources,"at_grace":at_data.anger_sources,"expected_no_seat_contribution":expected}
-
-func _occupied_seat_queue_dependencies() -> Dictionary:
-	var x: Dictionary = _occupied_west()
-	var later: Dictionary = _visit(x,"zz_later",[35,70])
-	x.l.dispatch(x.world)
-	var first: Dictionary = x.world.facts.waiting_life.seats[x.waiter.id]
-	var last: Dictionary = x.world.facts.waiting_life.seats[later.id]
-	var arrived: bool = x.held and first.phase=="local_wait" and last.phase=="local_wait" and first.arrived_tick==last.arrived_tick and str(first.id)<str(last.id)
-	var areas: HospitalPublicAreas = x.space.public_areas
-	var definitions: Array = x.l.PUBLIC_SEAT_DEFINITIONS
-	var reference: HospitalPublicAreas = preload("res://tests/acceptance/public_wait_dependency_queries.gd").ReferenceAreas.new(x.space)
-	var before: Dictionary = x.world.freeze()
-	var original_first: Array = reference._decision_signature(x.world,first,definitions,[],{},[1])
-	var original_last: Array = reference._decision_signature(x.world,last,definitions,[],{},[1])
-	var expected_first: Array = original_first.filter(func(row: Variant)->bool: return not (row is Array and row.size()==7 and row[0]==last.id))
-	var expected_last: Array = original_last.filter(func(row: Variant)->bool: return not (row is Array and row.size()==7 and row[0]==first.id))
-	var first_signature: Array = areas._decision_signature(x.world,first,definitions,[],{},[1]).duplicate(true)
-	var last_signature: Array = areas._decision_signature(x.world,last,definitions,[],{},[1]).duplicate(true)
-	var complete: bool = expected_first.size()==original_first.size()-1 and expected_last.size()==original_last.size()-1 and first_signature==expected_first and last_signature==expected_last
-	var readonly: bool = before==x.world.freeze()
-	var manual_later: CommandResult = x.l.execute(x.world,"waiting_select_seat",{"visit_id":later.id,"facility_id":"west_chair"})
-	x.l.dispatch(x.world)
-	first = x.world.facts.waiting_life.seats[x.waiter.id]
-	last = x.world.facts.waiting_life.seats[later.id]
-	var unchanged_first: bool = first_signature==areas._decision_signature(x.world,first,definitions,[],{},[1])
-	var manual_last_signature: Array = areas._decision_signature(x.world,last,definitions,[],{},[1]).duplicate(true)
-	var manual_first: CommandResult = x.l.execute(x.world,"waiting_select_seat",{"visit_id":x.waiter.id,"facility_id":"west_chair"})
-	x.l.dispatch(x.world)
-	first = x.world.facts.waiting_life.seats[x.waiter.id]
-	last = x.world.facts.waiting_life.seats[later.id]
-	var unchanged_last: bool = manual_last_signature==areas._decision_signature(x.world,last,definitions,[],{},[1])
-	# A new real, unoccupied candidate restores the complete original queue.
-	# This calculation grants neither claimant the new chair or a reservation.
-	_facility(x,"queue_free_chair","FUR09",[38,68])
-	x.world.touch()
-	before = x.world.freeze()
-	var restored: bool = areas._decision_signature(x.world,first,definitions,[],{},[1])==reference._decision_signature(x.world,first,definitions,[],{},[1]) and areas._decision_signature(x.world,last,definitions,[],{},[1])==reference._decision_signature(x.world,last,definitions,[],{},[1])
-	readonly = readonly and before==x.world.freeze()
-	var valid: bool = x.l.validate(x.world).is_empty() and x.world.validate(_content).is_empty()
-	return {"ok":arrived and complete and readonly and manual_later.accepted and unchanged_first and manual_first.accepted and unchanged_last and restored and valid,"same_tick_real_arrivals":arrived,"occupied_seats_omit_only_queue_rows":complete,"queries_readonly":readonly,"later_manual_command":manual_later.to_record(),"later_target_change_cannot_free_occupied_seat":unchanged_first,"earlier_manual_command":manual_first.to_record(),"earlier_target_change_cannot_free_occupied_seat":unchanged_last,"new_unoccupied_candidate_restores_complete_original_queue":restored,"legal_state":valid}
-
-func _first_wait_signatures() -> Dictionary:
-	# The holder actually acquired the chair, and dispatch actually failed the
-	# arrived waiter's selection before any remembered negative is inspected.
-	var x: Dictionary = _occupied_west(true)
-	var areas: WaitSignatureProbe = x.signatures
-	var intent: Dictionary = x.world.facts.waiting_life.seats[x.waiter.id]
-	var first: bool = x.held and intent.phase=="local_wait" and areas.signatures==1 and int(x.space.query_counts.get("public_wait_initial_rechecks",0))==1
-	var before: Dictionary = x.world.freeze()
-	var extra: Dictionary = {"anger":float(x.waiter.anger)>=float(_content.balance.seat_choice.calm_minimum_anger),"calm":x.waiter.get("chair_calm_claimed",false)}
-	var hit: bool = not areas.should_recheck(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS,[],extra) and areas.signatures==2 and before==x.world.freeze()
-	var other: WorldState = WorldState.new(x.world.freeze())
-	x.l.dispatch(other)
-	var switched: bool = other.facts.waiting_life.seats[x.waiter.id].phase=="local_wait" and areas.signatures==3 and int(x.space.query_counts.get("public_wait_initial_rechecks",0))==2
-	x.l.dispatch(x.world)
-	var restored: bool = intent.phase=="local_wait" and areas.signatures==4 and int(x.space.query_counts.get("public_wait_initial_rechecks",0))==3
-	return {"ok":first and hit and switched and restored,"first_attempt_only_records_failed_selection_signature":first,"remembered_negative_still_compares_live_signature":hit,"other_world_does_not_inherit_negative":switched,"returning_world_rebuilds_its_negative":restored}
-
-func _wait_value_snapshot() -> Dictionary:
-	var x: Dictionary = _occupied_west()
-	var intent: Dictionary = x.world.facts.waiting_life.seats[x.waiter.id]
-	var extra: Dictionary = {"nested":{"values":[1,2]},"flag":true}
-	var before: Dictionary = x.world.freeze()
-	x.space.public_areas.remember_wait(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS,[],extra)
-	var initial: bool = not x.space.public_areas.should_recheck(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS,[],extra)
-	extra["nested"]["values"][0] = 3
-	var changed: bool = x.space.public_areas.should_recheck(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS,[],extra)
-	extra["nested"]["values"][0] = 1
-	var unchanged: bool = not x.space.public_areas.should_recheck(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS,[],{"flag":true,"nested":{"values":[1,2]}})
-	return {"ok":x.held and initial and changed and unchanged and before==x.world.freeze(),"initial_hit":initial,"nested_input_change_rechecked":changed,"retained_snapshot_not_aliased":unchanged,"world_and_rng_unchanged":before==x.world.freeze()}
-
-func _complete_environment_samples() -> Dictionary:
-	return preload("res://tests/acceptance/public_environment_view.gd").new().run_case(_content)
-
-# This calculation boundary starts with a genuinely arrived negative result.
-# The main case then independently exercises real release and use. Live lift
-# queue and countdown changes cannot invalidate structural reachability, while
-# a changed allowed direction or installed stop can do so without a layout edit.
-func _connector_wait_basis() -> Dictionary:
-	var x: Dictionary = _occupied_west()
-	var plots: Array = HospitalSpace.floor_plots(x.world,1).duplicate(true)
-	x.world.facts.floors.completed_top_floor = {}
-	for plot: Array in plots: x.world.facts.floors.completed_top_floor[HospitalSpace.plot_key(plot)] = 2
-	x.world.facts.floors.height_intervals = [{"first":1,"last":2,"height_m":float(_content.balance.floors.clear_height_m)}]
-	x.world.facts.floors.overrides["2"] = {"plots":plots,"blocked":[],"doors":[],"paths":[]}
-	x.world.facts.connectors.lift = {"id":"lift","definition_id":"VC02","stops":[1,2],"cell":[58,84],"footprint":[4,4],"rotation":0,"anchor":[59,88],"repair_cell":[57,85],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"ticket_next":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
-	x.m.ensure(x.world)
-	x.world.touch()
-	x.l.dispatch(x.world)
-	var intent: Dictionary = x.world.facts.waiting_life.seats[x.waiter.id]
-	var basis: int = x.world.geometry_revision
-	var before: Dictionary = x.world.freeze()
-	x.space.public_areas.remember_wait(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS)
-	var unchanged: bool = not x.space.public_areas.should_recheck(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS)
-	var readonly: bool = before==x.world.freeze()
-	var lift: Dictionary = x.world.facts.connectors.lift
-	lift.phase = "empty_riding"
-	lift.from = 1
-	lift.to = 2
-	lift.remaining_ticks = 40
-	var normal_motion: bool = not x.space.public_areas.should_recheck(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS)
-	lift.remaining_ticks = 39
-	var queue_visit: Dictionary = _visit(x,"lift_queue",[59,88])
-	var request: String = x.space.request_move(x.world,queue_visit.actor_id,2,[59,88])
-	HospitalTransit.begin(x.space,x.world,x.world.facts.actors[queue_visit.actor_id],x.world.facts.moves[queue_visit.actor_id],{"kind":"connector","connector_id":"lift","from":1,"to":2})
-	# The public request must really walk to a queue slot; begin is not arrival.
-	var actual_queue: bool = false
-	for step: int in 150:
-		for line: Array in lift.get("landing_queues",{}).values():
-			for entry: Dictionary in line:
-				if entry.get("actor_id","")==queue_visit.actor_id:
-					actual_queue = int(entry.get("floor_id",-1))==1 and int(entry.get("direction",0))==1 and x.world.facts.actors[queue_visit.actor_id].location.kind=="floor"
-		if actual_queue: break
-		x.space.advance(x.world,x.world.present_actor_count())
-		x.world.facts.sim_tick += 1
-		x.world.touch()
-		x.space.finish_boundary(x.world)
-	var queue_only: bool = not x.space.public_areas.should_recheck(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS)
-	lift.phase = "idle"
-	lift.remaining_ticks = 0
-	lift.pending_failure = true
-	x.world.touch(false)
-	var direction_changed: bool = x.space.public_areas.should_recheck(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS)
-	x.space.public_areas.remember_wait(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS)
-	lift.pending_failure = false
-	lift.failed = false
-	x.world.touch(false)
-	var repaired: bool = x.space.public_areas.should_recheck(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS)
-	x.space.public_areas.remember_wait(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS)
-	var queue_cancelled: bool = x.space.cancel_ground_move(x.world,queue_visit.actor_id)
-	var cancelled_queue_only: bool = not x.space.public_areas.should_recheck(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS)
-	var before_stop_removal: Dictionary = x.space.route_cost(x.world,queue_visit.actor_id,2,[59,88])
-	lift.stops = [1]
-	x.world.touch(false)
-	var stops_changed: bool = x.space.public_areas.should_recheck(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS)
-	var after_stop_removal: Dictionary = x.space.route_cost(x.world,queue_visit.actor_id,2,[59,88])
-	lift.stops = [1,2]
-	x.world.touch(false)
-	var after_stop_restore: Dictionary = x.space.route_cost(x.world,queue_visit.actor_id,2,[59,88])
-	var live_topology: bool = before_stop_removal.ok and not after_stop_removal.ok and after_stop_removal.get("status","")=="unreachable" and after_stop_restore.ok
-	lift.stops = [1]
-	x.world.touch(false)
-	var no_layout_edit: bool = x.world.geometry_revision==basis
-	x.space.public_areas.remember_wait(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS)
-	# Floor 2 is now empty and has no installed connection to this waiting area.
-	# Its layout edit must not invalidate this floor's unchanged negative result.
-	x.world.facts.floors.overrides["2"].blocked.append([40,90])
-	x.world.touch()
-	var unrelated_floor: bool = not x.space.public_areas.should_recheck(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS)
-	x.space.public_areas.remember_wait(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS)
-	x.world.facts.floors.overrides["1"].blocked.append([42,75])
-	x.world.touch()
-	var local_geometry: bool = x.space.public_areas.should_recheck(x.world,intent,x.l.PUBLIC_SEAT_DEFINITIONS)
-	return {"ok":unchanged and readonly and normal_motion and request.is_empty() and actual_queue and queue_only and direction_changed and repaired and queue_cancelled and cancelled_queue_only and stops_changed and no_layout_edit and unrelated_floor and local_geometry and live_topology,"unchanged_negative_hit":unchanged,"cache_queries_readonly":readonly,"normal_phase_and_countdown_hit":normal_motion,"real_arrived_direction_queue":actual_queue,"queue_only_hit":queue_only,"lowering_direction_rechecked":direction_changed,"repair_without_geometry_rechecked":repaired,"queue_cancelled_before_stop_removal":queue_cancelled,"queue_cancellation_only_hit":cancelled_queue_only,"installed_stop_rechecked":stops_changed,"connection_changes_without_geometry_revision":no_layout_edit,"unconnected_empty_floor_edit_hit":unrelated_floor,"current_area_geometry_rechecked":local_geometry,"hot_topology_observes_stop_remove_and_restore":live_topology,"route_before_removal":before_stop_removal,"route_after_removal":after_stop_removal,"route_after_restore":after_stop_restore}
+	var world: WorldState = WorldState.new(x.world.freeze())
+	var visit: Dictionary = world.facts.visits[x.waiter.id]
+	visit.anger = 20.0
+	world.facts.tickets[visit.ticket_id].waited_ticks = 0
+	x.p._apply_patient_sample(world,visit,{"value":50.0,"clean":true,"noise":0.0})
+	var expected: float = 0.6*float(_content.definition("patient_personalities",visit.personality_id).anger_growth_multiplier)
+	var contribution: float = maxf(0.0,float(visit.anger)-20.0)
+	return {"ok":_near(contribution,expected),"contribution":contribution,"expected":expected}
 
 func _case_70(t) -> void:
 	var manual_recreation: Dictionary = _manual_recreation_batch()
 	var outside_recreation: Dictionary = _manual_recreation_batch(true)
 	var x: Dictionary = _areas()
-	_facility(x,"west_second","FUR09",[39,68])
+	_facility(x,"west_second","core:FUR09",[39,68])
 	x.world.touch()
 	var visit: Dictionary = _visit(x,"chosen",[38,69])
 	var probe: WaitingWorkProbe = _observe_waiting(x)
@@ -360,7 +140,7 @@ func _case_70(t) -> void:
 
 func _manual_recreation_batch(outside: bool = false) -> Dictionary:
 	var x: Dictionary = _areas({"first":"doctor","second":"nurse"})
-	_facility(x,"specified_game","RC03",[36,71],"west")
+	_facility(x,"specified_game","core:RC03",[36,71],"west")
 	x.world.touch()
 	_position(x,"first",[51,75] if outside else [38,75])
 	_position(x,"second",[53,76] if outside else [40,76])
@@ -372,16 +152,18 @@ func _manual_recreation_batch(outside: bool = false) -> Dictionary:
 	var request: CommandResult = x.w.execute(x.world,"staff_recreation",{"staff_ids":["first","second"],"facility_id":"specified_game"})
 	var queries: int = int(x.space.query_counts.routes)-before
 	var no_early_use: bool = x.world.facts.staff_life.reservations.is_empty() and x.world.facts.staff.first.recreation_count==0 and x.world.facts.staff.second.recreation_count==0
+	var moving_to_service: bool = _reach_life_phase(x,"first","local_travel")
+	var head_sent_to_service: bool = moving_to_service and x.space.public_areas.is_service_head(x.world,x.world.facts.staff.first.life_task,"specified_game")
 	var started: bool = _reach_life_phase(x,"first","recreation")
 	var together: bool = started and x.world.facts.staff.second.life_task.phase=="recreation" and x.world.facts.staff.first.life_task.facility_id=="specified_game" and x.world.facts.staff.second.life_task.facility_id=="specified_game" and x.world.facts.staff.first.recreation_count==1 and x.world.facts.staff.second.recreation_count==1
-	return {"ok":request.accepted and queries==2 and no_early_use and together,"request":request.to_record(),"two_members_one_initial_route_each":queries==2,"initial_route_queries":queries,"no_remote_occupancy_or_counts":no_early_use,"all_members_actually_started_specified_equipment":together,"first_actor":x.world.facts.actors.first.duplicate(true),"second_actor":x.world.facts.actors.second.duplicate(true),"remaining_movements":x.world.facts.moves.duplicate(true)}
+	return {"ok":request.accepted and head_sent_to_service and no_early_use and together,"request":request.to_record(),"initial_route_queries":queries,"only_queue_head_sent_to_service":head_sent_to_service,"no_remote_occupancy_or_counts":no_early_use,"all_members_actually_started_specified_equipment":together,"first_actor":x.world.facts.actors.first.duplicate(true),"second_actor":x.world.facts.actors.second.duplicate(true),"remaining_movements":x.world.facts.moves.duplicate(true)}
 
 func _case_71(t) -> void:
 	var observations: Array = []
 	for purpose: String in ["rest","recreation"]:
 		var x: Dictionary = _areas({"a_earlier":"doctor","z_later":"nurse"})
-		_facility(x,"a_choice","FUR52" if purpose=="rest" else "RC01",[36,71],"west")
-		_facility(x,"b_choice","FUR52" if purpose=="rest" else "RC01",[39,70],"west")
+		_facility(x,"a_choice","core:FUR52" if purpose=="rest" else "core:RC01",[36,71],"west")
+		_facility(x,"b_choice","core:FUR52" if purpose=="rest" else "core:RC01",[39,70],"west")
 		x.world.touch()
 		_position(x,"a_earlier",[37,73])
 		# Both prefer A before queue eligibility; B remains independently usable.
@@ -392,19 +174,29 @@ func _case_71(t) -> void:
 			staff.stress_milli = 50000
 		var accepted: bool = true
 		if purpose=="rest": x.w._begin(x.world,"a_earlier","rest")
-		else: accepted = x.w.execute(x.world,"staff_recreation",{"staff_id":"a_earlier","facility_id":"a_choice"}).accepted
+		else:
+			x.world.facts.staff.z_later.stress_milli=0
+			accepted=x.w.execute(x.world,"staff_recreation",{"staff_id":"a_earlier","facility_id":"a_choice"}).accepted
+			_reach_life_phase(x,"a_earlier","local_travel")
+			x.world.facts.staff.z_later.stress_milli=50000
 		var first: Dictionary = x.world.facts.staff.a_earlier.life_task
 		var first_target: String = str(first.get("facility_id",""))
 		var first_en_route: bool = first.get("phase","")=="local_travel" and not first_target.is_empty() and x.world.facts.moves.has("a_earlier")
 		var same_area: bool = "b_choice" in x.space.public_areas.region(x.world,first.get("area",{})).get("facilities",[])
 		x.world.facts.sim_tick += 1
 		if purpose=="rest": x.w._begin(x.world,"z_later","rest")
-		else: accepted = accepted and x.w.execute(x.world,"staff_recreation",{"staff_id":"z_later"}).accepted
+		else:
+			for tick: int in 240:
+				if x.world.facts.staff.z_later.life_task.has("queue_facility_id"): break
+				x.w.dispatch(x.world)
+				_life_ticks(x,1,true)
 		var second: Dictionary = x.world.facts.staff.z_later.life_task
-		var other_target: String = str(second.get("facility_id",""))
-		var parallel: bool = second.get("phase","")=="local_travel" and not other_target.is_empty() and other_target!=first_target and x.world.facts.moves.has("z_later") and x.world.facts.staff_life.reservations.is_empty()
+		var other_target: String = str(second.get("queue_facility_id" if purpose=="recreation" else "facility_id",""))
+		var parallel: bool = not other_target.is_empty() and other_target!=first_target and x.world.facts.moves.has("z_later")
+		if purpose=="rest": parallel=parallel and x.world.facts.staff_life.reservations.is_empty()
 		var working: bool = _reach_life_phase(x,"z_later","rest" if purpose=="rest" else "recreation")
 		var actual: bool = working and x.world.facts.staff.z_later.life_task.facility_id==other_target and x.world.facts.staff_life.reservations.has(other_target)
+		if purpose=="recreation": actual=actual and x.world.facts.staff_life.reservations.has(first_target)
 		var people: Dictionary = {}
 		for id: String in ["a_earlier","z_later"]:
 			var actor: Dictionary = x.world.facts.actors[id]
@@ -415,8 +207,7 @@ func _case_71(t) -> void:
 			if not movement.is_empty(): pending.path = movement.get("path",[]).slice(maxi(0,int(movement.get("cursor",0))),maxi(0,int(movement.get("cursor",0)))+6)
 			people[id] = {"location":actor.location.duplicate(true),"body":x.space.body(actor),"posture":actor.get("posture",""),"life_task":x.world.facts.staff[id].life_task.duplicate(true),"reason":x.world.facts.staff[id].life_reason,"movement":pending,"failure":x.space.movement_failure(x.world,id)}
 		var current_fit: Dictionary = x.space.facility_quote(x.world,other_target,"z_later") if not other_target.is_empty() else {}
-		var current_turn: bool = not other_target.is_empty() and x.space.public_areas.turn(x.world,second,other_target)
-		observations.append({"purpose":purpose,"accepted":accepted,"earlier_walks_to_one_target":first_en_route,"first_target":first_target,"other_target_is_in_first_area":same_area,"later_walks_to_another_target":parallel,"other_target":other_target,"actually_started_other_facility":actual,"tick":x.world.sim_tick,"people":people,"current_fit":current_fit,"current_turn":current_turn,"adaptations":x.world.facts.adaptations.duplicate(true),"reservations":x.world.facts.staff_life.reservations.duplicate(true)})
+		observations.append({"purpose":purpose,"accepted":accepted,"earlier_walks_to_one_target":first_en_route,"first_target":first_target,"other_target_is_in_first_area":same_area,"later_walks_to_another_target":parallel,"other_target":other_target,"actually_started_other_facility":actual,"tick":x.world.sim_tick,"people":people,"current_fit":current_fit,"adaptations":x.world.facts.adaptations.duplicate(true),"reservations":x.world.facts.staff_life.reservations.duplicate(true)})
 	t.check("STAFF-71",observations.all(func(row: Dictionary)->bool: return row.accepted and row.earlier_walks_to_one_target and row.other_target_is_in_first_area and row.later_walks_to_another_target and row.actually_started_other_facility),{"independent_available_targets":observations})
 
 func _case_72(t) -> void:
@@ -425,7 +216,7 @@ func _case_72(t) -> void:
 	var started: int = int(intent.get("started_tick",-1))
 	# A real new staff-only room makes the old chair unavailable to the
 	# patient while its current occupant still owns physical egress.
-	HospitalFactory._add_room(x.world,{"id":"west","type":"rest","anchor":[34,66],"size":[10,12],"door":{"definition_id":"DR04","offset":3}},_content)
+	HospitalFactory._add_room(x.world,{"id":"west","type":"core:rest","anchor":[34,66],"size":[10,12],"door":{"definition_id":"core:DR04","offset":3}},_content)
 	x.world.facts.facilities.west_chair.room_id = "west"
 	x.world.touch()
 	x.l.dispatch(x.world)
@@ -435,7 +226,7 @@ func _case_72(t) -> void:
 	y.world.touch()
 	var visit: Dictionary = _visit(y,"expired_route",[38,90])
 	y.world.facts.sim_tick = 1800
-	y.l._begin_need(y.world,visit)
+	y.l._begin_need(y.world,visit,"toilet")
 	var need: Dictionary = y.world.facts.waiting_life.needs.get(visit.id,{})
 	var original: int = int(need.get("started_tick",-1))
 	var requested: bool = y.world.facts.moves.has(visit.actor_id) and y.world.facts.actors[visit.actor_id].location.kind=="floor"
@@ -458,16 +249,16 @@ func _case_72(t) -> void:
 # fixture. The descending-only fault supplies an independent one-way example.
 func _case_73(t) -> void:
 	var x: Dictionary = _fixture({"owner":"doctor"})
-	var dorm: String = _room(x,"dormitory")
-	_facility(x,"personal_bed","SE04",[39,71],dorm)
+	var dorm: String = _room(x,"core:dormitory")
+	_facility(x,"personal_bed","core:SE04",[39,71],dorm)
 	var plots: Array = HospitalSpace.floor_plots(x.world,1).duplicate(true)
 	x.world.facts.floors.completed_top_floor = {}
 	for plot: Array in plots: x.world.facts.floors.completed_top_floor[HospitalSpace.plot_key(plot)] = 2
-	x.world.facts.floors.height_intervals = [{"first":1,"last":2,"height_m":float(_content.balance.floors.clear_height_m)}]
+
 	x.world.facts.floors.overrides["2"] = {"plots":plots,"blocked":[],"doors":[],"paths":[]}
 	var origin: Array = [40,90]
 	x.world.facts.actors.owner.location = {"kind":"floor","floor_id":2,"cell":origin.duplicate(),"height_m":0.0}
-	x.world.facts.connectors.lift = {"id":"lift","definition_id":"VC02","first_floor":1,"last_floor":2,"cell":[58,84],"footprint":[4,4],"rotation":0,"anchor":[59,88],"repair_cell":[57,85],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"ticket_next":0,"condition":100.0,"failed":true,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
+	_add_lift_fixture(x.world,true)
 	x.world.touch()
 	var target: Array = x.space.facility_layout(x.world,"personal_bed").patient_cell
 	var source: Dictionary = x.world.freeze()
@@ -480,6 +271,7 @@ func _case_73(t) -> void:
 	x.w.ensure(x.world)
 	var refused: bool = x.w.personal_beds.bed_for(x.world,"owner").is_empty() and x.world.facts.staff_life.personal_beds.is_empty()
 	x.world.facts.connectors.lift.failed = false
+	x.world.fact_record_changed("facility_availability","lift")
 	x.world.touch(false)
 	x.w.ensure(x.world)
 	var assigned: bool = x.w.personal_beds.bed_for(x.world,"owner")=="personal_bed"
@@ -493,24 +285,29 @@ func _case_74(t) -> void:
 	for place: String in ["door","connector"]:
 		var x: Dictionary = _toilet_areas()
 		var start: Array = []
+		var connector_id: String = ""
 		if place=="door":
 			for door: Dictionary in x.world.facts.floors.overrides["1"].doors:
 				if door.room_id=="west": start = door.cell.duplicate()
 		else:
-			start = [59,88]
-			x.world.facts.connectors.lift = {"id":"lift","definition_id":"VC02","first_floor":1,"last_floor":1,"cell":[58,84],"footprint":[4,4],"rotation":0,"anchor":start.duplicate(),"repair_cell":[57,85],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"ticket_next":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
+			var lift: CommandResult=HospitalConnectors.new(_content,x.space).execute(x.world,"connector_build",{"definition_id":"core:VC03","floor_id":1,"cell":[54,81]})
+			if not lift.accepted:
+				observations.append({"place":place,"unsafe_initial_location":false,"build":lift.to_record()})
+				continue
+			connector_id = str(lift.changed_ids[0])
+			start = x.world.facts.connectors[connector_id].anchor.duplicate()
 		x.world.touch()
 		# Connectors are maintained equipment. Build the complete legal input
 		# before saving rather than making restore supply missing defaults.
-		var connector_before: Dictionary = x.world.facts.connectors.get("lift",{}).duplicate(true)
+		var connector_before: Dictionary = x.world.facts.connectors.get(connector_id,{}).duplicate(true)
 		x.m.ensure(x.world)
 		var normalized_fields: Array = []
-		for field: String in x.world.facts.connectors.get("lift",{}):
+		for field: String in x.world.facts.connectors.get(connector_id,{}):
 			if not connector_before.has(field): normalized_fields.append(field)
 		var visit: Dictionary = _visit(x,"unsafe_"+place,start)
 		x.world.facts.sim_tick = 1800
 		var unsafe: bool = not start.is_empty() and not x.space.public_areas.safe_wait(x.world,visit.actor_id,1,start)
-		x.l._begin_need(x.world,visit)
+		x.l._begin_need(x.world,visit,"toilet")
 		var need: Dictionary = x.world.facts.waiting_life.needs.get(visit.id,{})
 		var original_start: int = int(need.get("started_tick",-1))
 		var initial_trip: bool = x.world.facts.moves.has(visit.actor_id)
@@ -569,10 +366,10 @@ func _case_75(t) -> void:
 	var observations: Array = []
 	for variant: String in ["ordinary","fractional","nearest_body_occupied","only_far_point_free"]:
 		var x: Dictionary = _fixture()
-		var room: String = _room(x,"rest")
+		var room: String = _room(x,"core:rest")
 		# A legal three-by-two device has more than 32 possible standing
 		# candidates even with the new radius-three scope.
-		_facility(x,"entry_device","RC03",[42,76],room)
+		_facility(x,"entry_device","core:RC03",[42,76],room)
 		x.world.touch()
 		var visit: Dictionary = _visit(x,"entry_subject",[42.35,86.35] if variant=="fractional" else [42,86])
 		var area: Dictionary = x.space.public_areas.for_facility(x.world,"entry_device")
@@ -663,11 +460,12 @@ func _scan_index_batch() -> Dictionary:
 	var second: Dictionary = _visit(x,"batch_second",[53,90])
 	x.world.facts.sim_tick = 50
 	x.space._ensure_actor_index(x.world)
-	# A legal input can be prepared after the previous index boundary without
-	# changing its revision. The first real scan must still refresh it.
-	x.world.facts.actors[second.actor_id].location.cell = [52.25,90]
-	var stale: bool = x.space._actor_index.rectangle(second.actor_id)!=x.space.body_rectangle(x.world.facts.actors[second.actor_id])
+	# Replace the complete valid facts at the same revision. The first real
+	# scan takes ownership of the new bodies, then shares that index.
 	var source: Dictionary = x.world.freeze()
+	source.actors[second.actor_id].location.cell = [52.25,90]
+	x.world.facts = source
+	var stale: bool = x.space._actor_index.rectangle(second.actor_id)!=x.space.body_rectangle(x.world.facts.actors[second.actor_id])
 	var cold: Dictionary = _bind(WorldState.new(source.duplicate(true)))
 	cold.space.public_areas = FreshEntryAreas.new(cold.space)
 	var before_builds: int = int(x.space.query_counts.actor_index_builds)

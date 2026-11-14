@@ -12,11 +12,11 @@ func _run() -> void:
 	var sim: HospitalSimulation=suite._fixture()
 	var furniture: Array[Rect2]=[]
 	for item: Array in [["upper",[38,69]],["lower",[38,71]],["back",[37,70]]]:
-		HospitalFactory._add_facility(sim.world,{"id":item[0],"definition_id":"FUR05","anchor":item[1],"size":[2,1],"room_id":null},content)
+		HospitalFactory._add_facility(sim.world,{"id":item[0],"definition_id":"core:FUR05","anchor":item[1],"size":[2,1],"room_id":null},content)
 		furniture.append(Rect2(Vector2(item[1][0],item[1][1]),Vector2(2,1)))
 	sim.world.touch()
-	suite._add_actor(sim,"a","S49",[39.4,70])
-	suite._add_actor(sim,"b","S49",[40,70])
+	suite._add_actor(sim,"a","core:S49",[39.4,70])
+	suite._add_actor(sim,"b","core:S49",[40,70])
 	var initial_validation: String=sim.world.validate(content)
 	var requests: Array=[sim.space.request_move(sim.world,"a",1,[43,70]),sim.space.request_move(sim.world,"b",1,[39,70])]
 	var result: Dictionary=_walk(suite,sim,furniture,true)

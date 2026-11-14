@@ -31,10 +31,10 @@ class LiftFamily extends "res://tests/acceptance/inpatient_family.gd":
 			upper.id=str(door.id)+"_upper"
 			doors.append(upper)
 			door.room_id=old_room.id
-		world.facts.floors.height_intervals=[{"first":1,"last":2,"height_m":float(_content.balance.floors.clear_height_m)}]
+
 		world.facts.floors.completed_top_floor={HospitalSpace.plot_key([1,2]):2}
 		world.facts.floors.overrides["2"]={"plots":[[1,2]],"blocked":[],"wall_edges":BuildGeometry.room_walls(room).duplicate(true),"doors":doors,"paths":[]}
-		world.facts.connectors["clin_lift"]={"id":"clin_lift","definition_id":"VC03","first_floor":1,"last_floor":2,"cell":[56,65],"footprint":[7,7],"rotation":0,"anchor":[56,72],"repair_cell":[63,65],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
+		world.facts.connectors["clin_lift"]={"id":"clin_lift","definition_id":"core:VC03","first_floor":1,"last_floor":2,"cell":[56,65],"footprint":[7,7],"rotation":0,"anchor":[56,72],"repair_cell":[63,65],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
 		var actors: Array=[]
 		for actor: Dictionary in world.facts.actors.values():
 			if actor.location.kind!="floor" or int(actor.location.floor_id)!=1:continue
@@ -76,7 +76,7 @@ class LiftFamily extends "res://tests/acceptance/inpatient_family.gd":
 		var c: Dictionary=_copy_facts(initial,"visit_00000006")
 		declarations.append({"initial_hospital_extension":"declare completed adjacent ground and 2F plot [2,2]; no actor/body/move changes","scope":"independent clinical coverage, not mixed160 performance"})
 		if c.is_empty():return {"ok":false,"failures":_case_failures}
-		var built:CommandResult=_command(c,"connector_build",{"definition_id":"VC03","floor_id":1,"cell":[68,68],"rotation":0})
+		var built:CommandResult=_command(c,"connector_build",{"definition_id":"core:VC03","floor_id":1,"cell":[68,68],"rotation":0})
 		if not built.accepted:return {"ok":false,"built":built.to_record()}
 		var lift_id:String=str(built.changed_ids[0])
 		var extended:CommandResult=_command(c,"connector_extend",{"connection_id":lift_id,"floor_id":2})

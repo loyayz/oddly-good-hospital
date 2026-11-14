@@ -16,7 +16,7 @@ class ReacquireGraph extends GraphProbe:
 
 func run_case(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._transit_fixture()
-	suite._add_actor(sim,ACTOR,"S49",[44,80])
+	suite._add_actor(sim,ACTOR,"core:S49",[44,80])
 	var actual: HospitalSpace = HospitalSpace.new(suite.content)
 	var reference: HospitalSpace = HospitalSpace.new(suite.content)
 	var actual_cache: GraphProbe = GraphProbe.new()

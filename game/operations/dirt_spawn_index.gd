@@ -1,7 +1,7 @@
 extends RefCounted
 
 # Rebuildable current-state lookups, never saved. Only the active world's
-# layout is retained, with at most eight sparse floor views and no cell grid.
+# layout is retained, with one occupancy bit per cell on each queried floor.
 # Geometry edits use the building owner's existing revision boundary.
 var _layout: Dictionary = {}
 var _dirt: Dictionary = {}
@@ -13,35 +13,39 @@ func layout(world: WorldState, space: HospitalSpace, floor_id: int) -> Dictionar
 		_layout = {"world":weakref(world),"revision":world.geometry_revision,"facilities":facilities,"count":facilities.size(),"overrides":overrides,"empty_floor":{},"floors":{}}
 	var floor_data: Dictionary = overrides.get(str(floor_id),_layout.empty_floor)
 	var view: Dictionary = _layout.floors.get(floor_id,{})
-	if view.is_empty() or not is_same(view.floor_data,floor_data):
-		view = {"floor_data":floor_data,"points":{},"index":BodyIndex.new()}
+	var bin_definition: String = space.content.balance.cleanup.bin_definition_id
+	if view.is_empty() or not is_same(view.floor_data,floor_data) or view.bin_definition!=bin_definition:
+		view = {"floor_data":floor_data,"points":{},"occupied":BitMap.new(),"bins":{},"bin_definition":bin_definition}
+		view.occupied.create(Vector2i(FloorNavigation.SIDE,FloorNavigation.SIDE))
 		for cell: Array in floor_data.get("blocked",[]): view.points[_point(cell)] = true
 		for door: Dictionary in floor_data.get("doors",[]): view.points[_point(door.cell)] = true
-		for id: String in facilities:
-			_count(space,"facility_visits")
+		var floor_ids: Array = world.facility_ids_on_floor(floor_id)
+		_count(space,"facility_visits",floor_ids.size())
+		for id: String in floor_ids:
 			var facility: Dictionary = facilities[id]
-			if int(facility.get("floor_id",-1))!=floor_id or facility.get("location","floor")=="inventory": continue
-			var rect: Rect2 = Rect2(_point(facility.cell),_point(facility.get("footprint",[1,1])))
-			view.index.update(id,floor_id,rect)
+			if facility.get("location","floor")=="inventory": continue
+			var cell := Vector2i(int(facility.cell[0]),int(facility.cell[1]))
+			var size: Array = facility.get("footprint",[1,1])
+			view.occupied.set_bit_rect(Rect2i(cell,Vector2i(int(size[0]),int(size[1]))),true)
+			if facility.definition_id==bin_definition:
+				# Floor IDs are sorted. Bins at one anchor share reachability.
+				var row: Dictionary = view.bins.get_or_add(cell.y,{})
+				row.get_or_add(cell.x,id)
 			# SE01's current/frozen nurse determines its live operating region.
 			# Keep that projection out of this stable built-layout index.
-			if facility.definition_id!="SE01":
-				for cell: Array in facility.get("operator_cells",[]): view.points[_point(cell)] = true
+			if facility.definition_id!="core:SE01":
+				for operator_cell: Array in facility.get("operator_cells",[]): view.points[_point(operator_cell)] = true
 			for field: String in ["patient_cell","repair_cell"]:
 				if not facility.get(field,[]).is_empty(): view.points[_point(facility[field])] = true
 		_count(space,"layout_builds")
-	# Insertion order is LRU. No historical layouts or rejected candidates are
-	# retained; each native record represents one live facility rectangle.
-	_layout.floors.erase(floor_id)
-	_layout.floors[floor_id] = view
-	if _layout.floors.size()>8: _layout.floors.erase(_layout.floors.keys()[0])
+		_layout.floors[floor_id] = view
 	return view
 
 func dirt(world: WorldState, space: HospitalSpace) -> Dictionary:
 	if not _dirt_current(world):
 		_dirt = {"world":weakref(world),"revision":world.geometry_revision,"records":world.facts.environment.dirt,"count":world.facts.environment.dirt.size(),"sources":{},"bins":{},"points":{},"plots":{}}
+		_count(space,"dirt_visits",world.facts.environment.dirt.size())
 		for patch: Dictionary in world.facts.environment.dirt.values():
-			_count(space,"dirt_visits")
 			_add(patch)
 		_count(space,"dirt_builds")
 	return _dirt
@@ -101,6 +105,6 @@ func plot_key(cell: Array) -> String:
 func _point(cell: Array) -> Vector2:
 	return Vector2(float(cell[0]),float(cell[1]))
 
-func _count(space: HospitalSpace, name: String) -> void:
+func _count(space: HospitalSpace, name: String, visits: int = 1) -> void:
 	var key: String = "dirt_spawn_"+name
-	space.query_counts[key] = int(space.query_counts.get(key,0))+1
+	space.query_counts[key] = int(space.query_counts.get(key,0))+visits

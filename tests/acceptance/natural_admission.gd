@@ -17,11 +17,11 @@ func run(t) -> void:
 func _natural_diagnosis(t) -> void:
 	var c: Dictionary = _context()
 	c.sim.clinic.experience = c.sim.services.experience
-	for id: String in c.world.facility_ids("M09"):
+	for id: String in c.world.facility_ids("core:M09"):
 		c.world.facts.facilities[id].failed = true
 	c.world.touch()
 	var before: Dictionary = c.world.freeze()
-	var ready: Dictionary = c.sim.clinic.arrival_readiness(c.world,"B_S13_D09_M09")
+	var ready: Dictionary = c.sim.clinic.arrival_readiness(c.world,"core:B_S13_D09_M09")
 	var readonly: bool = before==c.world.freeze()
 	_seed_stream(c.world,"treatment",false,true,4000,9200)
 	var arrived: bool = _arrive(c)
@@ -32,7 +32,7 @@ func _natural_diagnosis(t) -> void:
 	var waiting: bool = _visit(c).get("phase","")=="wait_outpatient" and _visit(c).get("ticket_id","")==ticket_id
 	t.check("NAT-01",ready.ok and readonly and diagnosed and waiting and c.world.facts.attempts.is_empty() and int(c.started.get("gp",0))==1,{"ready":ready,"readonly":readonly,"diagnosis":diagnosis,"waiting":waiting,"state":_state(c)})
 	# Repair is an actual state change; resumed care must not redo the GP.
-	for id: String in c.world.facility_ids("M09"):
+	for id: String in c.world.facility_ids("core:M09"):
 		c.world.facts.facilities[id].failed = false
 	c.world.touch()
 	_seed_stream(c.world,"treatment",true,true,9200,9800)
@@ -111,32 +111,32 @@ func _no_doctor_wait(t) -> void:
 class CountedClinic extends HospitalClinic:
 	var physical_pairs: int = 0
 	var readiness_queries: int = 0
-	func arrival_readiness(world: WorldState, binding_id: String, complex_case: bool = false, explain: bool = true) -> Dictionary:
+	func _arrival_case_readiness(world: WorldState, binding: Dictionary) -> Dictionary:
 		readiness_queries += 1
-		return super.arrival_readiness(world,binding_id,complex_case,explain)
-	func _service_pair_reachable(world: WorldState, visit: Dictionary, facility_id: String, staff_id: String, base_layout: Dictionary, physical: Dictionary = {}) -> bool:
+		return super._arrival_case_readiness(world,binding)
+	func _service_candidate_ready(world: WorldState, visit: Dictionary, facility_id: String, staff_id: String, base_layout: Dictionary) -> bool:
 		physical_pairs += 1
-		return super._service_pair_reachable(world,visit,facility_id,staff_id,base_layout,physical)
+		return super._service_candidate_ready(world,visit,facility_id,staff_id,base_layout)
 
 func _low_probability(t) -> void:
 	var c: Dictionary = _context(false,true)
-	var arrived: bool = _arrive(c,"B_S22_D14_M14","P_D14_COMMON")
+	var arrived: bool = _arrive(c,"core:B_S22_D14_M14","core:P_D14_COMMON")
 	if not arrived:
 		t.check("NAT-08",false,_state(c))
 		return
 	_visit(c).complex = true
 	var clinic: CountedClinic = CountedClinic.new(_content,c.sim.space)
 	var before: Dictionary = c.world.freeze()
-	var low: Dictionary = clinic.plan_quote(c.world,c.visit_id,"P_D14_COMMON",{"structural_only":true,"ignore_supplies":true})
+	var low: Dictionary = clinic.plan_quote(c.world,c.visit_id,"core:P_D14_COMMON",{"structural_only":true,"ignore_supplies":true})
 	var readonly: bool = before==c.world.freeze()
-	var below_floor: bool = clinic._outpatient_probability(c.world,_visit(c),c.world.facts.staff[c.doctors[1]],c.world.facts.facilities.zombie_machine,_content.definition("treatment_protocols","TP_COMMON"))<0.75
+	var below_floor: bool = clinic._outpatient_probability(c.world,_visit(c),c.world.facts.staff[c.doctors[1]],c.world.facts.facilities.zombie_machine,_content.definition("treatment_protocols","core:TP_COMMON"))<0.75
 	var low_calls: int = clinic.physical_pairs
 	c.world.facts.staff[c.doctors[1]].abilities.treatment = 5
 	c.world.facts.facilities.zombie_machine.grade = 2
 	_visit(c).complex = false
 	c.world.touch()
 	clinic.physical_pairs = 0
-	var repaired: Dictionary = clinic.plan_quote(c.world,c.visit_id,"P_D14_COMMON",{"structural_only":true,"ignore_supplies":true})
+	var repaired: Dictionary = clinic.plan_quote(c.world,c.visit_id,"core:P_D14_COMMON",{"structural_only":true,"ignore_supplies":true})
 	t.check("NAT-08",not low.ok and readonly and below_floor and low_calls==0 and repaired.ok and clinic.physical_pairs>0,{"low":low,"low_physical_pairs":low_calls,"repaired":repaired,"repaired_physical_pairs":clinic.physical_pairs,"initial_quote_readonly":readonly,"qualified_doctor_below_floor":below_floor})
 
 func _natural_opportunity(t) -> void:
@@ -154,7 +154,7 @@ func _natural_opportunity(t) -> void:
 			c.arrivals.execute(c.world,"tutorial_set_enabled",{"enabled":true})
 			var wanted: String = ""
 			for step: Dictionary in _content.catalog.onboarding_steps:
-				if step.get("patient_seed") is Dictionary and step.patient_seed.get("disease_id","")=="D09": wanted = step.id
+				if step.get("patient_seed") is Dictionary and step.patient_seed.get("disease_id","")=="core:D09": wanted = step.id
 			for id: String in c.world.facts.hospital_meta.tutorial_flags.requests:
 				c.world.facts.hospital_meta.tutorial_flags.requests[id].state = "pending" if id==wanted else "skipped"
 		var observer: CountedClinic = CountedClinic.new(_content,c.space)
@@ -172,16 +172,16 @@ func _complex_variants(t) -> void:
 	var c: Dictionary = _context()
 	var arrivals: HospitalArrivalService = c.sim.services.arrivals
 	var before: Dictionary = c.world.freeze()
-	var ordinary: Array = arrivals._arrival_variants(c.world,"D09")
+	var ordinary: bool = arrivals._arrival_can_be_complex(c.world,"core:D09")
 	var readonly: bool = before==c.world.freeze()
-	c.world.facts.research.append("R34")
-	var expanded: Array = arrivals._arrival_variants(c.world,"D09")
+	c.world.facts.research.append("core:R34")
+	var expanded: bool = arrivals._arrival_can_be_complex(c.world,"core:D09")
 	var non_surgical: String = ""
 	for disease: Dictionary in _content.catalog.diseases:
-		if _content.definition("treatment_plans","P_"+str(disease.id)+"_SURGERY").is_empty():
+		if _content.definition("treatment_plans","core:P_"+str(disease.id).get_slice(":",1)+"_SURGERY").is_empty():
 			non_surgical = disease.id
 			break
-	t.check("NAT-10",ordinary==[false] and readonly and expanded==[false,true] and not non_surgical.is_empty() and arrivals._arrival_variants(c.world,non_surgical)==[false],{"initial":ordinary,"unlocked":expanded,"non_surgical":non_surgical,"readonly":readonly})
+	t.check("NAT-10",not ordinary and readonly and expanded and not non_surgical.is_empty() and not arrivals._arrival_can_be_complex(c.world,non_surgical),{"initial":ordinary,"unlocked":expanded,"non_surgical":non_surgical,"readonly":readonly})
 
 func _surgery_policy(t) -> void:
 	for source: String in ["doctor","director"]:
@@ -194,18 +194,18 @@ func _surgery_policy(t) -> void:
 		# preparation, resource promise or Attempt has begun. Only invalidation is tested.
 		var visit: Dictionary = _visit(c)
 		visit.diagnosis = preload("res://tests/acceptance/clinical_input.gd").diagnosed(c.doctors[0],"gp_station")
-		visit.plan_decision = {"plan_id":"P_D09_SURGERY","source":source,"doctor_id":c.doctors[0],"revision":1,"probability_bp":9600,"expected_team":["clin_surgeon","clin_anesthesia","clin_or_nurse"]}
+		visit.plan_decision = {"plan_id":"core:P_D09_SURGERY","source":source,"doctor_id":c.doctors[0],"revision":1,"probability_bp":9600,"expected_team":["clin_surgeon","clin_anesthesia","clin_or_nurse"]}
 		c.sim.clinic._queue(c.world,visit,"surgery")
 		var ticket: Dictionary = c.world.facts.tickets[visit.ticket_id]
 		var ticket_id: String = str(ticket.id)
 		ticket.waited_ticks = 17
-		while "R34" in c.world.facts.research: c.world.facts.research.erase("R34")
+		while "core:R34" in c.world.facts.research: c.world.facts.research.erase("core:R34")
 		c.world.touch()
 		var units: int = int(c.world.facts.inventory.units)
 		var before_validation: String = c.world.validate(_content)
 		c.sim.clinic._prepare_surgery(c.world,visit,ticket)
 		var after_validation: String = c.world.validate(_content)
-		var reviewed: bool = visit.phase in ["wait_outpatient","wait_plan"] and visit.plan_decision.get("plan_id","")!="P_D09_SURGERY" if source=="doctor" else visit.phase=="wait_surgery" and not str(visit.plan_decision.get("pending_reason","")).is_empty()
+		var reviewed: bool = visit.phase in ["wait_outpatient","wait_plan"] and visit.plan_decision.get("plan_id","")!="core:P_D09_SURGERY" if source=="doctor" else visit.phase=="wait_surgery" and not str(visit.plan_decision.get("pending_reason","")).is_empty()
 		t.check("NAT-11-"+source,before_validation.is_empty() and after_validation.is_empty() and reviewed and visit.ticket_id==ticket_id and int(ticket.waited_ticks)==17 and c.world.facts.attempts.is_empty() and c.world.facts.preparations.is_empty() and int(c.world.facts.inventory.units)==units,{"source":source,"reviewed":reviewed,"before_validation":before_validation,"after_validation":after_validation,"ticket":ticket,"decision":visit.plan_decision,"phase":visit.phase,"waiting_reason":visit.waiting_reason})
 
 func _mixed_treatment_pool(t) -> void:
@@ -214,10 +214,10 @@ func _mixed_treatment_pool(t) -> void:
 	# First doctor can consult but cannot treat this C-profile plan. Both
 	# clinicians are in the same actual treatment pool, so dispatch must skip
 	# the unqualified first candidate rather than wait forever on that person.
-	c.world.facts.staff[c.doctors[0]].schedule[0].pools = ["diagnosis","T01","T05"]
+	c.world.facts.staff[c.doctors[0]].schedule[0].pools = ["diagnosis","core:T01","core:T05"]
 	c.world.touch()
 	_seed_stream(c.world,"treatment",true,true,7400,9800)
-	var arrived: bool = _arrive(c,"B_S22_D14_M14","P_D14_COMMON")
+	var arrived: bool = _arrive(c,"core:B_S22_D14_M14","core:P_D14_COMMON")
 	var treatment: bool = arrived and await _until(t,c,func()->bool: return _visit(c).get("phase","")=="outpatient",2200)
 	var actual: Dictionary = _session(c,"outpatient").duplicate(true)
 	var departed: bool = treatment and await _until(t,c,func()->bool: return _visit(c).get("phase","")=="departed",1600)

@@ -4,11 +4,8 @@ extends RefCounted
 # dispatch/movement/work phases. Never set a completion, arrival or contribution.
 class ObservedSpace extends HospitalSpace:
 	var calls: int = 0
-	var moving_calls: int = 0
 	func route_cost(world: WorldState, actor_id: String, floor_id: int, target: Array, members: Array = [], offsets: Dictionary = {}, ignore_people: bool = false, route_filter: Dictionary = {}) -> Dictionary:
 		calls += 1
-		var move: Dictionary = world.facts.moves.get(actor_id,{})
-		if move.get("target_floor",-1)==floor_id and move.get("target_cell",[])==target: moving_calls += 1
 		return super.route_cost(world,actor_id,floor_id,target,members,offsets,ignore_people,route_filter)
 
 func maintenance(suite) -> Dictionary:
@@ -27,6 +24,16 @@ func _maintenance_trip(suite, interrupt_route: bool) -> Dictionary:
 	var job: Dictionary = f.w.facts.maintenance.jobs[f.w.facts.facilities.ops_machine.maintenance_order_id]
 	var input_validation: String = f.w.validate(suite._content)
 	var cash: int = HospitalLedger.balance(f.w)
+	var admission_wait: bool = true
+	if interrupt_route:
+		var cell: Array = space.facility_layout(f.w,"ops_machine").repair_cell.duplicate()
+		f.w.facts.floors.overrides["1"].blocked.append(cell)
+		f.w.touch()
+		var valid_block: bool = f.w.validate(suite._content).is_empty()
+		f.s.services.maintenance.dispatch(f.w)
+		admission_wait = valid_block and job.worker_id.is_empty() and not job.started and HospitalLedger.balance(f.w)==cash
+		f.w.facts.floors.overrides["1"].blocked.erase(cell)
+		f.w.touch()
 	suite._work_tick(f,"maintenance")
 	var worker: String = job.worker_id
 	var sent: bool = not worker.is_empty() and f.w.facts.moves.has(worker) and not job.started and HospitalLedger.balance(f.w)==cash
@@ -45,13 +52,13 @@ func _maintenance_trip(suite, interrupt_route: bool) -> Dictionary:
 		if job.phase=="completed": break
 	var validation: String = f.w.validate(suite._content)
 	var receipt: Dictionary = f.w.facts.maintenance.receipts.get(str(job.id)+":repair_completed",{})
-	var ok: bool = input_validation.is_empty() and validation.is_empty() and f.errors.is_empty() and sent and retained and job.phase=="completed" and job.completed_milli==30000 and job.paid_parts==40 and cash-HospitalLedger.balance(f.w)==40 and receipt.get("standard_work_milli")==30000 and f.w.facts.maintenance.receipts.size()==1 and space.moving_calls==0
-	return {"ok":ok,"input_validation":input_validation,"final_validation":validation,"sent_before_work_or_payment":sent,"blocked_trip_preserved":retained,"route_cost_calls":space.calls,"route_cost_calls_during_same_move":space.moving_calls,"job":job.duplicate(true),"paid":cash-HospitalLedger.balance(f.w),"receipt":receipt,"errors":f.errors}
+	var ok: bool = input_validation.is_empty() and validation.is_empty() and f.errors.is_empty() and admission_wait and sent and retained and job.phase=="completed" and job.completed_milli==30000 and job.paid_parts==40 and cash-HospitalLedger.balance(f.w)==40 and receipt.get("standard_work_milli")==30000 and f.w.facts.maintenance.receipts.size()==1 and space.calls==0
+	return {"ok":ok,"input_validation":input_validation,"final_validation":validation,"blocked_admission_preserved":admission_wait,"sent_before_work_or_payment":sent,"blocked_trip_preserved":retained,"route_cost_calls":space.calls,"job":job.duplicate(true),"paid":cash-HospitalLedger.balance(f.w),"receipt":receipt,"errors":f.errors}
 
 func tools(suite) -> Dictionary:
 	var f: Dictionary = suite._new("Each decorator chooses a reachable tool")
-	suite._place(f,"a_unreachable_tool","SE02",[36,74])
-	suite._place(f,"z_reachable_tool","SE02",[46,80])
+	suite._place(f,"a_unreachable_tool","core:SE02",[36,74])
+	suite._place(f,"z_reachable_tool","core:SE02",[46,80])
 	for x: int in range(34,40):
 		f.w.facts.floors.overrides["1"].blocked.append([x,72])
 		f.w.facts.floors.overrides["1"].blocked.append([x,77])
@@ -60,7 +67,7 @@ func tools(suite) -> Dictionary:
 		f.w.facts.floors.overrides["1"].blocked.append([39,y])
 	f.w.touch()
 	var cash: int = HospitalLedger.balance(f.w)
-	var ordered: CommandResult = suite._command(f,"renovation_order",{"material_id":"MAT01","floor_id":1,"units":[{"cell":[43,83]}],"allow_waiting":true})
+	var ordered: CommandResult = suite._command(f,"renovation_order",{"material_id":"core:MAT01","floor_id":1,"units":[{"cell":[43,83]}],"allow_waiting":true})
 	if not ordered.accepted: return {"ok":false,"details":{"reason":ordered.reason,"errors":f.errors}}
 	var unit: Dictionary = f.w.facts.environment.orders[ordered.changed_ids[0]].units[0]
 	suite._work_tick(f,"environment")
@@ -89,7 +96,7 @@ func tools(suite) -> Dictionary:
 func remodel(suite) -> Dictionary:
 	var f: Dictionary = suite._new("Only unfinished renovation cells block remodel")
 	suite._construction_tools(f)
-	var ordered: CommandResult = suite._command(f,"renovation_order",{"material_id":"MAT01","floor_id":1,"units":[{"cell":[42,80]},{"cell":[44,80]},{"cell":[46,80]}],"allow_waiting":true})
+	var ordered: CommandResult = suite._command(f,"renovation_order",{"material_id":"core:MAT01","floor_id":1,"units":[{"cell":[42,80]},{"cell":[44,80]},{"cell":[46,80]}],"allow_waiting":true})
 	if not ordered.accepted: return {"ok":false,"details":{"reason":ordered.reason,"errors":f.errors}}
 	var id: String = ordered.changed_ids[0]
 	var order: Dictionary = f.w.facts.environment.orders[id]
@@ -132,10 +139,10 @@ func _cleanup_trip(suite, start: Array, interrupt_contact: bool, unrelated_corne
 	for y: int in range(64,96): f.w.facts.floors.overrides["1"].blocked.append([44 if interrupt_contact or unrelated_corner else 43,y])
 	if unrelated_corner: f.w.facts.floors.overrides["1"].blocked.append([43,82])
 	f.w.touch()
-	var id: String = f.s.services.environment.spawn_dirt(f.w,"CL01","body_edge_incident","body_edge_spill",1,target)
+	var id: String = f.s.services.environment.spawn_dirt(f.w,"core:CL01","body_edge_incident","body_edge_spill",1,target)
 	suite._staff(f,"large_cleaner","cleaner",start)
 	var actor: Dictionary = f.w.facts.actors.large_cleaner
-	actor.species_id = "S53"
+	actor.species_id = "core:S53"
 	f.w.touch()
 	f.s.space.sync_actor(f.w,actor.id)
 	var input_validation: String = f.w.validate(suite._content)
@@ -178,13 +185,13 @@ func _cleanup_trip(suite, start: Array, interrupt_contact: bool, unrelated_corne
 
 func _cleanup_closed_room(suite, start: Array, target: Array) -> Dictionary:
 	var f: Dictionary = suite._new("Tools cannot clean through a wall or closed doorway")
-	var built: CommandResult = suite._command(f,"build_room",{"id":"closed_room","room_type_id":"gp","floor_id":1,"origin":[43,78],"size":[4,4],"door":{"definition_id":"DR01","edge":"south","offset":2}})
+	var built: CommandResult = suite._command(f,"build_room",{"id":"closed_room","room_type_id":"core:gp","floor_id":1,"origin":[43,78],"size":[4,4],"door":{"definition_id":"core:DR01","edge":"south","offset":2}})
 	# The doorway is legal for its base body but cannot unfold to the three
 	# cells this worker needs without crossing the room corner.
-	var id: String = f.s.services.environment.spawn_dirt(f.w,"CL01","closed_room_incident","closed_room_spill",1,target)
+	var id: String = f.s.services.environment.spawn_dirt(f.w,"core:CL01","closed_room_incident","closed_room_spill",1,target)
 	suite._staff(f,"large_cleaner","cleaner",start)
 	var actor: Dictionary = f.w.facts.actors.large_cleaner
-	actor.species_id = "S53"
+	actor.species_id = "core:S53"
 	f.w.touch()
 	f.s.space.sync_actor(f.w,actor.id)
 	var validation: String = f.w.validate(suite._content)

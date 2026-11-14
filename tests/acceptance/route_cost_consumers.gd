@@ -64,7 +64,7 @@ func _compare(sim: HospitalSimulation, actor_id: String, floor_id: int, cell: Ar
 
 func _route_contract(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
-	suite._add_actor(sim,"cost_subject","S49",[40,84])
+	suite._add_actor(sim,"cost_subject","core:S49",[40,84])
 	# Four orthogonal cells at the specified 2 cells/s and 0.1 s per tick.
 	var straight: Dictionary = _compare(sim,"cost_subject",1,[44,84],true,4,20)
 	var stationary: Dictionary = _compare(sim,"cost_subject",1,[40,84],true,0,0)
@@ -88,23 +88,31 @@ func _route_contract(suite: RefCounted) -> Dictionary:
 func _group_contract(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._transit_fixture()
 	# Legal input boundary: an already-assembled northbound queue is at the
-	# real VC02 portal. Quoting must neither move it nor create a live journey.
-	suite._add_actor(sim,"cost_primary","S49",[36,76])
-	suite._add_actor(sim,"cost_partner","S49",[36,78])
-	suite._add_actor(sim,"cost_giant","S59",[49,84])
-	# The two-member portal uses 8 cells boarding and 3 cells alighting.
-	# At the leader's 2 cells/s these consume 40 and 15 ticks, with 10 riding
-	# ticks. The exit is [36,78], followed by 4 cells / 20 ticks to the goal.
-	var group: Dictionary = _compare(sim,"cost_primary",2,[36,82],true,4,85,["cost_primary","cost_partner"],{})
-	var request: String = sim.space.request_group_move(sim.world,"cost_primary",["cost_primary","cost_partner"],{},2,[36,82])
-	var active: Dictionary = _compare(sim,"cost_primary",2,[36,82],true,4,85,["cost_primary","cost_partner"],{})
-	var incompatible: Dictionary = _compare(sim,"cost_giant",2,[49,84],false)
+	# real lift portal. Quoting must neither move it nor create a live journey.
+	suite._add_actor(sim,"cost_primary","core:S49",[36,76])
+	suite._add_actor(sim,"cost_partner","core:S49",[36,78])
+	# The leader clears the door at y=76 by the two-cell member spacing
+	# plus the three-cell lane. From y=81 the last cell costs five ticks.
+	# VC03 quotes 15 boarding, 10 riding and 15 alighting ticks.
+	var group: Dictionary = _compare(sim,"cost_primary",2,[36,82],true,1,45,["cost_primary","cost_partner"],{})
+	var request: String = sim.space.request_group_move(sim.world,"cost_primary",["cost_primary","cost_partner"],2,[36,82])
+	var active: Dictionary = _compare(sim,"cost_primary",2,[36,82],true,1,45,["cost_primary","cost_partner"],{})
 	sim.dispose()
-	return {"ok":group.ok and request.is_empty() and active.ok and incompatible.ok,"complete_group":group,"request_error":request,"active_group":active,"incompatible_body":incompatible}
+	var stairwell: HospitalSimulation = suite._fixture()
+	suite._history_height(stairwell,2)
+	var built: CommandResult = suite._command(stairwell,"connector_build",{"definition_id":"core:VC01","floor_id":1,"cell":[36,72]})
+	suite._add_actor(stairwell,"cost_wide","core:S59",[49,84])
+	suite._add_actor(stairwell,"cost_small","core:S49",[44,84])
+	var target: Array = [49,84]
+	var small: Dictionary = stairwell.space.route(stairwell.world,"cost_small",2,target)
+	var incompatible: Dictionary = _compare(stairwell,"cost_wide",2,target,false)
+	var width_boundary: bool = built.accepted and small.get("ok",false) and incompatible.ok
+	stairwell.dispose()
+	return {"ok":group.ok and request.is_empty() and active.ok and width_boundary,"complete_group":group,"request_error":request,"active_group":active,"stairs_built":built.accepted,"small_body_stair_route":small.get("ok",false),"incompatible_body":incompatible}
 
 func _hot_seat_quote(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
-	var built: CommandResult = suite._command(sim,"build_facility",{"id":"cost_seat","definition_id":"FUR06","floor_id":1,"cell":[44,84]})
+	var built: CommandResult = suite._command(sim,"build_facility",{"id":"cost_seat","definition_id":"core:FUR06","floor_id":1,"cell":[44,84]})
 	if not built.accepted:
 		sim.dispose()
 		return {"ok":false,"build":built.to_record()}
@@ -149,8 +157,8 @@ func _hot_seat_quote(suite: RefCounted) -> Dictionary:
 
 func _staff_projection_index(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._fixture()
-	HospitalFactory._add_room(sim.world,{"id":"cost_staff_room","type":"dormitory","anchor":[34,66],"size":[12,12],"door":{"definition_id":"DR01","offset":4}},suite.content)
-	HospitalFactory._add_facility(sim.world,{"id":"cost_staff_bed","definition_id":"SE04","anchor":[39,69],"size":[1,2],"room_id":"cost_staff_room"},suite.content)
+	HospitalFactory._add_room(sim.world,{"id":"cost_staff_room","type":"core:dormitory","anchor":[34,66],"size":[12,12],"door":{"definition_id":"core:DR01","offset":4}},suite.content)
+	HospitalFactory._add_facility(sim.world,{"id":"cost_staff_bed","definition_id":"core:SE04","anchor":[39,69],"size":[1,2],"room_id":"cost_staff_room"},suite.content)
 	suite._add_staff(sim,"cost_sleep_user","doctor",[44,82])
 	# Rebind the complete raw input through the standard initialization boundary
 	# before installing query observers or taking their read-only baseline.

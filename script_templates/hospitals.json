@@ -1,0 +1,72 @@
+[
+  {
+    "id": "hospital-80",
+    "present": 80,
+    "staff": 32,
+    "patients": 48,
+    "floors": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "rooms": 64,
+    "lifts": 2,
+    "sha256": "38a165aa7ac714bc3e1a2b18d92ee1b07a97b864f5122fcaff283158ebc6dce9",
+    "name": "社区综合院"
+  },
+  {
+    "id": "hospital-160",
+    "present": 160,
+    "staff": 32,
+    "patients": 128,
+    "floors": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "rooms": 64,
+    "lifts": 2,
+    "sha256": "675628c68e4273d7c1b9f0eb5b5768ee0abfbeda47805ccedc91364ce79237dc",
+    "name": "分层换乘院"
+  },
+  {
+    "id": "hospital-320",
+    "present": 320,
+    "staff": 64,
+    "patients": 256,
+    "floors": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "rooms": 128,
+    "lifts": 4,
+    "sha256": "78f02c9689954434eaee7161e30896c17ade06b38bd2789ff7f1605f2026763a",
+    "name": "双区门诊院"
+  },
+  {
+    "id": "hospital-480",
+    "present": 480,
+    "staff": 96,
+    "patients": 384,
+    "floors": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "rooms": 192,
+    "lifts": 6,
+    "sha256": "37603487ac911ed526daddd20a782b0ee046c1ab44c66f868a82b621ab7f5957",
+    "name": "八层联合院"
+  }
+]

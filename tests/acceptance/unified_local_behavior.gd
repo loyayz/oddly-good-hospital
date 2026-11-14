@@ -25,7 +25,7 @@ func _tick(suite: RefCounted, sim: HospitalSimulation, ids: Array) -> String:
 
 func _stationary(suite: RefCounted, release: bool, fixed: bool=false) -> Dictionary:
  var sim: HospitalSimulation=suite._fixture()
- suite._add_actor(sim,"walker","S49",[35,70])
+ suite._add_actor(sim,"walker","core:S49",[35,70])
  var request: String=sim.space.request_move(sim.world,"walker",1,[45,70])
  suite._movement_tick(sim)
  var sequence: int=int(sim.world.facts.moves.walker.request_sequence)
@@ -36,7 +36,7 @@ func _stationary(suite: RefCounted, release: bool, fixed: bool=false) -> Diction
   sim.services.wellbeing.ensure(sim.world)
   sim.services.finance.ensure(sim.world)
   sim.world.facts.staff.blocker.active_job_id="floor_desk:protected"
- else:suite._add_actor(sim,"blocker","S49",[40,70])
+ else:suite._add_actor(sim,"blocker","core:S49",[40,70])
  var departed: bool=false;var rejoin: Array=[];var errors: Array=[];var original: bool=true;var release_sent: bool=false;var release_error: String="";var choices: Array=[];var samples: Dictionary={}
  for tick: int in 180:
   var error: String=_tick(suite,sim,["walker","blocker"])
@@ -66,17 +66,17 @@ func _stationary(suite: RefCounted, release: bool, fixed: bool=false) -> Diction
 func _backward(suite: RefCounted, no_history: bool, sealed: bool, crossing_release: bool=false) -> Dictionary:
  var sim: HospitalSimulation=suite._fixture()
  var start: Array=[39.4,70] if no_history else [35,70]
- suite._add_actor(sim,"walker","S49",start)
+ suite._add_actor(sim,"walker","core:S49",start)
  var request: String=sim.space.request_move(sim.world,"walker",1,[45,70])
  suite._movement_tick(sim)
  # Declare blockers only after the original route exists. No tested movement
  # or completed retreat is fabricated by this input boundary.
- suite._add_actor(sim,"front","S49",[40.2 if no_history else 40.0,70])
- suite._add_actor(sim,"left","S49",[39.6 if no_history else 39.4,69.3])
- suite._add_actor(sim,"right","S49",[39.6 if no_history else 39.4,70.7])
+ suite._add_actor(sim,"front","core:S49",[40.2 if no_history else 40.0,70])
+ suite._add_actor(sim,"left","core:S49",[39.6 if no_history else 39.4,69.3])
+ suite._add_actor(sim,"right","core:S49",[39.6 if no_history else 39.4,70.7])
  var ids: Array=["walker","front","left","right"]
  if sealed:
-  suite._add_actor(sim,"rear","S49",[39.0,70]);ids.append("rear")
+  suite._add_actor(sim,"rear","core:S49",[39.0,70]);ids.append("rear")
  var expected_goals:Dictionary={"walker":[45,70]};var expected_sequences:Dictionary={"walker":sim.world.facts.moves.walker.request_sequence};var orders_kept:bool=true;var release_errors:Array=[]
  var errors: Array=[];var back_seen: bool=false;var actual_back: bool=false;var released: bool=false;var before_back: float=0;var restored: Dictionary={};var initial: Array=sim.world.facts.actors.walker.location.cell.duplicate()
  for tick: int in 220:
@@ -113,18 +113,18 @@ func _backward(suite: RefCounted, no_history: bool, sealed: bool, crossing_relea
 
 func _double_corner_rejoin(suite: RefCounted, local_restore: Callable=Callable()) -> Dictionary:
  var sim: HospitalSimulation=suite._fixture()
- HospitalFactory._add_room(sim.world,{"id":"corner_room","type":"physical","anchor":[42,84],"size":[6,6],"door":{"definition_id":"DR04","offset":2}},suite.content)
- HospitalFactory._add_facility(sim.world,{"id":"corner_workstation","definition_id":"FUR05","anchor":[43,92],"size":[2,1],"room_id":null},suite.content)
- HospitalFactory._add_facility(sim.world,{"id":"corner_chair","definition_id":"FUR09","anchor":[41,92],"size":[1,1],"room_id":null},suite.content)
- HospitalFactory._add_facility(sim.world,{"id":"corner_machine","definition_id":"M09","anchor":[45,85],"size":[2,2],"room_id":"corner_room"},suite.content)
+ HospitalFactory._add_room(sim.world,{"id":"corner_room","type":"physical","anchor":[42,84],"size":[6,6],"door":{"definition_id":"core:DR04","offset":2}},suite.content)
+ HospitalFactory._add_facility(sim.world,{"id":"corner_workstation","definition_id":"core:FUR05","anchor":[43,92],"size":[2,1],"room_id":null},suite.content)
+ HospitalFactory._add_facility(sim.world,{"id":"corner_chair","definition_id":"core:FUR09","anchor":[41,92],"size":[1,1],"room_id":null},suite.content)
+ HospitalFactory._add_facility(sim.world,{"id":"corner_machine","definition_id":"core:M09","anchor":[45,85],"size":[2,2],"room_id":"corner_room"},suite.content)
  sim.world.touch()
- suite._add_actor(sim,"walker","S49",[40,91])
+ suite._add_actor(sim,"walker","core:S49",[40,91])
  var request: String=sim.space.request_move(sim.world,"walker",1,[47,86])
  suite._movement_tick(sim)
  var original: Array=sim.world.facts.moves.get("walker",{}).get("path",[]).duplicate(true)
  var sequence: int=int(sim.world.facts.moves.get("walker",{}).get("request_sequence",-1))
- suite._add_actor(sim,"blocker","S49",[44,91])
- suite._add_actor(sim,"patient","S49",[45,87])
+ suite._add_actor(sim,"blocker","core:S49",[44,91])
+ suite._add_actor(sim,"patient","core:S49",[45,87])
  var errors: Array=[];var choice: Array=[];var exact: bool=true;var restored: Dictionary={};var trace: Array=[];var first_actual: Array=[];var departed:bool=false;var returning:bool=false;var route_points:Array=[];var route_events:Array=[]
  # Original physical route only, independent of later replacement paths.
  for point:Dictionary in original:
@@ -144,7 +144,7 @@ func _double_corner_rejoin(suite: RefCounted, local_restore: Callable=Callable()
   if not error.is_empty(): errors.append(error);break
   var movement: Dictionary=sim.world.facts.moves.get("walker",{})
   var position:Vector2=ConvoyTrail.point(sim.world.facts.actors.walker.location.cell)
-  if movement.has("local_move") or movement.get("live_floor_route",false):
+  if movement.has("local_move"):
    returning=true
    if restored.is_empty():restored=local_restore.call(suite,sim,"walker",["walker","blocker","patient"]) if local_restore.is_valid() and movement.has("local_move") else _restore_boundary(suite,sim,"walker",["walker","blocker","patient"])
   if local_restore.is_valid() and movement.has("local_move") and not local_restore_observed:
@@ -219,7 +219,7 @@ func run_focus(content:HospitalContent)->Dictionary:
 func _head_on_local(suite:RefCounted,swap:bool)->Dictionary:
  var sim:HospitalSimulation=suite._fixture()
  var a:String="z" if swap else "a";var b:String="a" if swap else "z"
- suite._add_actor(sim,a,"S49",[40,80]);suite._add_actor(sim,b,"S49",[42,80])
+ suite._add_actor(sim,a,"core:S49",[40,80]);suite._add_actor(sim,b,"core:S49",[42,80])
  var goals:Dictionary={a:[44,80],b:[38,80]}
  var requests:Array=[sim.space.request_move(sim.world,a,1,goals[a]),sim.space.request_move(sim.world,b,1,goals[b])]
  var sequences:Dictionary={a:sim.world.facts.moves[a].request_sequence,b:sim.world.facts.moves[b].request_sequence}

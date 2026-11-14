@@ -1,6 +1,6 @@
 # 内容、居民故事与扩展规格
 
-本章涉及初诊、一次检查、原医生复核、跨日返院、导诊换层、治疗重试及手术住院的现行规则以[临床流程与住院家属统一规格](../specs/26-11/2026-11-11-clinical-flow-and-inpatient-family.md)第13—20节为准；家属条款保留该规格第1—12节。新规则尚待代码、数据与功能验收实施，既有通过记录不代表新规则已实现。
+本章涉及初诊、一次检查、原医生复核、跨日返院、导诊换层、治疗重试及手术住院的现行规则以[临床流程与住院家属统一规格](../specs/26-11/2026-11-11-clinical-flow-and-inpatient-family.md)第13—20节为准；家属条款保留该规格第1—12节。
 
 ## 1. 基础内容包与表达边界
 
@@ -32,7 +32,7 @@
 
 社会性格的seating内含八项注册条件权重、每10秒路程成本、scene_context_ids及入座/低动态表现。八项条件的事实来源和自动选位顺序由balance.seat_choice注册，具体规则见医院日常§17.4；不复制种族偏好、关系或椅子效果。权重是0…8的非负整数，路程成本0…20；新增性格沿同一格式，条件引用必须已注册，不能借表现运行任意脚本。条件不成立时贡献0，scene_context_ids非空时至少一项实际成立才显示小戏，没有对应道具就使用原普通坐姿。
 
-三种vertical_connectors的transit_cues声明queued_scene、empty_scene、riding_scene、unavailable_scene和low_motion_scene；楼梯的empty_scene固定为空，不能生成轿厢。内容只提供原设施标记的表现，实际方向队列、空载/组余量、位置和费用归交通与原设备，不创建电梯票。balance.transit登记完整组实际到队、同层同方向FIFO、当前阶段余量与多目的地条件预测、取消接人和只读报价边界；速度/上下舱工时仍只取原连接定义，未来故障和未到站请求不成为预测承诺。
+三种vertical_connectors的transit_cues声明queued_scene、empty_scene、riding_scene、unavailable_scene和low_motion_scene；楼梯的empty_scene固定为空，不能生成轿厢。内容只提供原设施标记的表现，实际方向队列、人数余量、位置和费用归交通与原设备，不创建电梯票。balance.transit登记完整组实际到队、同层同方向FIFO、当前阶段、实际目的地和取消接人；正常层间速度来自连接定义，登梯与下梯按实际移动推进。
 
 门诊TreatmentProtocol声明presentation_mode，当前注册standard与gentle；它属于方案表现标识，不新增概率、怒气或耗材修正。medical_progress_cues的protocol_variants按mode引用四个beats，每段含phase、scene与low_motion_scene，只对应原临床四段索引，没有独立时长或阶段转换；基础包三台门诊主体各有一组gentle，其余三种医疗主体为空。没有对应次要表现时沿原missing_secondary省略，病例主演出和实际方案仍可读。新增病症/种族复用所选协议与现有身体绑定，不为每条病例复制四段时间或第二份协议数值。
 
@@ -56,7 +56,7 @@ SUP01.top_up_cues声明补足数量/金额、就绪病例姓名/票号、复工�
 
 同一种族和病症可以有多条不同routine绑定，但它们必须描述同一个未治愈身体。所有内容包合并并解析完整ID及合法别名后，按规范种族/病症身份分组；逐条求有效包络E=各轴max(种族身体, symptom_envelope或种族身体)，再比较完整米制宽、深、高，不能只比较通行格数。省略包络与显式等于种族身体可以等价；不同pair仍可有不同E。复杂度标签只影响原成功率，不产生第二种病例身体。冲突时拒绝启用该合并内容视图并报告pair与冲突绑定，不按注册顺序取第一条，也不把多条尺寸取最大值来掩盖错误。
 
-包络仍由原绑定定义持有，注册表只提供经过一致性核验的唯一E；就诊不另存一份可修改宽高。不同routine的工具、动作锚点、治疗姿态和实际承托范围各自验证，不能要求这些不同服务完全相同。卧姿depth=max(E.depth,E.height)属于设备占用投影，不回写病例通行身体。入口评估、改方案、失败重试、手术或未治愈转诊均沿该pair的E；真正治愈后恢复原身体，原已占床/台/门预约仍按实际离位释放。
+包络仍由原绑定定义持有，注册表只提供经过一致性核验的唯一E；就诊不另存一份可修改宽高。不同routine的工具、动作锚点、治疗姿态和实际承托范围各自验证，不能要求这些不同服务完全相同。卧姿depth=max(E.depth,E.height)属于设备占用投影，不回写病例通行身体。入口评估、改方案、失败重试、手术或未治愈转诊均沿该pair的E；真正治愈后恢复原身体，原已占用的床和台按实际离位释放。
 
 症状包络用于入口及实际发生的门、走廊、跨层、候诊、生活设施、治疗与恢复检查，各阶段使用同一个有效包络；入院不预查全套诊疗路线，不通过全院设施搜索决定导诊楼层。动画不随怒气改变通行格数；实际治愈提交后才恢复原身体，失败、重试及未治愈离院仍使用症状包络。床与设备等实际离位才释放。
 
@@ -201,7 +201,9 @@ FUR02及FUR05…24初始可建，例外是FUR24随R07、FUR10随R16。普通座�
 
 manifest 字段固定为 pack_id、version、schema_version、min_game_version、requires[{pack_id,version_range}]、files[{path,sha256}]。pack_id 使用反向域式短名，例如 official.garden；所有跨包内容 ID 为 pack_id:local_id，基础目录中的 D01 等在加载时规范化为 core:D01。已经发布的 ID 永不复用，展示名称可变化。依赖采用语义版本范围，加载前检查缺失依赖、循环和重复 ID；不能让后加载的包默默覆盖先前内容。
 
-schema100的表现定义按对应集合校验：memory_callbacks、amenity_scenes、ward_scenes和visitor_cues各带非空low_motion_scene；amenity_services的随身用品带fallback_low_motion_scene；staff_practice_profiles带low_motion_first_job_scene；colleague_scenes的通用/熟悉版本各带低动态姿态。history_templates的source_captions必须逐一覆盖声明来源，占位符只使用该来源允许的冻结字段，caption提供不含占位符的退路。task_guides的metric_labels与其指标集合逐一对应，只提供中文目标和单位。staff_base_cues逐一对应医生/护士基地，各带非空普通、空待办与低动态表现，只读取原工作段准备进度。rest_cues覆盖短休、交接、返回以及找床、候床、睡眠和院外休整的当前状态，不增加新的生理状态计数。clinical_abilities的work_summary提供非空的一句用途说明，保留四种能力及原岗位映射。medical_equipment_profiles的operator_summary和upgrade_summary分别提供人员分工与升级用途短句，不取代原模式、岗位资格和效果公式。表现文本与模板只负责显示，效果、计数、费用、身体占位和任务完成仍归原系统。comedy.candidate_query固定内容索引、跨桶近邻和逐组枚举的查询合同；派生索引不成为医院状态或内容数量上限。visual_resources约定表现资产共享、切层绑定与空闲缓存回收，不能改变医疗、空间或保存事实。equipment.medical_use_sources逐一覆盖六种医疗主体并绑定真实使用时点，原服务持有唯一磨损凭据，预览和动画不生成使用。diagnostic_flow限定每Visit一次初诊判断、至多一次实际检查与一次结果复核，诊断、收费与实践共用原服务事实，不累计证据分数。save.browser规定医院卡片的冻结摘要、轻量枚举和可选缩略图；完整世界仍在正式载入时验证。audio_presentation只限定现场音频并发与接续，字幕及必要状态不由声音回调驱动。ui_lists约束列表行复用、输入身份和迟到查询，不新增经营事实或人数上限。environment.query_policy统一本人饮水可用性、局部覆盖缓存与参考体型热图，原环境分值和怒气公式保持唯一来源。guidance不再抽取运营科室挂错；当前层按实际用途与设施安排，缺项依统一规格随机换导诊楼层。
+内容定义的运行时查询、世界事实、命令与快照统一使用带命名空间的内容 ID。房间用途引用如 `core:gp`，初诊票据的服务种类为 `gp`。
+
+schema100的表现定义按对应集合校验：memory_callbacks、amenity_scenes、ward_scenes和visitor_cues各带非空low_motion_scene；amenity_services的随身用品带fallback_low_motion_scene；staff_practice_profiles带low_motion_first_job_scene；colleague_scenes的通用/熟悉版本各带低动态姿态。history_templates的source_captions必须逐一覆盖声明来源，占位符只使用该来源允许的冻结字段，caption提供不含占位符的退路。task_guides的metric_labels与其指标集合逐一对应，只提供中文目标和单位。staff_base_cues逐一对应医生/护士基地，各带非空普通、空待办与低动态表现，只读取原工作段准备进度。rest_cues覆盖短休、交接、返回以及找床、候床、睡眠和院外休整的当前状态，不增加新的生理状态计数。clinical_abilities的work_summary提供非空的一句用途说明，保留四种能力及原岗位映射。medical_equipment_profiles的operator_summary和upgrade_summary分别提供人员分工与升级用途短句，不取代原模式、岗位资格和效果公式。表现文本与模板只负责显示，效果、计数、费用、身体占位和任务完成仍归原系统。comedy.candidate_query固定内容索引、跨桶近邻和逐组枚举的查询合同；派生索引不成为医院状态或内容数量上限。visual_resources约定表现资产共享、切层绑定与空闲缓存回收，不能改变医疗、空间或保存事实。equipment.medical_use_sources逐一覆盖六种医疗主体并绑定真实使用时点，原服务持有唯一磨损凭据，预览和动画不生成使用。diagnostic_flow限定每Visit一次初诊判断、至多一次实际检查与一次结果复核，诊断、收费与实践共用原服务事实，不累计证据分数。save.browser规定医院卡片的冻结摘要、轻量枚举和可选缩略图；完整世界仍在正式载入时验证。audio_presentation只限定现场音频并发与接续，字幕及必要状态不由声音回调驱动。ui_lists约束列表行复用、输入身份和迟到查询，不新增经营事实或人数上限。environment.query_policy统一本人饮水可用性、局部覆盖缓存与参考体型热图，原环境分值和怒气公式保持唯一来源。guidance不再抽取运营科室挂错；当前导诊台按实际用途与设施安排，本层缺项时依统一规格直接安排异层目的地。
 
 arrivals.load_projection规定病例引用、固定参考情境、共享真实资源工时和旧负荷来源；count_sampling规定日密度与无偏整数舍入；schedule登记新分班算法及原整日算法读取。四档登记target_load_bp与daily_variation_bp，不再使用固定每规模日人数；原active_outpatients_per_scale只属于在院门控。新增病例、方案或服务使用已注册的工时/锁持来源，缺必要来源不能假定工作量为零。扩展不生成独立的临床概率、员工时钟或随机流，不把新内容数量变为人数封顶。
 

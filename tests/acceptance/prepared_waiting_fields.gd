@@ -78,19 +78,18 @@ func run_case(suite: RefCounted) -> Dictionary:
 # clock completion is asserted by preparing a structural matrix.
 func _failure_fixture() -> Dictionary:
 	var x: Dictionary = _fixture()
-	HospitalFactory._add_room(x.world,{"id":"toilet_room","type":"toilet","anchor":[34,66],"size":[10,12],"door":{"definition_id":"DR04","offset":3}},_content)
-	_facility(x,"toilet","FUR07",[39,68],"toilet_room")
+	HospitalFactory._add_room(x.world,{"id":"toilet_room","type":"core:toilet","anchor":[34,66],"size":[10,12],"door":{"definition_id":"core:DR04","offset":3}},_content)
+	_facility(x,"toilet","core:FUR07",[39,68],"toilet_room")
 	x.subjects = []
 	for index: int in 12:
 		var visit: Dictionary = _visit(x,"due_%02d" % index,[34+(index%4)*4,82+(index/4)*4])
 		x.world.register_visit(str(visit.id))
 		x.subjects.append(str(visit.actor_id))
 	var later: Dictionary = _visit(x,"not_due",[50,92])
-	later.arrival_tick = 1; later.arrived_tick = 1
-	x.world.facts.waiting_life.clocks[later.id].next_need_tick = 1801
+	later.arrived_tick = 1
 	var moving: Dictionary = _visit(x,"moving",[54,92])
 	x.world.facts.sim_tick = 1800
-	for visit: Dictionary in x.world.facts.visits.values(): x.world.facts.tickets[visit.ticket_id].waited_ticks = 1800-int(visit.arrival_tick)
+	for visit: Dictionary in x.world.facts.visits.values(): x.world.facts.tickets[visit.ticket_id].waited_ticks = 1800-int(visit.arrived_tick)
 	x.move_reason = x.space.request_move(x.world,moving.actor_id,1,[55,92])
 	x.world.touch()
 	return x

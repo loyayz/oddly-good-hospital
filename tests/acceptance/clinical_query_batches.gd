@@ -5,8 +5,7 @@ func run_case(t, database: HospitalContent) -> void:
 	var protection: Dictionary = protection_case()
 	for simulation: HospitalSimulation in _simulations: simulation.dispose()
 	_simulations.clear()
-	# Operational-department routing no longer exists. The current real-room
-	# guidance contract is covered by GUIDE-01 through GUIDE-09.
+	# GUIDE-01 and CLFLOW-19 through CLFLOW-23 cover real-room guidance.
 	t.check("GROW-83",protection.passed,{"protection":protection})
 
 func protection_case() -> Dictionary:

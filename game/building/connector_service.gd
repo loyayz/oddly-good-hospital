@@ -13,7 +13,18 @@ func ensure(_world: WorldState) -> void:
 	pass
 
 func preview(world: WorldState, kind: String, payload: Dictionary) -> Dictionary:
-	var candidate: WorldState = WorldState.new(world.freeze())
+	var plan: Dictionary = _plan(world,kind,payload)
+	world.remember_layout_plan(kind,payload,plan)
+	plan = plan.duplicate()
+	plan.erase("candidate")
+	return plan.duplicate(true)
+
+func _plan(world: WorldState, kind: String, payload: Dictionary) -> Dictionary:
+	var data: Dictionary = world.facts.duplicate()
+	data.connectors = data.connectors.duplicate()
+	var target_id: String = str(payload.get("connection_id",""))
+	if data.connectors.has(target_id): data.connectors[target_id] = data.connectors[target_id].duplicate(true)
+	var candidate: WorldState = WorldState.new(data)
 	var price: int = 0
 	var refund: int = 0
 	var id: String = str(payload.get("connection_id",""))
@@ -35,7 +46,8 @@ func preview(world: WorldState, kind: String, payload: Dictionary) -> Dictionary
 		var record: Dictionary = {"id":id,"definition_id":definition.id,"first_floor":first,"last_floor":first+1 if definition.kind=="stairs" else first,"cell":cell,"footprint":size,"rotation":rotation,"anchor":[int(cell[0])+front.x,int(cell[1])+front.y],"repair_cell":[int(cell[0])+repair.x,int(cell[1])+repair.y],"floor_id":first,"phase":"idle","riders":[],"remaining_ticks":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":int(definition.base_price),"used":false}
 		var geometry: String = _geometry(candidate,record,int(record.first_floor),int(record.last_floor))
 		if not geometry.is_empty(): return BuildGeometry.failure(geometry)
-		candidate.facts.connectors[id] = record
+		if definition.kind=="lift": LiftController.initialize(record)
+		candidate.put("connectors",id,record)
 		price = int(definition.base_price)
 	elif not candidate.facts.connectors.has(id):
 		return BuildGeometry.failure("原竖向连接已不存在")
@@ -53,7 +65,7 @@ func preview(world: WorldState, kind: String, payload: Dictionary) -> Dictionary
 		record.paid_cost = int(record.paid_cost)+price
 	elif kind=="connector_remove":
 		var record: Dictionary = candidate.facts.connectors[id]
-		var queued: bool=false
+		var queued: bool=record.has("door_approach")
 		for line: Array in record.get("landing_queues",{}).values():
 			if not line.is_empty(): queued=true;break
 		if record.phase!="idle" or not record.get("riders",[]).is_empty() or not record.get("passenger_groups",[]).is_empty() or queued or not HospitalTransit._waiting(space,candidate,id).is_empty():
@@ -62,7 +74,7 @@ func preview(world: WorldState, kind: String, payload: Dictionary) -> Dictionary
 			for job: Dictionary in world.facts.get("maintenance",{}).get(collection,{}).values():
 				if job.facility_id==id and not job.phase in ["completed","cancelled","abandoned"]: return BuildGeometry.failure("请先安全结束该设备维护工单")
 		refund = floori(float(record.paid_cost)*(0.8 if record.used else 1.0))
-		candidate.facts.connectors.erase(id)
+		candidate.erase("connectors",id)
 	else:
 		return BuildGeometry.failure("未知竖向设施操作")
 	if world.facts.mode=="creative":
@@ -71,16 +83,6 @@ func preview(world: WorldState, kind: String, payload: Dictionary) -> Dictionary
 		if kind=="connector_build": candidate.facts.connectors[id].paid_cost = 0
 	if HospitalLedger.balance(world)<price: return BuildGeometry.failure("资金不足，原连接保持")
 	var builder: BuildService = BuildService.new(content,space)
-	# The same static queue clearance applies to connector construction, not
-	# just furniture edits. Validate before committing any payment or geometry.
-	if kind in ["connector_build","connector_extend"]:
-		var checked: Dictionary={}
-		for desk: Dictionary in candidate.facts.facilities.values():
-			var floor_id: int=int(desk.floor_id)
-			if desk.get("definition_id","")!="SE01" or checked.has(floor_id) or not HospitalTransit.has_stop(candidate.facts.connectors[id],floor_id):continue
-			checked[floor_id]=true
-			var clearance: Dictionary=builder.guidance_floor_error(candidate,floor_id)
-			if not clearance.ok:return clearance
 	var checker: HospitalSpace = HospitalSpace.new(content)
 	var previous_checker: HospitalSpace = HospitalSpace.new(content)
 	for actor: Dictionary in candidate.facts.actors.values():
@@ -122,16 +124,19 @@ func _geometry(world: WorldState, connection: Dictionary, first: int, last: int)
 	return ""
 
 func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandResult:
-	var plan: Dictionary = preview(world,kind,payload)
+	var plan: Dictionary = world.take_layout_plan(kind,payload)
+	if plan.is_empty(): plan = _plan(world,kind,payload)
 	if not plan.ok: return CommandResult.new(false,"connector_blocked",plan.reason,[],world.revision)
 	if payload.has("quote") and payload.quote!={"price":plan.price,"refund":plan.refund}: return CommandResult.new(false,"material_change","价款已变化，请刷新原连接草案",[],world.revision)
 	var candidate: WorldState = plan.candidate
+	candidate.facts.ledger = world.facts.ledger.duplicate(true)
+	candidate.facts.vertical_transactions = world.facts.get("vertical_transactions",{}).duplicate()
 	var receipt: String = candidate.new_id("vertical_build")
 	if not candidate.facts.has("vertical_transactions"): candidate.facts.vertical_transactions = {}
 	candidate.facts.vertical_transactions[receipt] = {"id":receipt,"connection_id":plan.connection_id,"kind":kind,"tick":world.sim_tick,"amount":int(plan.refund)-int(plan.price)}
 	var paid: CommandResult = HospitalLedger.post(candidate,LedgerEntry.new(receipt,"construction",int(plan.refund)-int(plan.price)))
 	if not paid.accepted: return paid
-	world.facts = candidate.facts
+	world.commit_local(candidate)
 	return CommandResult.new(true,"applied","",[plan.connection_id,receipt],world.revision)
 
 # Operation anchors are origins of max-clearance squares, not single cells.

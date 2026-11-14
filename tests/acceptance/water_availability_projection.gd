@@ -50,7 +50,7 @@ class OriginalWaiting extends HospitalWaitingLife:
 
 func _input(owner: String) -> Dictionary:
 	var x: Dictionary=_fixture({"water_staff":"cleaner"} if owner=="staff" else {})
-	_facility(x,"water","FUR17",[42,75])
+	_facility(x,"water","core:FUR17",[42,75])
 	var cell: Array=x.space.facility_layout(x.world,"water").patient_cell.duplicate()
 	var resident: Dictionary={"id":"water_staff","actor_id":"water_staff"} if owner=="staff" else _visit(x,"water_user",cell)
 	if owner=="staff": _position(x,resident.actor_id,cell)
@@ -73,7 +73,7 @@ func _large_blocker(x: Dictionary) -> bool:
 	if x.large_binding.is_empty(): return false
 	var visit: Dictionary=x.world.facts.visits.request_b;var actor: Dictionary=x.world.facts.actors[visit.actor_id];var binding: Dictionary=x.large_binding
 	actor.species_id=binding.species_id;actor.body_binding_id=binding.id
-	visit.binding_id=binding.id;visit.disease_id=binding.disease_id;visit.requested_plan_id="P_"+str(binding.disease_id)+"_COMMON"
+	visit.binding_id=binding.id;visit.disease_id=binding.disease_id;visit.requested_plan_id="core:P_"+str(binding.disease_id).get_slice(":",1)+"_COMMON"
 	x.world.touch()
 	var available: bool=OriginalWaiting.new(_content,HospitalSpace.new(_content)).facility_availability(x.world,visit.actor_id,"water").get("ok",false)
 	var cell: Array=x.space.facility_layout(x.world,"water").patient_cell

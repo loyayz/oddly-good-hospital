@@ -1,14 +1,13 @@
 extends "res://tests/acceptance/public_area_use.gd"
 
 const Dependencies = preload("res://game/life/waiting_dependencies.gd")
-const WAITING_KINDS: Array = ["waiting","waiting_area","public","lobby","garden",""]
 
 func run_adoptions(database: HospitalContent, selected: Array = []) -> Dictionary:
 	_content = database
 	var rows: Array = []
 	if selected.is_empty() or "A22" in selected: rows.append(_shared_regions())
 	if selected.is_empty() or "A30" in selected:
-		for variant: String in ["occupied_old_seat","repurposed_room","blocked_return_point","json_return"]:
+		for variant: String in ["occupied_old_seat","removed_old_chair","blocked_return_point","json_return"]:
 			rows.append(_need_return(variant))
 		rows.append(_need_cross_floor())
 	if selected.is_empty() or "A35" in selected:
@@ -40,15 +39,15 @@ func _shared_regions() -> Dictionary:
 	d.actor_changed("body",0,Rect2(),1,Rect2(22,20,1,1))
 	var exact: bool = _dirty_ids(d).size()==159 and not d.dirty("upper") and not d.dirty("edge")
 	for id: String in d.waiters: d.waiters[id].dirty = false
-	d.reservation_changed("claim",{"floor_id":65537,"kind":"facility","regions":[[10,20,1,1]]})
+	d.reservation_changed("claim",{"floor_id":65537,"kind":"facility","regions":[[10,20,1,1]]},[])
 	var floor_exact: bool = _dirty_ids(d)==["upper"]
 	d.remember("upper",{},2,[rect] as Array[Rect2])
-	d.reservation_changed("claim",{})
+	d.reservation_changed("claim",{},[{"floor_id":65537,"rect":Rect2(10,20,1,1)}])
 	var rebind: bool = _dirty_ids(d).is_empty() and not d._region_tokens.has(65537)
 	for id: String in d.waiters.keys(): d.remove(id)
 	var removed: bool = d._regions._records.is_empty() and d._region_tokens.is_empty() and d._region_waiters.is_empty() and d.resources.is_empty()
 	d.remember("again",{},1,[rect] as Array[Rect2]);d.clear()
-	var cleared: bool = d.waiters.is_empty() and d._region_tokens.is_empty() and d._regions._records.is_empty() and d._actors.is_empty() and d._reservations.is_empty()
+	var cleared: bool = d.waiters.is_empty() and d.resources.is_empty() and d._region_tokens.is_empty() and d._regions._records.is_empty()
 	return {"case":"A22_shared_exact_regions","ok":shared and personal and retained and exact and floor_exact and rebind and removed and cleared,"one_spatial_record_for_160_waiters":shared,"independent_actor_resources":personal,"remove_one_retains_159":retained,"strict_edge_and_floor":exact,"reservation_floor":floor_exact,"rebind":rebind,"last_remove":removed,"clear":cleared}
 
 func _dirty_ids(d: RefCounted) -> Array:
@@ -74,8 +73,7 @@ func _json_restore(x: Dictionary) -> Dictionary:
 	return _bind(WorldState.new(decoded.value))
 
 func _need_return(variant: String) -> Dictionary:
-	var x: Dictionary = _areas()
-	_facility(x,"toilet","FUR07",[39,68],"west")
+	var x: Dictionary = _toilet_areas()
 	x.world.touch()
 	var v: Dictionary = _visit(x,"return_subject",[38,73])
 	var seated: bool = _seat_checkpoint(x,v,"west_chair")
@@ -83,7 +81,7 @@ func _need_return(variant: String) -> Dictionary:
 	var ticket: String = v.ticket_id
 	var waited: int = x.world.facts.tickets[ticket].waited_ticks
 	x.world.facts.sim_tick = 1800
-	x.l._begin_need(x.world,v)
+	x.l._begin_need(x.world,v,"toilet")
 	var used: bool = false
 	for tick: int in 250:
 		if x.world.facts.waiting_life.needs.get(v.id,{}).get("phase","")=="using": used=true;break
@@ -91,11 +89,9 @@ func _need_return(variant: String) -> Dictionary:
 	var other: Dictionary = {}
 	if variant=="occupied_old_seat":
 		other = _visit(x,"other_chair_user",[36,72])
-		x.world.facts.waiting_life.clocks[other.id].next_need_tick = 1000000
 		x.l.execute(x.world,"waiting_select_seat",{"visit_id":other.id,"facility_id":"west_chair"})
-	elif variant=="repurposed_room":
-		x.world.facts.rooms.west.kind = "treatment"
-		x.world.facts.rooms.west.type = "treatment"
+	elif variant=="removed_old_chair":
+		x.world.erase("facilities","west_chair")
 		x.world.touch()
 	var returning: bool = false
 	for tick: int in 110:
@@ -122,9 +118,8 @@ func _need_return(variant: String) -> Dictionary:
 		moved = moved or before!=after
 		if before.distance_to(after)>x.space.walking_speed(x.world.facts.actors[v.actor_id])*WorldState.TICK_SECONDS+0.0001: errors.append("nonphysical_step")
 	var actor: Dictionary = x.world.facts.actors[v.actor_id]
-	var area: Dictionary = x.space.public_areas.current_area(x.world,v.actor_id)
 	var finished: bool = not x.world.facts.waiting_life.needs.has(v.id)
-	var safe: bool = actor.location.kind=="floor" and x.space.public_areas.area_valid(x.world,area,WAITING_KINDS) and x.space.public_areas.safe_wait(x.world,v.actor_id,int(actor.location.floor_id),actor.location.cell)
+	var safe: bool = actor.location.kind=="floor" and x.space.room_use.room_at(x.world,int(actor.location.floor_id),Vector2i(ConvoyTrail.point(actor.location.cell).floor())).is_empty() and x.space.public_areas.safe_wait(x.world,v.actor_id,int(actor.location.floor_id),actor.location.cell)
 	var same_ticket: bool = v.ticket_id==ticket and x.world.facts.tickets.has(ticket) and x.world.facts.tickets[ticket].waited_ticks==waited and not x.world.facts.tickets[ticket].pause_reasons.has("need_service")
 	var not_old: bool = actor.location.cell!=old.cell
 	var occupied: bool = variant!="occupied_old_seat" or x.world.facts.waiting_life.seats.get(other.id,{}).get("phase","")=="seated"
@@ -170,21 +165,21 @@ func _floor_local(save_in_transit: bool = false) -> Dictionary:
 	var plots: Array = HospitalSpace.floor_plots(x.world,1).duplicate(true)
 	x.world.facts.floors.completed_top_floor = {}
 	for plot: Array in plots: x.world.facts.floors.completed_top_floor[HospitalSpace.plot_key(plot)] = 2
-	x.world.facts.floors.height_intervals = [{"first":1,"last":2,"height_m":float(_content.balance.floors.clear_height_m)}]
+
 	x.world.facts.floors.overrides["2"] = {"plots":plots,"blocked":[],"doors":[],"paths":[]}
-	x.world.facts.connectors["lift"] = {"id":"lift","definition_id":"VC02","stops":[1,2],"cell":[58,84],"footprint":[4,4],"rotation":0,"anchor":[59,88],"repair_cell":[57,85],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"ticket_next":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
-	_facility(x,"upper_chair","FUR09",[40,80]);x.world.facts.facilities.upper_chair.floor_id=2
-	_facility(x,"upper_competitor","FUR09",[52,80]);x.world.facts.facilities.upper_competitor.floor_id=2
-	_facility(x,"upper_lamp","FUR19",[52,78]);x.world.facts.facilities.upper_lamp.floor_id=2
+	_add_lift_fixture(x.world)
+	_facility(x,"upper_chair","core:FUR09",[40,80]);x.world.facts.facilities.upper_chair.floor_id=2
+	_facility(x,"upper_competitor","core:FUR09",[52,80]);x.world.facts.facilities.upper_competitor.floor_id=2
+	_facility(x,"upper_lamp","core:FUR19",[52,78]);x.world.facts.facilities.upper_lamp.floor_id=2
 	x.m.ensure(x.world);x.world.touch()
 	var v: Dictionary = _visit(x,"floor_local",[40,90])
 	# The alternative is genuinely preferable for automatic choice: this real
 	# species prefers the lamp beside it, while the explicitly chosen chair is dark.
 	for binding: Dictionary in _content.catalog.treatment_bindings:
-		if binding.species_id!="S07": continue
+		if binding.species_id!="core:S07": continue
 		x.world.facts.actors[v.actor_id].species_id = binding.species_id
 		x.world.facts.actors[v.actor_id].body_binding_id = binding.id
-		v.binding_id = binding.id;v.disease_id = binding.disease_id;v.requested_plan_id = "P_"+binding.disease_id+"_COMMON"
+		v.binding_id = binding.id;v.disease_id = binding.disease_id;v.requested_plan_id = "core:P_"+str(binding.disease_id).get_slice(":",1)+"_COMMON"
 		x.space.sync_actor(x.world,v.actor_id)
 		break
 	x.world.facts.sim_tick = 50;x.l.dispatch(x.world)
@@ -234,7 +229,7 @@ func _clinical_call() -> Dictionary:
 	var x: Dictionary = {"world":c.world,"space":c.sim.space,"l":c.sim.services.waiting,"c":c.sim.clinic,"p":c.sim.services.experience}
 	var request: bool = false
 	var quote: Dictionary = {}
-	for id: String in c.world.facility_ids("FUR09"):
+	for id: String in c.world.facility_ids("core:FUR09"):
 		quote = x.l._seat_target_quote(c.world,v,id)
 		if not quote.get("ok",false): continue
 		request = x.l.execute(x.world,"waiting_select_seat",{"visit_id":v.id,"facility_id":id}).accepted
@@ -261,7 +256,6 @@ func _detour_call() -> Dictionary:
 	if movement.get("path",[]).size()<5: return {"case":"A35_real_detour","ok":false,"reason":"fixture path too short","movement":movement}
 	var point: Array = movement.path[int(movement.cursor)+3].cell
 	var blocker: Dictionary = _visit(x,"detour_blocker",point)
-	x.world.facts.waiting_life.clocks[blocker.id].next_need_tick=1000000
 	x.space.sync_actor(x.world,blocker.actor_id)
 	var seen: bool = false
 	var kept: bool = false
@@ -283,7 +277,7 @@ func _detour_call() -> Dictionary:
 
 func _standing_safety() -> Dictionary:
 	var x: Dictionary = _fixture()
-	_facility(x,"water","FUR08",[40,80]);x.world.touch()
+	_facility(x,"water","core:FUR08",[40,80]);x.world.touch()
 	var v: Dictionary = _visit(x,"standing_subject",x.space.facility_layout(x.world,"water").patient_cell)
 	x.world.facts.sim_tick=50
 	x.l.dispatch(x.world)
@@ -296,7 +290,7 @@ func _standing_safety() -> Dictionary:
 	var actor: Dictionary=x.world.facts.actors[v.actor_id]
 	var safe: bool=x.space.public_areas.safe_wait(x.world,v.actor_id,1,actor.location.cell)
 	var feedback: bool=not x.l.patient_summary(x.world,v.id).reason.is_empty()
-	_facility(x,"new_local_chair","FUR09",[43,80]);x.world.touch()
+	_facility(x,"new_local_chair","core:FUR09",[43,80]);x.world.touch()
 	x.world.facts.tickets[v.ticket_id].called_tick=-1
 	var seated: bool=_until_seated(x,v,300)
 	return {"case":"A37_no_chair_safe_standing_and_new_local_chair","ok":needed and kept and safe and feedback and seated,"real_safety_departure":needed,"call_preserves_required_departure":kept,"safe_standing_arrived":safe,"no_seat_feedback":feedback,"new_local_chair_later_used":seated}
@@ -308,7 +302,7 @@ func _convoy_call() -> Dictionary:
 	var members: Array = [leader.actor_id,follower.actor_id]
 	var form: Dictionary = ConvoyTrail.formation(x.space,x.world,leader.actor_id,members)
 	_position(x,follower.actor_id,form.targets[follower.actor_id])
-	var reason: String = x.space.request_group_move(x.world,leader.actor_id,members,{},1,[54,88])
+	var reason: String = x.space.request_group_move(x.world,leader.actor_id,members,1,[54,88])
 	var original: Dictionary = x.world.facts.moves.get(leader.actor_id,{}).duplicate(true)
 	var kept_leader: bool = not x.l.call_patient(x.world,leader.id) and original==x.world.facts.moves.get(leader.actor_id,{})
 	var kept_follower: bool = not x.l.call_patient(x.world,follower.id) and original==x.world.facts.moves.get(leader.actor_id,{})
@@ -320,20 +314,25 @@ func _convoy_call() -> Dictionary:
 	return {"case":"A35_real_convoy_and_follower","ok":reason.is_empty() and original.has("convoy") and kept_leader and kept_follower and arrived and released,"request":reason,"leader_kept":kept_leader,"follower_without_own_move_kept":kept_follower,"actual_convoy_arrived":arrived,"called_after_group_release":released}
 
 func _need_cross_floor() -> Dictionary:
-	var x: Dictionary = _fixture()
-	HospitalFactory._add_room(x.world,{"id":"service_floor","type":"treatment","anchor":[33,65],"size":[30,30],"door":{"definition_id":"DR04","offset":3}},_content)
+	var x: Dictionary = _toilet_areas()
 	var plots: Array = HospitalSpace.floor_plots(x.world,1).duplicate(true)
 	x.world.facts.floors.completed_top_floor={}
 	for plot: Array in plots: x.world.facts.floors.completed_top_floor[HospitalSpace.plot_key(plot)]=2
-	x.world.facts.floors.height_intervals=[{"first":1,"last":2,"height_m":float(_content.balance.floors.clear_height_m)}]
+
 	x.world.facts.floors.overrides["2"]={"plots":plots,"blocked":[],"doors":[],"paths":[]}
-	x.world.facts.connectors["lift"]={"id":"lift","definition_id":"VC02","stops":[1,2],"cell":[58,84],"footprint":[4,4],"rotation":0,"anchor":[59,88],"repair_cell":[57,85],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"ticket_next":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
-	_facility(x,"toilet","FUR07",[39,68],"service_floor");x.m.ensure(x.world);x.world.touch()
+	_add_lift_fixture(x.world)
+	_facility(x,"upper_guide","core:SE01",[45,83])
+	x.world.facts.facilities.upper_guide.floor_id=2
+	x.m.ensure(x.world);x.world.touch()
 	var v: Dictionary = _visit(x,"cross_floor_need",[38,73])
 	var ticket: String = v.ticket_id
+	var guide:=HospitalVisitQueues.new(_content,x.space)
+	guide.ensure(x.world)
+	x.l.floor_guidance=guide
+	x.world.facts.floor_guidance.visits[v.id]={"visit_id":v.id,"request_key":guide._key(x.world.facts.tickets[ticket]),"ticket_id":ticket,"phase":"seek","target_id":"","target_room_id":"","desk_id":"upper_guide","guide_floor":2,"floor_selected":true,"initial_done":false,"arrived_seq":-1,"receipts":[],"reason":""}
 	var input_error: String=x.world.validate(_content)
-	var local: Dictionary=x.space.public_areas.select(x.world,v.actor_id,[],WAITING_KINDS,"rest",[],9223372036854775807,{},true)
-	x.world.facts.sim_tick=1800;x.l._begin_need(x.world,v)
+	var local_allowed: bool=guide.return_allows(x.world,v,1,x.world.facts.actors[v.actor_id].location.cell)
+	x.world.facts.sim_tick=1800;x.l._begin_need(x.world,v,"toilet")
 	var used: bool=false;var ride: bool=false
 	for tick: int in 1000:
 		var need: Dictionary=x.world.facts.waiting_life.needs.get(v.id,{})
@@ -344,4 +343,4 @@ func _need_cross_floor() -> Dictionary:
 	var actor: Dictionary=x.world.facts.actors[v.actor_id]
 	var finished: bool=not x.world.facts.waiting_life.needs.has(v.id) and not x.world.facts.tickets[ticket].pause_reasons.has("need_service")
 	var safe: bool=actor.location.kind=="floor" and int(actor.location.floor_id)==2 and x.space.public_areas.safe_wait(x.world,v.actor_id,2,actor.location.cell)
-	return {"case":"A30_required_return_may_cross_floor","ok":input_error.is_empty() and local.is_empty() and used and ride and finished and safe and v.ticket_id==ticket,"input_validation":input_error,"no_legal_local_waiting_point":local.is_empty(),"real_use":used,"real_return_lift":ride,"finished":finished,"safe_upstairs":safe,"final":actor.location,"remaining":x.world.facts.waiting_life.needs.get(v.id,{})}
+	return {"case":"A30_required_return_may_cross_floor","ok":input_error.is_empty() and not local_allowed and used and ride and finished and safe and v.ticket_id==ticket,"input_validation":input_error,"downstairs_outside_assigned_scope":not local_allowed,"real_use":used,"real_return_lift":ride,"finished":finished,"safe_upstairs":safe,"final":actor.location,"remaining":x.world.facts.waiting_life.needs.get(v.id,{})}

@@ -99,6 +99,6 @@
     "price": 300,
     "room_type": null,
     "scene": "@zh:core.service_equipment.SE06.scene",
-    "use": "nurse_handoff"
+    "use": "nursing_task_display"
   }
 ]

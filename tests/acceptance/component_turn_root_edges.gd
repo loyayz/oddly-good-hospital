@@ -3,7 +3,7 @@ func run(content:HospitalContent)->Dictionary:
  var h:RefCounted=load("res://tests/acceptance/space.gd").new();h.content=content
  var cases:Array=[_first_step(h),_root(h)];return {"ok":cases[0].ok and cases[1].ok,"cases":cases}
 func _first_step(h:RefCounted)->Dictionary:
- var sim:HospitalSimulation=h._fixture();h._add_actor(sim,"walker","S49",[40,74]);h._add_actor(sim,"blocker","S49",[35,80])
+ var sim:HospitalSimulation=h._fixture();h._add_actor(sim,"walker","core:S49",[40,74]);h._add_actor(sim,"blocker","core:S49",[35,80])
  var actor:Dictionary=sim.world.facts.actors.walker;var blocker:Dictionary=sim.world.facts.actors.blocker;var found:bool=false;var evidence:Dictionary={}
  for binding:Dictionary in h.content.catalog.treatment_bindings:
   var sample:Dictionary=actor.duplicate(true);sample.species_id=binding.species_id;sample.body_binding_id=binding.id;sample.facing=0.0
@@ -30,22 +30,21 @@ func _first_step(h:RefCounted)->Dictionary:
  if move.is_empty():sim.dispose();return {"ok":false,"case":"first_rotation_step","request_error":request}
  var before_facts:Dictionary=actor.duplicate(true)
  var contact:RefCounted=sim.space.movement._move_step(sim.world,actor,move,{"kind":"floor","floor_id":1,"cell":[41,74]})
- var dynamic:Dictionary=sim.space._dynamic_route_query(sim.world,actor,1,[],{})
  var turned:Dictionary=actor.duplicate();turned.facing=PI*0.5
- var allowed:bool=sim.space.movement._local_path_clear(sim.world,actor,[{"kind":"floor","floor_id":1,"cell":[41,74]}])
+ var allowed:bool=sim.space.movement._local_path_clear(sim.world,actor,Vector2(41,74))
  var result:Dictionary={"ok":request.is_empty() and contact.blocked and contact.blocker_actor_ids.has("blocker") and contact.actual_motion==Vector2.ZERO and actor==before_facts and not allowed and sim.world.validate(h.content).is_empty(),"case":"first_rotation_step","evidence":evidence,"contact_ids":contact.blocker_actor_ids,"actual_motion":str(contact.actual_motion),"planner_leg_allowed":allowed,"scope":"Real _move_step contact, not a fabricated MotionResult. No request for successful passage through this blocked edge."}
  sim.dispose();return result
 func _root(h:RefCounted)->Dictionary:
  var sim:HospitalSimulation=h._fixture()
- h._add_actor(sim,"walker","S49",[40,74])
+ h._add_actor(sim,"walker","core:S49",[40,74])
  var ids:Array=["walker"]
  var cells:Array=[[39,74],[41,74],[40,73],[40,75]]
  for i:int in cells.size():
-  var id:String="guard_%d"%i;ids.append(id);h._add_actor(sim,id,"S49",cells[i])
+  var id:String="guard_%d"%i;ids.append(id);h._add_actor(sim,id,"core:S49",cells[i])
  sim.world.touch(false)
  for id:String in ids:sim.space.sync_actor(sim.world,id)
  var actor:Dictionary=sim.world.facts.actors.walker;var target:Array=[40.1,74]
- var quote:Dictionary={"ok":sim.space.movement._local_path_clear(sim.world,actor,[{"kind":"floor","floor_id":1,"cell":target}])};quote.erase("static_proof")
+ var quote:Dictionary={"ok":sim.space.movement._local_path_clear(sim.world,actor,ConvoyTrail.point(target))};quote.erase("static_proof")
  var graph:Dictionary=sim.space._navigation.query_graphs(sim.space,sim.world,1,actor,[],{})
  var node:int=FloorNavigation._id(Vector2i(40,74));var active_neighbors:int=0
  var from_body:Rect2=sim.space.body_rectangle(actor)

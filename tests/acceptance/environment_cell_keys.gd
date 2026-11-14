@@ -12,9 +12,9 @@ func _fixture(builder: RefCounted, facts: Dictionary = {}) -> Dictionary:
 	var x: Dictionary
 	if facts.is_empty():
 		x = builder._fixture({"domain_actor":"cleaner"})
-		builder._facility(x,"domain_water","FUR17",[44,80])
-		builder._facility(x,"domain_water_other","FUR17",[46,78])
-		builder._facility(x,"domain_bin","FUR18",[48,80])
+		builder._facility(x,"domain_water","core:FUR17",[44,80])
+		builder._facility(x,"domain_water_other","core:FUR17",[46,78])
+		builder._facility(x,"domain_bin","core:FUR18",[48,80])
 		x.world.touch()
 	else:
 		x = builder._bind(WorldState.new(facts.duplicate(true)))
@@ -23,12 +23,10 @@ func _fixture(builder: RefCounted, facts: Dictionary = {}) -> Dictionary:
 
 func _dispose_all() -> void:
 	for x: Dictionary in _contexts:
-		x.a.dispose()
 		x.e.waiting_life = null
 		x.p.waiting_life = null
 		x.p.environment = null
 		x.l.environment = null
-		x.l.visitors = null
 		x.c.recruitment = null
 		x.clear()
 	_contexts.clear()
@@ -113,13 +111,13 @@ func _bin_rows(builder: RefCounted, facts: Dictionary, content: HospitalContent)
 		var x: Dictionary = _fixture(builder,facts)
 		var validation: String = x.world.validate(content)
 		var normal: bool = origin==ORIGINS[0]
-		var id: String = x.e.spawn_dirt(x.world,"CL02","domain_water","domain:source",1,origin)
+		var id: String = x.e.spawn_dirt(x.world,"core:CL02","domain_water","domain:source",1,origin)
 		var patch: Dictionary = x.world.facts.environment.dirt.get(id,{})
 		var collected: bool = patch.get("bin_id","")=="domain_bin"
 		var merge: Variant = null
 		if normal and collected:
 			var first: Dictionary = x.world.freeze()
-			var second: String = x.e.spawn_dirt(x.world,"CL02","domain_water_other","domain:other",1,[46,78])
+			var second: String = x.e.spawn_dirt(x.world,"core:CL02","domain_water_other","domain:other",1,[46,78])
 			merge = second==id and x.world.freeze()==first
 		rows.append({"origin":origin,"input_world_validation":validation,"input_scope":"legal source-creation boundary; drinking completion is not exercised" if normal else "private helper origin differs from the legal source facility; no normal-flow claim",
 			"created_id":id,"actual_cell":patch.get("cell",[]),"actual_bin_id":patch.get("bin_id",""),"expected_normal_bin_collection":normal,

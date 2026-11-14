@@ -2,8 +2,7 @@ extends RefCounted
 
 const ColdGraph = preload("res://tests/acceptance/navigation_cold_graph.gd")
 
-# Independent complete predicate. Floor walls have no room owner; legacy
-# room walls retain their owner. Every cut and failure order stays explicit.
+# Independent complete predicate for actual floor walls, cuts and openings.
 class OriginalClearance extends RouteClearance:
 	func _wall_reason(rect: Rect2) -> String:
 		var walls: Array = _walls
@@ -21,7 +20,7 @@ class OriginalClearance extends RouteClearance:
 			if low>=high or before>=float(wall.line) or after<=float(wall.line): continue
 			var opening: bool = false
 			for door: Dictionary in _doors:
-				if (not str(wall.room_id).is_empty() and door.room_id!=wall.room_id) or door.axis!=wall.axis or not door.ok: continue
+				if door.axis!=wall.axis or not door.ok: continue
 				var line: float = door.opening.position.y if wall.axis=="x" else door.opening.position.x
 				var a: float = door.opening.position.x if wall.axis=="x" else door.opening.position.y
 				var b: float = door.opening.end.x if wall.axis=="x" else door.opening.end.y
@@ -63,8 +62,8 @@ func run_case(suite: RefCounted) -> Dictionary:
 	if not built.accepted:
 		sim.dispose()
 		return {"ok":false,"room":built.to_record()}
-	suite._add_actor(sim,"bulk_small","S49",[35,82])
-	suite._add_actor(sim,"bulk_wide","S59",[35.25,84.5])
+	suite._add_actor(sim,"bulk_small","core:S49",[35,82])
+	suite._add_actor(sim,"bulk_wide","core:S59",[35.25,84.5])
 	var validation: String = sim.world.validate(suite.content)
 	var before: Dictionary = sim.world.freeze()
 	var rows: Array = []
@@ -86,12 +85,11 @@ func run_case(suite: RefCounted) -> Dictionary:
 		var exact_paths: bool = true
 		for ends: Array in [[Vector2i(35,82),Vector2i(59,82)],[Vector2i(35,82),Vector2i(45,72)],[Vector2i(35,82),Vector2i(0,0)],[Vector2i(-1,82),Vector2i(59,82)]]:
 			for cost_only: bool in [false,true]:
-				for partial: bool in [false,true]:
-					var observed: Dictionary = actual.find_path(ends[0],ends[1],query,Callable(),partial,[],[],false,cost_only)
-					var expected: Dictionary = reference.find_path(ends[0],ends[1],reference_query,Callable(),partial,[],[],false,cost_only)
-					var exact: bool = observed==expected
-					exact_paths = exact_paths and exact
-					paths.append({"from":ends[0],"to":ends[1],"cost_only":cost_only,"partial":partial,"full_result_equal":exact,"difference":{} if exact else {"actual":observed,"expected":expected}})
+				var observed: Dictionary = actual.find_path(ends[0],ends[1],query,Callable(),[],[],false,cost_only)
+				var expected: Dictionary = reference.find_path(ends[0],ends[1],reference_query,Callable(),[],[],false,cost_only)
+				var exact: bool = observed==expected
+				exact_paths = exact_paths and exact
+				paths.append({"from":ends[0],"to":ends[1],"cost_only":cost_only,"full_result_equal":exact,"difference":{} if exact else {"actual":observed,"expected":expected}})
 		ok = ok and comparison.ok and exact_paths and predicates.ok
 		rows.append({"mode":mode,"complete_graph":comparison,"wall_predicates":predicates,"all_full_path_and_cost_results":exact_paths,"paths":paths})
 	var errors: Dictionary = _invalid_inputs()

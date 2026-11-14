@@ -22,7 +22,7 @@ func run_focused(content: HospitalContent) -> Dictionary:
 			var equal: Dictionary=_compare_wait(x,lower)
 			var equal_calls: int=probe.landing_calls-below_calls
 			var full: Dictionary=_compare_wait(x)
-			var quote: Dictionary=x.original.travel_quote(x.world,ACTOR,1,x.world.facts.connectors.lift.anchor)
+			var quote: Dictionary=x.original.travel_quote(x.world,ACTOR,1,x.world.facts.connectors[x.lift_id].anchor)
 			_field_end(x)
 			var proxy: Dictionary=actor.duplicate(true);proxy._convoy_size=2
 			var proxy_body: Dictionary=actor.duplicate(true);proxy_body._convoy_body={}

@@ -83,8 +83,7 @@ func _input() -> Dictionary:
 		w.facts.actors[id].location={"kind":"floor","floor_id":1,"cell":positions[id].duplicate(),"height_m":0.0}
 		w.facts.actors[id].posture="standing"
 		w.facts.staff[id].on_shift=true
-		w.facts.staff[id].base_prepared=true
-		w.facts.staff[id].base_task={}
+
 		w.facts.staff[id].energy=100.0
 		w.facts.staff[id].fatigue=0.0
 		w.facts.staff[id].block_new_work=false

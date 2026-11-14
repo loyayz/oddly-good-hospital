@@ -10,8 +10,8 @@ func run_desk_cases(database: HospitalContent, selected: Array = []) -> Dictiona
 	return {"ok":not rows.any(func(row: Dictionary)->bool:return not row.get("ok",false)),"cases":rows}
 
 func _life_change_desk(close_desk: bool = false, save_return: bool = false) -> Dictionary:
-	var x: Dictionary = _base()
-	_facility(x,"water","FUR17",[54,89])
+	var x: Dictionary = _base(true)
+	_facility(x,"water","core:FUR17",[54,89])
 	x.m.ensure(x.world)
 	x.world.touch()
 	var visit: Dictionary = _visit(x,"returning",[49,86])
@@ -22,8 +22,7 @@ func _life_change_desk(close_desk: bool = false, save_return: bool = false) -> D
 		_step(x)
 		if x.g.state(x.world,visit.id).get("phase","")=="desk_queue": break
 	var old: Dictionary = x.g.state(x.world,visit.id).duplicate(true)
-	var clock: Dictionary = x.world.facts.waiting_life.clocks[visit.id]
-	clock.next_purpose = "water";clock.next_need_tick = x.world.sim_tick
+	x.l._begin_need(x.world,visit,"water")
 	x.world.touch(false)
 	var using_actual: bool = true
 	var using_ticks: int = 0
@@ -37,7 +36,7 @@ func _life_change_desk(close_desk: bool = false, save_return: bool = false) -> D
 	var other: Dictionary = {}
 	var other_seq: int = -1
 	var switch_state: Dictionary = {}
-	var switch_before_arrival: bool = false
+	var switched_without_number: bool = false
 	var old_privilege_cleared: bool = true
 	var new_point_local: bool = true
 	var no_remote_new_priority: bool = true
@@ -58,7 +57,7 @@ func _life_change_desk(close_desk: bool = false, save_return: bool = false) -> D
 			using_actual = using_actual and need.facility_id=="water" and x.space.at(x.world,visit.actor_id,1,layout.patient_cell) and not x.world.facts.moves.has(visit.actor_id)
 			if not changed:
 				removal = remodel.execute(x.world,"remodel_prepare",{"commands":[{"kind":"build_move","target_id":"guide","cell":[47,81],"floor_id":1}]}).to_record() if close_desk else build.execute(x.world,"build_demolish",{"target_id":"guide"}).to_record()
-				creation = build.execute(x.world,"build_facility",{"id":"guide_b","definition_id":"SE01","cell":[55,83],"floor_id":1}).to_record()
+				creation = build.execute(x.world,"build_facility",{"id":"guide_b","definition_id":"core:SE01","cell":[55,83],"floor_id":1}).to_record()
 				x.world.facts.staff.guide_nurse.on_shift = true
 				other = _visit(x,"already_at_b",[58,86])
 				changed = true
@@ -66,7 +65,7 @@ func _life_change_desk(close_desk: bool = false, save_return: bool = false) -> D
 		if current.get("desk_id","")=="guide_b":
 			if switch_state.is_empty():
 				switch_state = current.duplicate(true)
-				switch_before_arrival = not x.g.scope.allows(x.world,visit.actor_id,"guide_b",1,x.world.facts.actors[visit.actor_id].location.cell)
+				switched_without_number = not current.has("queue_seq")
 				if save_return:
 					x = _restore_json(x)
 					if x.has("restore_error"): return {"case":"GUIDE-LIFE-CHANGE-DESK-JSON","ok":false,"error":x.restore_error}
@@ -89,7 +88,7 @@ func _life_change_desk(close_desk: bool = false, save_return: bool = false) -> D
 		if changed and need.is_empty() and current.has("queue_seq") and current.get("desk_id","")=="guide_b" and actual_new_arrival: returned = true;break
 	var final: Dictionary = x.g.state(x.world,visit.id).duplicate(true)
 	var correct_order: bool = other_seq>int(old.get("queue_seq",-1)) and int(final.get("queue_seq",-1))>other_seq
-	var row: Dictionary = {"case":"GUIDE-LIFE-CHANGE-DESK-JSON" if save_return else ("GUIDE-LIFE-CLOSED-DESK" if close_desk else "GUIDE-LIFE-CHANGE-DESK"),"json_new_instance":restored,"ok":admission.ok and restored and input_validation.is_empty() and old.get("phase","")=="desk_queue" and removal.get("accepted",false) and creation.get("accepted",false) and using_actual and using_ticks>=79 and returned and switch_before_arrival and old_privilege_cleared and new_point_local and no_remote_new_priority and actual_new_arrival and correct_order and visit.ticket_id==ticket_id and x.world.validate(_content).is_empty(),"input_validation":input_validation,"old_state":old,"removal":removal,"creation":creation,"actual_water_use":using_actual,"using_ticks":using_ticks,"switch_before_new_desk_arrival":switch_before_arrival,"switch_state":switch_state,"old_privilege_cleared":old_privilege_cleared,"new_point_local":new_point_local,"no_remote_new_priority":no_remote_new_priority,"actual_new_arrival":actual_new_arrival,"admission_evidence":admission_evidence,"other_seq":other_seq,"correct_new_queue_order":correct_order,"returned":returned,"same_clinical_ticket":visit.ticket_id==ticket_id,"final":final,"trace":evidence,"validation":x.world.validate(_content)}
+	var row: Dictionary = {"case":"GUIDE-LIFE-CHANGE-DESK-JSON" if save_return else ("GUIDE-LIFE-CLOSED-DESK" if close_desk else "GUIDE-LIFE-CHANGE-DESK"),"json_new_instance":restored,"ok":admission.ok and restored and input_validation.is_empty() and old.get("phase","")=="desk_queue" and removal.get("accepted",false) and creation.get("accepted",false) and using_actual and using_ticks>=79 and returned and switched_without_number and old_privilege_cleared and new_point_local and no_remote_new_priority and actual_new_arrival and correct_order and visit.ticket_id==ticket_id and x.world.validate(_content).is_empty(),"input_validation":input_validation,"old_state":old,"removal":removal,"creation":creation,"actual_water_use":using_actual,"using_ticks":using_ticks,"switched_without_new_number":switched_without_number,"switch_state":switch_state,"old_privilege_cleared":old_privilege_cleared,"new_point_local":new_point_local,"no_remote_new_priority":no_remote_new_priority,"actual_new_arrival":actual_new_arrival,"admission_evidence":admission_evidence,"other_seq":other_seq,"correct_new_queue_order":correct_order,"returned":returned,"same_clinical_ticket":visit.ticket_id==ticket_id,"final":final,"trace":evidence,"validation":x.world.validate(_content)}
 	_dispose(x);return row
 
 func _rejects_unchanged(world: WorldState) -> bool:
@@ -97,16 +96,16 @@ func _rejects_unchanged(world: WorldState) -> bool:
 	return not world.validate(_content).is_empty() and world.freeze()==frozen
 
 func _desk_save_ownership() -> Dictionary:
-	var x: Dictionary = _base()
+	var x: Dictionary = _base(true)
 	HospitalFactory._add_staff(x.world,"replacement","替班护士","nurse",[42,92],_content)
 	for key: String in ["d","s","w","r","f","m"]: x[key].ensure(x.world)
 	x.world.facts.staff.replacement.on_shift = false
-	var first: Dictionary = _visit(x,"owner",[40,88])
+	var first: Dictionary = _known_gp_visit(x,"owner",[40,88])
 	var other: Dictionary = {}
 	for tick: int in 600:
 		_step(x)
 		if x.g.state(x.world,first.id).get("phase","")=="working": break
-	other = _visit(x,"other",[58,90])
+	other = _known_gp_visit(x,"other",[58,90])
 	var current: Dictionary = x.g.state(x.world,first.id)
 	var checks: Dictionary = {"real_working_input":current.get("phase","")=="working" and x.world.validate(_content).is_empty()}
 	if not checks.real_working_input:
@@ -127,11 +126,11 @@ func _desk_save_ownership() -> Dictionary:
 			"wrong_reservation_staff": candidate.facts.adaptations.guide.staff_ids = ["replacement"]
 			"queue_other_desk": row.queue_desk_id = "foreign_desk"
 		checks[kind] = _rejects_unchanged(candidate)
-	# Older valid queues had no explicit queue_desk_id. Keep that save format
-	# readable; the actual desk/visit/ticket/reservation checks still apply.
-	var legacy: WorldState = WorldState.new(x.world.freeze())
-	for row: Dictionary in legacy.facts.floor_guidance.visits.values(): row.erase("queue_desk_id")
-	checks.legacy_queue_readable = legacy.validate(_content).is_empty()
+	# A current admitted queue owns its desk explicitly. Missing ownership
+	# is rejected without repairing facts or changing existing service progress.
+	var missing_owner: WorldState = WorldState.new(x.world.freeze())
+	missing_owner.facts.floor_guidance.visits.owner.erase("queue_desk_id")
+	checks.current_queue_requires_desk_owner = _rejects_unchanged(missing_owner)
 	var started: int = int(current.started_tick)
 	var remaining: int = int(current.remaining_ticks)
 	x = _restore_json(x)
@@ -155,17 +154,21 @@ func _scheduled_step(x: Dictionary) -> void:
 	_step(x)
 
 func _desk_staff_pause() -> Dictionary:
-	var x: Dictionary = _base()
+	var x: Dictionary = _base(true)
 	HospitalFactory._add_staff(x.world,"replacement","替班护士","nurse",[42,92],_content)
 	for key: String in ["d","s","w","r","f","m"]: x[key].ensure(x.world)
 	var setup: CommandResult = x.s.execute(x.world,"apply_schedule",{"changes":[{"staff_id":"replacement","schedule":_desk_schedule(true)}]})
-	var visit: Dictionary = _visit(x,"pause",[45,87])
+	var first: Dictionary = _visit(x,"before_pause",[48,85])
 	var input_validation: String = x.world.validate(_content)
 	for tick: int in 500:
 		_scheduled_step(x)
-		if x.g.state(x.world,visit.id).get("phase","")=="to_counter": break
+		if x.g.working(x.world,first.id): break
+	var visit: Dictionary = _visit(x,"pause",[49,86])
+	for tick: int in 60:
+		_scheduled_step(x)
+		if _actual_queue_admission(x,visit,x.g.state(x.world,visit.id)): break
 	var before: Dictionary = x.g.state(x.world,visit.id).duplicate(true)
-	var before_work: bool = before.get("phase","")=="to_counter" and not before.has("remaining_ticks") and x.space.at(x.world,"guide_nurse",1,x.space.guidance_operator_cell(x.world,"guide","guide_nurse")) and not x.world.facts.moves.has("guide_nurse")
+	var queued: bool = x.g.working(x.world,first.id) and before.get("phase","")=="desk_queue" and _actual_queue_admission(x,visit,before)
 	var rest: CommandResult = x.s.execute(x.world,"apply_schedule",{"changes":[{"staff_id":"guide_nurse","schedule":_desk_schedule(true)}]})
 	var paused: bool = true
 	var queue_kept: bool = true
@@ -175,7 +178,7 @@ func _desk_staff_pause() -> Dictionary:
 	for tick: int in 150:
 		_scheduled_step(x)
 		var state: Dictionary = x.g.state(x.world,visit.id)
-		paused = paused and state.receipts.is_empty() and not state.has("remaining_ticks") and x.g.worked_staff().is_empty()
+		paused = paused and state.receipts.is_empty() and not state.has("remaining_ticks")
 		queue_kept = queue_kept and state.get("desk_id","")=="guide" and state.get("queue_seq",-1)==before.get("queue_seq",-2)
 		saw_release = saw_release or x.world.facts.floor_guidance.releases.has("guide_nurse")
 		var problem: String = x.world.validate(_content)
@@ -199,11 +202,11 @@ func _desk_staff_pause() -> Dictionary:
 	var final: Dictionary = x.g.state(x.world,"pause").duplicate(true)
 	var receipt: Dictionary = final.receipts[0] if not final.receipts.is_empty() else {}
 	var completed: bool = final.get("phase","")=="ready" and receipt.get("desk_id","")=="guide" and receipt.get("nurse_id","")=="replacement" and final.receipts.size()==1
-	var row: Dictionary = {"case":"GUIDE-DESK-STAFF-PAUSE","ok":input_validation.is_empty() and setup.accepted and before_work and rest.accepted and paused and queue_kept and saw_release and valid_boundaries and saved_pause and replacement.accepted and actual_work and work_ticks==60 and completed and x.world.validate(_content).is_empty(),"input_validation":input_validation,"counter_approach_only_after_nurse_arrival":before_work,"rest_command":rest.to_record(),"no_work_while_unstaffed":paused,"same_desk_queue_kept":queue_kept,"actual_nurse_release":saw_release,"all_pause_boundaries_valid":valid_boundaries,"pause_validation_errors":validation_errors,"paused_json_new_instance":saved_pause,"replacement_command":replacement.to_record(),"actual_patient_and_replacement_work":actual_work,"actual_work_ticks":work_ticks,"same_desk_completed_once":completed,"all_actors":x.world.facts.actors.duplicate(true),"replacement_location":x.world.facts.actors.replacement.location.duplicate(true),"replacement_move":x.world.facts.moves.get("replacement",{}).duplicate(true),"replacement_staff":x.world.facts.staff.replacement.duplicate(true),"desk_state":x.world.facts.floor_guidance.desks.get("guide",{}).duplicate(true),"release_state":x.world.facts.floor_guidance.releases.duplicate(true),"before":before,"paused":paused_snapshot,"final":final,"validation":x.world.validate(_content)}
+	var row: Dictionary = {"case":"GUIDE-DESK-STAFF-PAUSE","ok":input_validation.is_empty() and setup.accepted and queued and rest.accepted and paused and queue_kept and saw_release and valid_boundaries and saved_pause and replacement.accepted and actual_work and work_ticks==60 and completed and x.world.validate(_content).is_empty(),"input_validation":input_validation,"actually_queued_before_rest":queued,"rest_command":rest.to_record(),"no_work_while_unstaffed":paused,"same_desk_queue_kept":queue_kept,"actual_nurse_release":saw_release,"all_pause_boundaries_valid":valid_boundaries,"pause_validation_errors":validation_errors,"paused_json_new_instance":saved_pause,"replacement_command":replacement.to_record(),"actual_patient_and_replacement_work":actual_work,"actual_work_ticks":work_ticks,"same_desk_completed_once":completed,"all_actors":x.world.facts.actors.duplicate(true),"replacement_location":x.world.facts.actors.replacement.location.duplicate(true),"replacement_move":x.world.facts.moves.get("replacement",{}).duplicate(true),"replacement_staff":x.world.facts.staff.replacement.duplicate(true),"desk_state":x.world.facts.floor_guidance.desks.get("guide",{}).duplicate(true),"release_state":x.world.facts.floor_guidance.releases.duplicate(true),"before":before,"paused":paused_snapshot,"final":final,"validation":x.world.validate(_content)}
 	_dispose(x);return row
 
 func _desk_close_active() -> Dictionary:
-	var x: Dictionary = _base()
+	var x: Dictionary = _base(true)
 	x.m.ensure(x.world)
 	var first: Dictionary = _visit(x,"active",[40,88])
 	for tick: int in 600:

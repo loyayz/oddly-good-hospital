@@ -131,10 +131,6 @@ func _actual_and_structural() -> void:
 		c.world.facts.staff.test_staff_0[edit.field] = edit.value
 		_query("actual_excludes_"+str(edit.label),c,_pairs(FACILITIES,_without("test_staff_0")))
 		_query("structural_keeps_"+str(edit.label),c,_pairs(),true)
-	# Doctors do not have the nurse's base precondition.
-	var no_doctor_base: Dictionary = _context()
-	no_doctor_base.world.facts.staff.test_staff_0.base_prepared=false
-	_query("gp_ignores_nurse_only_base_flag",no_doctor_base,_pairs())
 	var unqualified: Dictionary = _context()
 	unqualified.world.facts.staff.test_staff_0.abilities.diagnosis = 0
 	for structural: bool in [false,true]:
@@ -159,10 +155,6 @@ func _between_call_freshness() -> void:
 	_query("no_touch_shift_removed",c,_pairs(FACILITIES,_without("test_staff_0")))
 	c.world.facts.staff.test_staff_0.on_shift = true
 	_query("no_touch_shift_restored",c,_pairs())
-	c.world.facts.staff.test_staff_0.base_prepared = false
-	_query("no_touch_doctor_base_flag_not_a_readiness_gate",c,_pairs())
-	c.world.facts.staff.test_staff_0.base_prepared = true
-	_query("no_touch_readiness_restored_after_false",c,_pairs())
 	HospitalFactory._add_staff(c.world,"zz_added_staff","新候选医生","doctor",[64,24],_content)
 	_query("no_touch_new_staff_visible",c,_pairs(FACILITIES,STAFF+["zz_added_staff"]))
 	c.world.facts.staff.erase("zz_added_staff")
@@ -244,8 +236,8 @@ func _outpatient_selected_fixture() -> void:
 	for index: int in 2:
 		var room_id: String = "quote_room_"+str(index)
 		var origin: Array = [46+index*18,30]
-		HospitalFactory._add_room(c.world,{"id":room_id,"type":"treatment","anchor":origin,"size":[8,8],"door":{"definition_id":"DR04","edge":"south","offset":3}},_content)
-		HospitalFactory._add_facility(c.world,{"id":"quote_facility_"+str(index),"definition_id":"M09","anchor":[int(origin[0])+1,int(origin[1])+1],"size":_content.facility_definition("M09").footprint,"room_id":room_id},_content)
+		HospitalFactory._add_room(c.world,{"id":room_id,"type":"core:treatment","anchor":origin,"size":[8,8],"door":{"definition_id":"core:DR04","edge":"south","offset":3}},_content)
+		HospitalFactory._add_facility(c.world,{"id":"quote_facility_"+str(index),"definition_id":"core:M09","anchor":[int(origin[0])+1,int(origin[1])+1],"size":_content.facility_definition("core:M09").footprint,"room_id":room_id},_content)
 	c.world.touch()
 	var facilities: Array = ["quote_facility_0","quote_facility_1"]
 	for structural: bool in [false,true]:

@@ -7,6 +7,12 @@ var _basis: Array = []
 var _by_staff: Dictionary = {}
 var _route_basis: Array = []
 var _pending_regions: Dictionary = {}
+var _source_owners: Dictionary = {}
+var _source_staff: Dictionary = {}
+# Filled beds retain their owners through vitals changes. A retired owner
+# still needs a live release check until their body and reservation are clear.
+var _vitals_relevant: bool = true
+var _pending_owner_release: bool = false
 
 func _init(owner: HospitalStaffWellbeing) -> void:
 	_owner = weakref(owner)
@@ -17,42 +23,53 @@ func sync(world: WorldState) -> void:
 	if not state.has("personal_beds"):
 		state.personal_beds = {}
 	var owners: Dictionary = state.personal_beds
-	var signature: Array = [world.geometry_revision,world.ids("staff"),world.facility_ids("SE04"),owners.duplicate(true)]
-	for staff_id: String in world.ids("staff"):
-		var staff: Dictionary = world.facts.staff[staff_id]
-		var actor: Dictionary = world.facts.actors[staff_id]
-		signature.append([staff_id,staff.get("departed",false),actor.species_id,actor.get("body_binding_id",""),actor.location.kind])
-	for adaptation_id: String in world.ids("adaptations"):
-		var adaptation: Dictionary = world.facts.adaptations[adaptation_id]
-		signature.append([adaptation_id,adaptation.kind,adaptation.get("actor_id","") if adaptation.kind=="facility" else "",adaptation.get("staff_ids",[]),adaptation.get("footprint",[]),adaptation.get("span",0)])
-	for bed_id: String in world.facility_ids("SE04"):
-		var bed: Dictionary = world.facts.facilities[bed_id]
-		signature.append([bed_id,bed.get("failed",false),bed.get("stored",false),HospitalRemodel.blocked(world,bed_id),HospitalStaffWellbeing._is_dormitory(world.facts.rooms.get(bed.get("room_id",""),{}))])
-	for bed_id: String in owners:
-		var staff_id: String = str(owners[bed_id].staff_id)
-		var staff: Dictionary = world.facts.staff.get(staff_id,{})
-		if staff.is_empty() or staff.get("departed",false):
-			# Only a departing owner's actual bed release affects this lifecycle.
-			signature.append([bed_id,state.reservations.has(bed_id),world.facts.actors.get(staff_id,{}).get("location",{}).duplicate(true)])
+	var signature: Array = [world.geometry_revision,world.fact_revision("staff_availability"),world.fact_revision("staff_vitals") if _vitals_relevant else 0,world.fact_revision("adaptations"),world.fact_revision("facility_availability"),world.fact_revision("remodels"),world.facts.staff.size(),owners.size()]
 	# Dynamic opportunity belongs to the remaining candidates, not every body
 	# and journey in the hospital. Their exact fit regions were already proved
 	# by the previous batch; the original static/lifecycle basis owns their age.
-	if _world!=null and _world.get_ref()==world and signature==_basis and _pending_route_basis(world,owners,space)==_route_basis: return
+	if _world!=null and _world.get_ref()==world and is_same(_source_owners,owners) and is_same(_source_staff,world.facts.staff) and not _pending_owner_release and signature==_basis and _pending_route_basis(world,owners,space)==_route_basis: return
 	_world = weakref(world)
+	_source_owners = owners
+	_source_staff = world.facts.staff
 	_by_staff.clear()
 	_pending_regions.clear()
+	_pending_owner_release = false
 	for bed_id: String in owners.keys():
 		var staff_id: String = str(owners[bed_id].staff_id)
 		var staff: Dictionary = world.facts.staff.get(staff_id,{})
 		var adapter: Dictionary = world.facts.adaptations.get(bed_id,{})
 		var released: bool = not state.reservations.has(bed_id) and adapter.get("actor_id","")!=staff_id and (not world.facts.actors.has(staff_id) or not world.facts.facilities.has(bed_id) or not space.overlaps_facility(world,staff_id,bed_id))
 		var exists: bool = world.facts.facilities.has(bed_id) or world.facts.inventory.get("build_items",{}).has(bed_id)
-		if not exists or (staff.is_empty() or staff.get("departed",false)) and released:
+		var retired: bool = staff.is_empty() or staff.get("departed",false)
+		if not exists or retired and released:
 			owners.erase(bed_id)
-		else: _by_staff[staff_id] = bed_id
+		else:
+			_by_staff[staff_id] = bed_id
+			if retired: _pending_owner_release = true
+	signature[signature.size()-1] = owners.size()
+	var free_beds: Array = []
+	for bed_id: String in world.facility_ids("core:SE04"):
+		if owners.has(bed_id): continue
+		var bed: Dictionary = world.facts.facilities[bed_id]
+		if bed.get("stored",false) or bed.get("failed",false) or HospitalRemodel.blocked(world,bed_id) or not HospitalStaffWellbeing._is_dormitory(world.facts.rooms.get(bed.get("room_id",""),{})): continue
+		free_beds.append(bed_id)
+	# Exact vitals order only competes for an unowned bed. Full ownership
+	# still releases through the live physical checks above.
+	if free_beds.is_empty():
+		_vitals_relevant = false
+		signature[2] = 0
+		_basis = signature
+		_route_basis = []
+		return
+	_vitals_relevant = true
+	signature[2] = world.fact_revision("staff_vitals")
 	var staff_ids: Array = []
 	for staff_id: String in world.ids("staff"):
 		if not _by_staff.has(staff_id) and not world.facts.staff[staff_id].get("departed",false) and world.facts.actors[staff_id].location.kind=="floor": staff_ids.append(staff_id)
+	if staff_ids.is_empty():
+		_basis = signature
+		_route_basis = []
+		return
 	var awake_limit: int = ceili(float(space.content.balance.staff_sleep.awake_limit_seconds)/WorldState.TICK_SECONDS)
 	staff_ids.sort_custom(func(a: String,b: String)->bool:
 		var first: Dictionary = world.facts.staff[a]
@@ -64,14 +81,6 @@ func sync(world: WorldState) -> void:
 		if first.energy!=second.energy: return first.energy<second.energy
 		return a<b)
 	var candidates: Dictionary = {}
-	var free_beds: Array = []
-	for bed_id: String in world.facility_ids("SE04"):
-		if not owners.has(bed_id): free_beds.append(bed_id)
-	if staff_ids.is_empty() or free_beds.is_empty():
-		signature[3] = owners.duplicate(true)
-		_basis = signature
-		_route_basis = []
-		return
 	# No ownership, actor or layout changes occur while collecting this batch.
 	# Share sealed before-layout exit witnesses across all staff/bed candidates;
 	# each prospective round trip still has its own independent candidate world.
@@ -83,8 +92,6 @@ func sync(world: WorldState) -> void:
 		var shape_key: String = JSON.stringify([space.body(actor),space.clearance(actor)],"",true,true)
 		var geometry: Dictionary = geometry_eligibility.get_or_add(shape_key,{})
 		for bed_id: String in free_beds:
-			var bed: Dictionary = world.facts.facilities[bed_id]
-			if bed.get("stored",false) or bed.get("failed",false) or HospitalRemodel.blocked(world,bed_id) or not HospitalStaffWellbeing._is_dormitory(world.facts.rooms.get(bed.get("room_id",""),{})): continue
 			# Only a confirmed fixed-geometry failure rejects another equal body.
 			# Successful pairs keep the original full live round trip, with no
 			# extra preflight; dynamic failures are never shared as rejections.
@@ -107,9 +114,12 @@ func sync(world: WorldState) -> void:
 	for bed_id: String in assigned:
 		owners[bed_id] = {"staff_id":assigned[bed_id]}
 		_by_staff[assigned[bed_id]] = bed_id
+		_pending_regions.erase(bed_id)
+	_vitals_relevant = assigned.size()!=free_beds.size()
+	if not _vitals_relevant: signature[2] = 0
+	signature[signature.size()-1] = owners.size()
 	# Store the new ownership identity so the next ordinary step does no batch
 	# matching. Real lifecycle/layout events invalidate this derived basis.
-	signature[3] = owners.duplicate(true)
 	_basis = signature
 	_route_basis = _pending_route_basis(world,owners,space)
 
@@ -123,8 +133,7 @@ func _remember_regions(bed_id: String, fit: Dictionary, staff_id: String) -> voi
 		if not rect in saved.regions: saved.regions.append(rect)
 
 func _pending_route_basis(world: WorldState, owners: Dictionary, space: HospitalSpace) -> Array:
-	var assigned: Dictionary = {}
-	for owner: Dictionary in owners.values(): assigned[owner.staff_id] = true
+	if _pending_regions.is_empty(): return []
 	var floors: Dictionary = {}
 	var eligible: Dictionary = {}
 	for bed_id: String in _pending_regions:
@@ -132,7 +141,7 @@ func _pending_route_basis(world: WorldState, owners: Dictionary, space: Hospital
 		var bed: Dictionary = _pending_regions[bed_id]
 		var pending: bool = false
 		for staff_id: String in bed.staff_ids:
-			if assigned.has(staff_id): continue
+			if _by_staff.has(staff_id): continue
 			eligible[staff_id] = true
 			pending = true
 		if not pending: continue
@@ -161,16 +170,16 @@ func _pending_route_basis(world: WorldState, owners: Dictionary, space: Hospital
 	ordered_floors.sort()
 	for floor_id: int in ordered_floors:
 		var regions: Array[Rect2] = floors[floor_id]
-		local.append([floor_id,_indexed_regions(space._actor_index,floor_id,regions),_indexed_regions(space.movement._sweep_index,floor_id,regions)])
+		local.append([floor_id,_indexed_regions(space._actor_index,floor_id,regions,false),_indexed_regions(space._actor_index,floor_id,regions,true)])
 		for region: Dictionary in space._reservation_regions_many(world,floor_id,regions):
 			local.append([region.reservation_id,region.rect,region.reservation.duplicate(true)])
 	return [subjects,local,space.navigation.connection_basis(world)]
 
-func _indexed_regions(index: BodyIndex, floor_id: int, regions: Array[Rect2]) -> Array:
+func _indexed_regions(index: BodyIndex, floor_id: int, regions: Array[Rect2], swept: bool) -> Array:
 	var result: Array = []
-	for id: String in index.candidates_in_regions(floor_id,regions):
-		var record: BodyIndex.Record = index.record(id)
-		result.append([id,record.rect,record.regions.duplicate()])
+	for id: String in index.candidates_in_regions(floor_id,regions,[],swept):
+		var record: BodyIndex.Record = index._sweeps[id] if swept else index.record(id)
+		result.append([id,record.sweep_bounds if swept else record.rect,record.regions.duplicate()])
 	return result
 
 func bed_for(world: WorldState, staff_id: String) -> String:
@@ -184,6 +193,6 @@ static func validate(world: WorldState) -> String:
 	for bed_id: Variant in world.facts.staff_life.personal_beds:
 		var owner: Variant = world.facts.staff_life.personal_beds[bed_id]
 		var bed: Dictionary = world.facts.facilities.get(bed_id,world.facts.inventory.get("build_items",{}).get(bed_id,{}))
-		if not bed_id is String or not owner is Dictionary or not owner.get("staff_id") is String or bed.get("definition_id","")!="SE04" or not world.facts.staff.has(owner.staff_id) or seen.has(owner.staff_id): return "个人床归属引用或互斥无效"
+		if not bed_id is String or not owner is Dictionary or not owner.get("staff_id") is String or bed.get("definition_id","")!="core:SE04" or not world.facts.staff.has(owner.staff_id) or seen.has(owner.staff_id): return "个人床归属引用或互斥无效"
 		seen[owner.staff_id] = true
 	return ""

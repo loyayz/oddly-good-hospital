@@ -5,11 +5,11 @@ func _run() -> void:
 	var suite: RefCounted = load("res://tests/acceptance/public_area_use.gd").new()
 	suite._content = content
 	var x: Dictionary = suite._areas()
-	suite._facility(x,"life_toilet","FUR07",[39,68],"west")
+	suite._facility(x,"life_toilet","core:FUR07",[39,68],"west")
 	x.world.touch()
 	var visit: Dictionary = suite._visit(x,"life_patient",[38,90])
 	x.world.facts.sim_tick = 1800
-	x.l._begin_need(x.world,visit)
+	x.l._begin_need(x.world,visit,"toilet")
 	var need: Dictionary = x.world.facts.waiting_life.needs[visit.id]
 	var prefix: String = OS.get_cmdline_user_args()[0]
 	FileAccess.open(prefix+"-outside-predecessor.bin",FileAccess.WRITE).store_var(x.world.freeze(),true)

@@ -6,10 +6,10 @@ var suite=Cases.new()
 func _initialize()->void:call_deferred("run")
 func initial()->Dictionary:
  var s:HospitalSimulation=suite._fixture();suite._history_height(s,2)
- var built:CommandResult=suite._command(s,"connector_build",{"definition_id":"VC02","floor_id":1,"cell":[36,72]})
+ var built:CommandResult=suite._command(s,"connector_build",{"definition_id":"core:VC03","floor_id":1,"cell":[36,69]})
  var id:String=suite._connection(s);var ext:CommandResult=suite._command(s,"connector_extend",{"connection_id":id,"floor_id":2})
  s.world.facts.connectors[id].condition=60.0 # Legal historical wear boundary; not a claimed naturally generated wear history.
- suite._add_actor(s,"rider","S49",[44,82],1)
+ suite._add_actor(s,"rider","core:S49",[44,82],1)
  var order:CommandResult=suite._command(s,"maintenance_order",{"facility_id":id})
  var r:Dictionary={"ok":built.accepted and ext.accepted and order.accepted,"order":order.to_record(),"job_id":order.changed_ids[0] if order.accepted else "","facts":s.world.freeze(),"validation":s.world.validate(suite.content)};s.dispose();return r
 func calibrate(facts:Dictionary,job_id:String)->int:

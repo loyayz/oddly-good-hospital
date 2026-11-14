@@ -121,7 +121,7 @@ func _upgrade() -> Dictionary:
 	var session: Dictionary={}
 	for row: Dictionary in world.facts.sessions.values():
 		if row.get("facility_id","")==TARGET:session=row.duplicate(true)
-	checks.legal_active_M09=world.validate(content).is_empty() and item.definition_id=="M09" and not session.is_empty() and world.facts.adaptations.has(TARGET)
+	checks.legal_active_M09=world.validate(content).is_empty() and item.definition_id=="core:M09" and not session.is_empty() and world.facts.adaptations.has(TARGET)
 	if not checks.legal_active_M09:return {"reason":"active M09 boundary missing"}
 	var attempt_id: String=session.attempt_id
 	watched_session=session.id;watched_attempt=attempt_id
@@ -135,7 +135,7 @@ func _upgrade() -> Dictionary:
 	var rejected: Array=_batch([_record("machine_upgrade",{"facility_id":TARGET,"target_level":1})])
 	checks.direct_rejection_atomic=not rejected[0].accepted and HospitalLedger.balance(world)==initial_cash and item.grade==initial_grade and world.facts.maintenance.upgrades==initial_orders and _promise_equal(world.facts.attempts[attempt_id],promised) and world.facts.inventory.issues[attempt_id]==issue
 	if not checks.direct_rejection_atomic:return {"reason":"original rejection/atomicity not established"}
-	var prepare: Array=_batch([_record("remodel_prepare",{"commands":[{"kind":"build_move","target_id":TARGET,"floor_id":item.floor_id,"cell":item.cell.duplicate()}],"safe_transfer":true})])
+	var prepare: Array=_batch([_record("remodel_prepare",{"upgrade_facility_id":TARGET,"target_level":1,"safe_transfer":true})])
 	if not prepare[0].accepted:return {"reason":"prepare rejected"}
 	var arrangement: String=prepare[0].changed_ids[0]
 	checks.preparation_cold_restore=_restore("preparing")
@@ -143,7 +143,7 @@ func _upgrade() -> Dictionary:
 	var quote: Dictionary={}
 	var prepare_steps: int=0
 	for i: int in 600:
-		quote=sim.services.remodel.preview(world,arrangement)
+		quote=sim.services.maintenance.upgrade_quote(world,{"facility_id":TARGET,"target_level":1,"preparation_id":arrangement})
 		if quote.get("ok",false):break
 		_step("safe_transfer");prepare_steps+=1
 	_save("safe-transfer-boundary")
@@ -152,10 +152,10 @@ func _upgrade() -> Dictionary:
 	checks.compatibility_reached_by_dispatch=not world.facts.actors.bench_patient_0085.has("support_facility_id")
 	if not checks.frozen_safe_release:return {"reason":"safe release not reached","prepare_steps":prepare_steps,"quote_reason":quote.get("reason",""),"suspended":suspended,"original_session":session,"remodel":world.facts.remodels[arrangement]}
 	var cash: int=HospitalLedger.balance(world)
-	var applied: Array=_batch([_record("remodel_apply",{"order_id":arrangement,"quote":{"price":quote.price,"refund":quote.refund,"layout":quote.layout}}),_record("machine_upgrade",{"facility_id":TARGET,"target_level":1})])
-	checks.same_command_phase=applied.size()==2 and applied[0].accepted and applied[1].accepted
+	var applied: Array=_batch([_record("machine_upgrade",{"facility_id":TARGET,"target_level":1,"preparation_id":arrangement,"cost":quote.cost})])
+	checks.same_command_phase=applied.size()==1 and applied[0].accepted and world.facts.remodels[arrangement].state=="applied"
 	if not checks.same_command_phase:return {"reason":"apply/upgrade rejected","quote":{ "price":quote.price,"refund":quote.refund,"layout":quote.layout}}
-	var order_id: String=applied[1].changed_ids[0]
+	var order_id: String=applied[0].changed_ids[0]
 	var order: Dictionary=world.facts.maintenance.upgrades[order_id]
 	checks.one_420_payment=HospitalLedger.balance(world)==cash-420 and order.stages.size()==1 and order.stages[0].price==420 and order.remaining_milli==30000
 	checks.zero_before_arrival=true;checks.old_promise_kept=true;checks.grade_only_on_completion=true;checks.suspended_work_kept=true
@@ -229,10 +229,7 @@ func _observation_facts() -> Dictionary:
 	for actor: Dictionary in world.facts.actors.values():
 		var loc: Dictionary=actor.location
 		if loc.kind=="floor" and int(loc.floor_id) in [1,3,4] and absf(float(loc.cell[0])-86)<8 and absf(float(loc.cell[1])-44)<8:nearby.append(actor.duplicate(true))
-	var tickets: Array=[]
-	for move: Dictionary in world.facts.moves.values():
-		if move.get("transit_ticket",{}).get("connector_id","")=="benchmark_lift":tickets.append({"actor_id":move.actor_id,"ticket":move.transit_ticket.duplicate(true)})
-	return {"tick":world.sim_tick,"worker":world.facts.actors.get("maintenance_contractor_00000226",{}).duplicate(true),"worker_move":world.facts.moves.get("maintenance_contractor_00000226",{}).duplicate(true),"lift":world.facts.connectors.benchmark_lift.duplicate(true),"patient0003":world.facts.actors.bench_patient_0003.duplicate(true),"patient0003_move":world.facts.moves.get("bench_patient_0003",{}).duplicate(true),"nearby_floor_bodies":nearby,"lift_tickets":tickets}
+	return {"tick":world.sim_tick,"worker":world.facts.actors.get("maintenance_contractor_00000226",{}).duplicate(true),"worker_move":world.facts.moves.get("maintenance_contractor_00000226",{}).duplicate(true),"lift":world.facts.connectors.benchmark_lift.duplicate(true),"patient0003":world.facts.actors.bench_patient_0003.duplicate(true),"patient0003_move":world.facts.moves.get("bench_patient_0003",{}).duplicate(true),"nearby_floor_bodies":nearby}
 func _observe_eight(input_facts: Dictionary) -> void:
 	var unchanged: bool=sim.world.freeze()==input_facts
 	_save("cold-start")

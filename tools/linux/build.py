@@ -15,7 +15,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 ENGINE_VERSION = '4.7.2.stable.official.ed1daf0bf'
 ENGINE_SHA = '8d106cbe6144c2dc7e881d61d2429c1a8a76e6b22ef48bd5e48dcf934953f71e'
-DIRS = dict(soplex='soplex-a00610534e044f35aa298059eb963312336c4c9c', scip='scip-10.1.0', boost='boost_1_92_0', rapidjson='rapidjson-24b5e7a8b27f42fa16b96fc70aade9106cf7102f', sqlite='sqlite-amalgamation-3540000', zip='minizip-ng-4.2.2', zlib='zlib-1.3.2')
+DIRS = dict(boost='boost_1_92_0', rapidjson='rapidjson-24b5e7a8b27f42fa16b96fc70aade9106cf7102f', sqlite='sqlite-amalgamation-3540000', zip='minizip-ng-4.2.2', zlib='zlib-1.3.2')
 
 def digest(path):
     h = hashlib.sha256()
@@ -57,27 +57,20 @@ def capture(cache, output):
         archives[name] = item | {'url': lock['url']}
     # Capture the actual inputs, not an assertion that historical cache builds are reproducible.
     files = set()
-    for folder in [cache/'deps'/v for v in DIRS.values()] + [cache/'prefix/include', cache/'build/scip/scip', cache/'build/soplex/soplex']:
+    for folder in [cache/'deps'/v for v in DIRS.values()]:
         if not folder.is_dir():
             raise ValueError('Required dependency tree missing: ' + str(folder))
         files.update(p for p in folder.rglob('*') if p.is_file() and p.suffix in ('.h', '.hpp', '.ipp', '.tcc', '.inc', '.c', '.cpp', '.hh', '.hxx'))
     # Capture GMP C/C++ headers and their actual transitive system includes.
-    header_deps = run(['g++', '-M', '-MT', 'headers', '-x', 'c++', '-'], input_text='#include <gmpxx.h>\n')
+    header_deps = run(['g++', '-M', '-MT', 'headers', '-x', 'c++', '-'], input_text='#include <gmp.h>\n')
     dependency_paths = shlex.split(header_deps.replace('\\\n', ' ').split(':', 1)[1])
     files.update(Path(p) for p in dependency_paths if Path(p).is_file())
-    files.update(cache/'build'/name/'CMakeCache.txt' for name in ('scip', 'soplex'))
-    artifacts = {name: record(path) for name, path in {
-        'scip':cache/'build/scip/lib/libscip.a', 'soplex':cache/'build/soplex/lib/libsoplex.a',
-        'mpfr':cache/'prefix/lib/libmpfr.so',
-        'gmp':Path(run(['g++','-print-file-name=libgmp.so'])),
-        'gmpxx':Path(run(['g++','-print-file-name=libgmpxx.so']))}.items()}
-    for name in ('gmp', 'gmpxx'):
-        if not Path(artifacts[name]['path']).is_absolute():
-            raise ValueError('GMP development package required')
-    obj = {'schema':1, 'cache':str(cache), 'archives':archives, 'inputs':[record(p) for p in sorted(files)],
-           'artifacts':artifacts, 'tools':{n:tool(n) for n in ('cc','g++','ar','readelf')},
-           'provenance_note':'Locally captured prebuilt cache, not independently reproduced. Static archive identity and current headers/configuration recorded; historical compiler identity must be audited using supplied build records.',
-           'build_records':[record(cache/n) for n in ('build_dependencies.sh','soplex-configure.log','scip-configure.log') if (cache/n).is_file()]}
+    gmp = Path(run(['g++', '-print-file-name=libgmp.so']))
+    if not gmp.is_absolute():
+        raise ValueError('GMP development package required')
+    obj = {'schema': 1, 'cache': str(cache), 'archives': archives,
+           'inputs': [record(p) for p in sorted(files)], 'artifacts': {'gmp': record(gmp)},
+           'tools': {name: tool(name) for name in ('cc', 'g++', 'readelf')}}
     write_json(output, obj)
     print('Captured cache manifest:', output)
 
@@ -104,7 +97,7 @@ def native(a):
     if platform.system()!='Linux' or platform.machine() not in ('x86_64','AMD64'):
         raise ValueError('Build host must be Linux x86_64')
     config=json.loads(a.inputs.read_text())
-    for item in list(config['archives'].values())+config['inputs']+list(config['artifacts'].values())+list(config['tools'].values())+config['build_records']:
+    for item in list(config['archives'].values())+config['inputs']+list(config['artifacts'].values())+list(config['tools'].values()):
         checked(item)
     # A locally edited manifest cannot silently change upstream archive pins.
     locks=json.loads((Path(__file__).parent/'dependencies.lock.json').read_text())
@@ -128,17 +121,17 @@ def native(a):
     for name in 'adler32 crc32 deflate infback inffast inflate inftrees trees zutil compress uncompr'.split():
         compile_one(deps['zlib']/(name+'.c'),zflags)
     compile_one(src/'platform_backup_zip.c',zflags)
-    cflags=base+['-std=c++17','-DNDEBUG','-DSCIP_STATIC_DEFINE','-Wall','-Wextra','-Werror','-I',str(b)]
-    for p in (deps['soplex']/'src',r/'build/soplex',r/'build/scip',deps['scip']/'src',r/'prefix/include',deps['boost'],deps['rapidjson']/'include',deps['zip'],deps['zlib']):
+    cflags=base+['-std=c++17','-DNDEBUG','-Wall','-Wextra','-Werror','-I',str(b)]
+    for p in (deps['boost'],deps['rapidjson']/'include',deps['zip'],deps['zlib']):
         cflags+=['-isystem',str(p)]
     compile_one(src/'platform_arrivals.cpp',cflags,cxx)
     target=a.output.resolve(); tmp=target.with_suffix('.so.partial')
-    commands.append([cxx,'-shared','-Wl,-z,defs','-Wl,-rpath,$ORIGIN','-o',str(tmp)]+objects+[config['artifacts'][k]['path'] for k in ('scip','soplex','mpfr','gmpxx','gmp')]+['-pthread','-ldl'])
+    commands.append([cxx,'-shared','-Wl,-z,defs','-Wl,-rpath,$ORIGIN','-o',str(tmp)]+objects+[config['artifacts']['gmp']['path']]+['-pthread','-ldl'])
     source_files=[record(p) for p in sorted(src.rglob('*')) if p.is_file() and p.suffix in ('.c','.h','.cpp','.inc')]
     linux=ROOT/'game/platform/linux'
     if linux.exists():
         source_files += [record(p) for p in sorted(linux.rglob('*')) if p.is_file() and p.suffix in ('.c','.h','.cpp','.inc')]
-    builder_files=[record(Path(__file__).resolve()), record(ROOT/'tools/build-platform-linux.py'), record(Path(__file__).with_name('dependencies.lock.json')), record(Path(__file__).with_name('build-dependencies.sh'))]
+    builder_files=[record(Path(__file__).resolve()), record(ROOT/'tools/build-platform-linux.py'), record(Path(__file__).with_name('dependencies.lock.json'))]
     manifest={'builder_files':builder_files,'schema':1,'status':'planned' if a.dry_run else 'building','engine':record(a.godot),'engine_version':ENGINE_VERSION,'cache_manifest':record(a.inputs),'dependency_provenance':config,'sources':source_files,'commands':commands,'output':str(target)}
     write_json(b/'build-manifest.json',manifest)
     if a.dry_run:

@@ -26,7 +26,7 @@ func query(sim: HospitalSimulation, label: String, executable: bool, reason: Str
  var quotes: Array = sim.clinic.compare_plans(sim.world,visit.id)
  save(label+"-quotes",quotes)
  for quote: Dictionary in quotes:
-  if quote.plan_id=="P_D09_SURGERY": continue
+  if quote.plan_id=="core:P_D09_SURGERY": continue
   check(label+"_current_"+str(quote.plan_id),quote.ok==executable and quote.structural_ok and (quote.get("facility_id","")==facility_id if executable else reason in quote.reason and quote.availability_reason==quote.reason),quote)
   var structural: Dictionary = sim.clinic.plan_quote(sim.world,visit.id,quote.plan_id,{"structural_only":true,"ignore_supplies":true})
   check(label+"_structural_"+str(quote.plan_id),structural.ok and structural.structural_ok,structural)
@@ -50,7 +50,7 @@ func run() -> void:
  query(sim,"repaired",true,"")
  sim.dispose()
  var closed: Dictionary = repaired.duplicate(true)
- closed.rooms.room_physical.open=false
+ closed.rooms.room_physical.open_intent=false
  sim=bind("closed",closed)
  query(sim,"closed",false,"房间已关闭")
  sim.dispose()
@@ -58,7 +58,7 @@ func run() -> void:
  # room flags change before binding; positions and maintenance defaults do not.
  var alternative: Dictionary = read(args[1])
  save("alternative-raw",alternative)
- alternative.rooms.room_physical.open=true
+ alternative.rooms.room_physical.open_intent=true
  alternative.facilities.zombie_machine.failed=true
  sim=bind("alternative",alternative)
  query(sim,"alternative",true,"","zz_alternative_machine")

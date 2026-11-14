@@ -119,8 +119,14 @@ $platformObject = Join-Path $abiRoot 'platform_session_guard.o'
 & $zigExe cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c `
     (Join-Path $repoRoot 'game/platform/windows/platform_session_guard.c') -I $abiRoot -I $sqliteRoot -o $platformObject
 if ($LASTEXITCODE -ne 0) { throw 'Platform binding compilation failed.' }
-& $zigExe c++ -target x86_64-windows-gnu -O2 -shared -s $platformObject $sqliteObject @($math.objects) @($math.libraries) -o $outputPath -lkernel32 -ladvapi32
-if ($LASTEXITCODE -ne 0) { throw 'Platform bridge compilation failed.' }
+$candidatePath = Join-Path (Split-Path $outputPath) ("platform-" + [Guid]::NewGuid().ToString('N') + '.dll')
+try {
+    & $zigExe c++ -target x86_64-windows-gnu -O2 -shared -s $platformObject $sqliteObject @($math.objects) @($math.libraries) -o $candidatePath -lkernel32 -ladvapi32
+    if ($LASTEXITCODE -ne 0) { throw 'Platform bridge link failed.' }
+    [IO.File]::Move($candidatePath, $outputPath, $true)
+} finally {
+    if (Test-Path -LiteralPath $candidatePath) { Remove-Item -LiteralPath $candidatePath }
+}
 [PSCustomObject]@{
     output = $outputPath
     bytes = (Get-Item -LiteralPath $outputPath).Length

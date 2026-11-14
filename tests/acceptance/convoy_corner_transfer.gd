@@ -27,9 +27,9 @@ func probe(saved: Dictionary) -> Dictionary:
  var id: String=world.facts.visits[saved.visit_id].actor_id
  var m: Dictionary=world.facts.moves[id];var actor: Dictionary=world.facts.actors[id]
  var segment: Dictionary=m.path[m.cursor]
- var facts=world.freeze();var sweeps=sim.space.movement._accepted_sweeps.duplicate(true)
+ var facts=world.freeze();var sweeps=sim.space._actor_index._sweeps.duplicate(true)
  var contact=sim.space.movement._convoy_turn_contact(world,actor,m,segment)
- var checks: Dictionary={"legal_corner_input":world.validate(content).is_empty() and actor.location.cell==[51.0,78.0],"detects_body_beyond_actual_step":contact!=null and contact.blocker_actor_ids==["clin_round"],"read_only":facts==world.freeze() and sweeps==sim.space.movement._accepted_sweeps,"no_reserved_permission":contact.reservation_ids.is_empty()}
+ var checks: Dictionary={"legal_corner_input":world.validate(content).is_empty() and actor.location.cell==[51.0,78.0],"detects_body_beyond_actual_step":contact!=null and contact.blocker_actor_ids==["clin_round"],"read_only":facts==world.freeze() and sweeps==sim.space._actor_index._sweeps}
  var short=sim.space.movement._convoy_turn_contact(world,actor,m,{"kind":"floor","floor_id":1,"cell":[51.0,78.2]})
  checks.no_probe_past_next_corner=short!=null and not short.blocked
  var straight=sim.space.movement._convoy_turn_contact(world,actor,m,{"kind":"floor","floor_id":1,"cell":[50.0,78.0]})

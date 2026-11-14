@@ -63,7 +63,7 @@ func _lifecycle(world: WorldState, content: HospitalContent) -> Dictionary:
 	world.facts.staff[rest_id].energy = 20.0
 	starts[rest_id] = world.facts.actors[rest_id].location.duplicate(true)
 	var before_cash: int = HospitalLedger.balance(world)
-	var close: CommandResult = sim.apply(GameCommand.from_record({"id":"rest_test_close_intake","hospital_id":world.hospital_id,"kind":"set_intake_open","typed_payload":{"open":false},"expected_revision":world.revision}))
+	var close: CommandResult = sim.apply(GameCommand.from_record({"id":"rest_test_close_intake","hospital_id":world.hospital_id,"kind":"arrivals_intake","typed_payload":{"open":false},"expected_revision":world.revision}))
 	var transitions: Array = []
 	var previous: Dictionary = {}
 	var violations: Array = []
@@ -84,7 +84,8 @@ func _lifecycle(world: WorldState, content: HospitalContent) -> Dictionary:
 			var task: Dictionary = staff.life_task
 			var phase: String = task.phase
 			if slept.has(id):
-				if int(old_sleep[id])>int(staff.sleep_remaining_ticks): slept[id] += int(old_sleep[id])-int(staff.sleep_remaining_ticks)
+				var remaining_before: int = 4500 if int(old_sleep[id])==0 and phase=="sleep" else int(old_sleep[id])
+				if remaining_before>int(staff.sleep_remaining_ticks): slept[id] += remaining_before-int(staff.sleep_remaining_ticks)
 				if phase=="sleep": asleep += 1
 			if id==rest_id and phase=="rest" and task.get("facility_id","")=="rest_sofa": sofa_ticks += 1
 			if previous.get(id,"")!=phase:

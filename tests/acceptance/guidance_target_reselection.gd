@@ -21,12 +21,12 @@ func _unreachable_alternative(after_move: bool = false, occupy_queue: bool = fal
 	if after_move: reached_boundary = reached_boundary and _pending_upper_move(x,visit)
 	var before: Dictionary = x.g.state(x.world,visit.id).duplicate(true)
 	var build: BuildService = BuildService.new(_content,x.space)
-	var room: CommandResult = build.execute(x.world,"build_room",{"id":"lower","room_type_id":"gp","floor_id":1,"origin":[34,66],"size":[10,12],"door":{"definition_id":"DR04","edge":"south","offset":3}})
-	var asset: CommandResult = build.execute(x.world,"build_facility",{"id":"lower_diagnosis","definition_id":"FUR02","floor_id":1,"cell":[39,69],"room_id":"lower"})
+	var room: CommandResult = build.execute(x.world,"build_room",{"id":"lower","room_type_id":"core:gp","floor_id":1,"origin":[34,66],"size":[10,12],"door":{"definition_id":"core:DR04","edge":"south","offset":3}})
+	var asset: CommandResult = build.execute(x.world,"build_facility",{"id":"lower_diagnosis","definition_id":"core:FUR02","floor_id":1,"cell":[39,69],"room_id":"lower"})
 	# Legal failure boundary: elevator has not boarded this patient. No
 	# body or job progress is changed; actual recovery movement is tested.
 	if occupy_queue:
-		x.world.facts.actors["queue_blocker"] = {"id":"queue_blocker","name":"临时楼上排队点占用者","species_id":"S49","location":{"kind":"floor","floor_id":2,"cell":before.queue_cell.duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
+		x.world.facts.actors["queue_blocker"] = {"id":"queue_blocker","name":"临时楼上排队点占用者","species_id":"core:S49","location":{"kind":"floor","floor_id":2,"cell":before.queue_cell.duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
 	x.world.facts.connectors.lift.failed = true
 	x.world.touch()
 	var input_validation: String = x.world.validate(_content)
@@ -89,8 +89,8 @@ func _closed_or_removed(remove: bool) -> Dictionary:
 	var ticket: String = visit.ticket_id
 	var reached_boundary: bool = _first_destination(x,visit)
 	var build: BuildService = BuildService.new(_content,x.space)
-	var room: CommandResult = build.execute(x.world,"build_room",{"id":"alternate_room","room_type_id":"gp","floor_id":1,"origin":[51,66],"size":[10,12],"door":{"definition_id":"DR04","edge":"south","offset":3}})
-	var asset: CommandResult = build.execute(x.world,"build_facility",{"id":"alternate_diagnosis","definition_id":"FUR02","floor_id":1,"cell":[56,69],"room_id":"alternate_room"})
+	var room: CommandResult = build.execute(x.world,"build_room",{"id":"alternate_room","room_type_id":"core:gp","floor_id":1,"origin":[51,66],"size":[10,12],"door":{"definition_id":"core:DR04","edge":"south","offset":3}})
+	var asset: CommandResult = build.execute(x.world,"build_facility",{"id":"alternate_diagnosis","definition_id":"core:FUR02","floor_id":1,"cell":[56,69],"room_id":"alternate_room"})
 	var changed: CommandResult
 	if remove: changed = build.execute(x.world,"build_demolish",{"target_id":"diagnosis"})
 	else:
@@ -113,7 +113,7 @@ func _temporary_body() -> Dictionary:
 	var visit: Dictionary = _visit(x,"crowd",[40,88])
 	var reached_boundary: bool = _first_destination(x,visit)
 	var layout: Dictionary = x.space.facility_layout(x.world,"diagnosis")
-	x.world.facts.actors["temporary_body"] = {"id":"temporary_body","name":"临时在场者","species_id":"S49","location":{"kind":"floor","floor_id":1,"cell":layout.patient_cell.duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
+	x.world.facts.actors["temporary_body"] = {"id":"temporary_body","name":"临时在场者","species_id":"core:S49","location":{"kind":"floor","floor_id":1,"cell":layout.patient_cell.duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
 	x.world.touch()
 	var input_validation: String = x.world.validate(_content)
 	var before: Dictionary = x.world.freeze()
@@ -134,7 +134,7 @@ func _none_then_build() -> Dictionary:
 		var state: Dictionary = x.g.state(x.world,visit.id)
 		safe_wait = safe_wait and state.get("phase","")!="ready" and state.receipts.size()==1 and state.arrived_seq==-1 and x.world.facts.sessions.is_empty() and x.world.facts.preparations.is_empty()
 	var wait_state: Dictionary = x.g.state(x.world,visit.id).duplicate(true)
-	var created: CommandResult = build.execute(x.world,"build_facility",{"id":"rebuilt_diagnosis","definition_id":"FUR02","floor_id":1,"cell":[39,69],"room_id":"clinic"})
+	var created: CommandResult = build.execute(x.world,"build_facility",{"id":"rebuilt_diagnosis","definition_id":"core:FUR02","floor_id":1,"cell":[39,69],"room_id":"clinic"})
 	for tick: int in 900:
 		_step(x)
 		if x.g.state(x.world,visit.id).get("phase","")=="ready": break
@@ -162,7 +162,7 @@ func _moving_temporary_body() -> Dictionary:
 		if state.has("destination_cell") and x.world.facts.moves.has(visit.actor_id): moving = true;break
 	var state: Dictionary = x.g.state(x.world,visit.id)
 	if not moving: _dispose(x);return {"case":"GUIDE-TARGET-ACTIVE-MOVE-BODY","ok":false,"error":"actual move boundary missing"}
-	x.world.facts.actors["moving_blocker"] = {"id":"moving_blocker","name":"临时等候者","species_id":"S49","location":{"kind":"floor","floor_id":1,"cell":state.destination_cell.duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
+	x.world.facts.actors["moving_blocker"] = {"id":"moving_blocker","name":"临时等候者","species_id":"core:S49","location":{"kind":"floor","floor_id":1,"cell":state.destination_cell.duplicate(),"height_m":0.0},"facing":0.0,"posture":"standing"}
 	x.world.touch()
 	var validation: String = x.world.validate(_content)
 	var retained: bool = true

@@ -10,7 +10,11 @@
 | 耗材、环境、维护、科室、财务 | 18至22 | [operations](acceptance/operations.md) |
 | 来客、居民回访、研究 | 24、25 | [growth](acceptance/growth.md) |
 | 建造、导航、土地、楼层、交通、改建蓝图 | 8、9、26至28 | [space](acceptance/space.md) |
-| 候诊时钟初始化、导航尺寸与缓存键 | 公共计算契约 | [PERF-11 候诊时钟](acceptance/waiting_clock_ensure.md)；PERF-12 的[完整身体尺寸](acceptance/traversal_shape_contract.gd)与[图键、权限、零预算驱逐](acceptance/navigation_key_scope.gd) |
+| 初诊、复诊与后续治疗 | 临床流程 | [clinical_flow](acceptance/clinical_flow.gd) |
+| 住院陪护、探视和离院 | 住院家属 | [inpatient_family](acceptance/inpatient_family.gd) |
+| 结构墙、定向门与房间 | 建造和改建 | [room_construction](acceptance/room_construction.md) |
+| 房间用途、区域和同层导诊 | 建造与临床交接 | [rooms_areas_guidance](acceptance/rooms_areas_guidance.md) |
+| 导航尺寸与缓存键 | 公共计算契约 | PERF-12 的[完整身体尺寸](acceptance/traversal_shape_contract.gd)与[图键、权限、显式清理与冷重建](acceptance/navigation_key_scope.gd)；PERF-13 的[实际失败反馈与事实恢复](acceptance/navigation_failure_restore.gd)；PERF-14 的[同层结构路线与实际预约许可](acceptance/same_floor_structural_route.gd)；PERF-15 的[公共区域多目标距离准备](acceptance/public_selection_fields.gd) |
 
 自然入院和随机需求改造另见 [自然入院专项](acceptance/natural-admission.md) 与 [随机需求专项](acceptance/random-arrival-demand.md)，均有独立无头入口及逐项结果。
 
@@ -22,7 +26,7 @@
 
 环境墙段、真实门洞、共墙归属与实时扩门的局部查询另见 [环境真实墙边专项](acceptance/environment_wall_lookup.md)。
 
-回归范围、前置状态使用边界和停止条件见 [AGENTS.md](../AGENTS.md)。六个专题的已注册用例组成需求覆盖库，每次执行选择实际受影响的用例；不带范围的命令会拒绝执行。
+回归范围、前置状态使用边界和停止条件见 [AGENTS.md](../AGENTS.md)。各专题的已注册用例组成需求覆盖库，每次执行选择实际受影响的用例；不带范围的命令会拒绝执行。
 
 查询用例清单，不启动 Godot：
 
@@ -30,7 +34,7 @@
 pwsh -NoProfile -File tests/run-acceptance.ps1 -ListCases
 ```
 
-六个专题的全部用例均支持单例选择。省略 `-Suite` 时按编号推导专题，逗号分隔编号可以跨专题共享一次工程准备：
+各专题的全部用例均支持单例选择。省略 `-Suite` 时按编号推导专题，逗号分隔编号可以跨专题共享一次工程准备：
 
 ```powershell
 pwsh -NoProfile -File tests/run-acceptance.ps1 -Case 'CORE-04,CLIN-06,STAFF-08,GROW-23'
@@ -59,17 +63,17 @@ pwsh -NoProfile -File tests/run-acceptance.ps1 -Case CLIN-23 -RebuildFixtures
 
 强制重建跳过旧磁盘状态，同一批中已经新建的节点仍可复用。`FIXTURE` 日志和结果中的 `fixtures` 记录节点身份、来源（`built`、`memory`、`disk`）与耗时；递归节点的生成耗时含子节点，不可逐项相加。每例 `elapsed_ms` 为总耗时，`setup_ms` 记录显式分段前提准备，`body_ms` 为余下用例操作耗时，包含该例自己的短小输入准备。
 
-临床金额、预留和截止规则分别从合法的开工前、可叫号和截止前输入执行被测操作，CLIN-02、18保留真实贯通。CLIN-13、15、16、17的内部阶段计时位于结果的 `details.timing.stages_us`；CLIN-17的 `inclusive_calls` 进一步记录真实临床与空间方法的调用次数和耗时，嵌套调用的累计时间不能相加。各段含义见[临床用例说明](acceptance/clinical.md)。
+临床金额、预留和截止规则分别从合法的开工前、可叫号和截止前输入执行被测操作，CLIN-02、18保留真实贯通。CLIN-13、15、16、18 的业务阶段耗时记录在结果的 `details.timing.stages_us`。各段含义见[临床用例说明](acceptance/clinical.md)。
 
 运行器复制实际工作区源文件至`.cache/acceptance/<唯一ID>`，使用唯一的引擎资料目录，复用已导入的不可变资产，不复制编辑器状态或玩家医院。失败先判断是业务实现、场景前提还是工具问题，再按需求修复并复验受影响用例。已通过用例仅在相关实现、内容、用例或执行环境变化后复测。选定范围通过且无未解决相关问题即结束，不自动扩大到完整游戏。用例必须全部产生结果，脚本中断留下的用例按未完成失败处理。
 
 `source-identity.json`记录复制源文件的字节哈希、引擎和原生库身份、完整命令及运行环境。隔离工程的`project.godot`将`config/custom_user_dir_name`替换为该次记录的唯一`profile`；该资料目录替换与源文件哈希共同标识执行工程。`execution-status.json`记录实际退出码及引擎错误；`acceptance-results.json`记录每项需求、实际结果、用例和专题耗时；`timing-summary.json`记录工程准备、导入、测试进程及整批执行耗时。整批计时从脚本开始到测试进程结束，不含之后的日志展示和报告整理。整次执行通过须全部声明用例完成并通过、进程退出0、日志无脚本错误；单项结果与整次执行状态分别记录。
 
-功能用例的计时用于定位耗时，不能直接代替固定负载性能比较。CLIN-17记录调度前完整输入的SHA-256，可在独立进程中核对相同输入与引擎/原生库后比较模拟步；沿用冻结输入的测量和新源码生成前提的功能回归分别记录。原始结果、计时和执行身份保存在该次隔离工程，不另生成优化过程报告。
+功能用例的计时用于定位耗时，不能直接代替固定负载性能比较。原始结果、计时和执行身份保存在该次隔离工程，不另生成优化过程报告。
 
 这些测试不默认执行历史长时间回放矩阵、阶段29以后的功能或完整发行验收。正式美术质量、Compatibility实机画面、安装中断和长期性能不能由无窗口功能结果推导。
 
-随机来客需求另有[独立专项](acceptance/random-arrival-demand.md)。原精确容量与后台准备的25例已从growth注册表及默认运行移除；相应历史函数不代表现行产品要求。
+随机来客需求另有[独立专项](acceptance/random-arrival-demand.md)。原精确容量与后台准备的25例已从growth注册表及默认运行移除。
 
 ## 班表只读预览专项
 
@@ -83,7 +87,7 @@ pwsh -NoProfile -File tests/run-acceptance.ps1 -Case CLIN-23 -RebuildFixtures
 
 招聘与员工返院的入口身体局部查询、多人实际入院及队列跨层边界见 [入口真实身体查询](acceptance/entry_body_lookup.md)。
 
-EQ05 空岗位可通行而使用权仍独占、真实床体/身体/扫掠安全、局部重接及跨层落地、护理查房与维修恢复的显式专项见 [护理床岗位通行](acceptance/bed_passage.md)。分段输入和真实执行范围分别标明，不替代原有完整临床链结果。
+EQ05 空岗位可通行和停靠、真实床体与身体扫掠、跨层落地和床身释放的显式专项见 [护理床岗位通行](acceptance/bed_passage.md)。分段输入和真实执行范围分别标明，不替代原有完整临床链结果。
 
 连续局部转弯、已有生活旅程所有权，以及从候手术到真实离院的完整工时与冷恢复专项见 [真实临床连续交接](acceptance/clinical_full_chain.md)。
 

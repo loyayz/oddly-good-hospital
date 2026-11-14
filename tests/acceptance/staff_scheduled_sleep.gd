@@ -2,8 +2,8 @@ extends "res://tests/acceptance/staff_fixtures.gd"
 
 func _input(kinds: Array, tick: int, awake: int, bed: bool = true, role: String = "nurse") -> Dictionary:
 	var x: Dictionary = _fixture({"sleeper":role})
-	var room: String = _room(x,"dormitory")
-	if bed: _facility(x,"bed","SE04",[43,75],room)
+	var room: String = _room(x,"core:dormitory")
+	if bed: _facility(x,"bed","core:SE04",[43,75],room)
 	_position(x,"sleeper",[43,80])
 	# Legal pre-dispatch boundaries, not fabricated sleep completion. Journeys
 	# below execute every actual travel, sleeping and next-shift tick.
@@ -83,12 +83,12 @@ func _journey(kinds: Array, start_tick: int, restore_sleep: bool) -> Dictionary:
 	var x: Dictionary = _input(kinds,start_tick,start_tick)
 	# Real post-rest work is an actual walk to the existing kind of guide desk.
 	# These are independent legal fixture facilities, not the faulty starter beds.
-	_facility(x,"nurse_base","SE06",[50,80],"support_room")
-	_facility(x,"guide","SE01",[40,92])
+	_facility(x,"nurse_base","core:SE06",[50,80],"support_room")
+	_facility(x,"guide","core:SE01",[40,92])
 	var sim: HospitalSimulation = HospitalSimulation.new(x.world,_content)
 	var first_validation: String = sim.world.validate(_content)
 	var before_cash: int = HospitalLedger.balance(sim.world)
-	var before_wage: int = int(sim.world.facts.staff.sleeper.wage_numerator)
+	var before_wage: int = sim.services.finance.pending_wage_numerator(sim.world.facts.staff.sleeper,sim.world.sim_tick-1)
 	var input_quote: Dictionary = sim.space.facility_trip_quote(sim.world,"bed","sleeper")
 	var next_shift: int = start_tick+6000
 	var total_sleep: int = 0
@@ -115,6 +115,8 @@ func _journey(kinds: Array, start_tick: int, restore_sleep: bool) -> Dictionary:
 		var task: Dictionary = staff.life_task
 		if task.get("kind","")=="sleep" and prior.get("kind","")!="sleep": sleep_entries += 1
 		var delta: int = maxi(0,remaining-int(staff.sleep_remaining_ticks))
+		if remaining==0 and task.phase=="sleep":
+			delta = 4500-int(staff.sleep_remaining_ticks)
 		if delta>0:
 			total_sleep += delta
 			if first_sleep<0: first_sleep = tick
@@ -140,10 +142,11 @@ func _journey(kinds: Array, start_tick: int, restore_sleep: bool) -> Dictionary:
 			if not validation.is_empty(): errors.append(validation); break
 	var final_validation: String = sim.world.validate(_content)
 	var final_staff: Dictionary = sim.world.facts.staff.sleeper
-	var wages: bool = int(final_staff.wage_numerator)==before_wage+steps*100
+	var final_wage: int = sim.services.finance.pending_wage_numerator(final_staff,sim.world.sim_tick-1)
+	var wages: bool = final_wage==before_wage+steps*100
 	var unchanged_economics: bool = sim.world.facts.staff.size()==1 and HospitalLedger.balance(sim.world)==before_cash and wages
 	var ok: bool = x.result.accepted and first_validation.is_empty() and input_quote.get("ok",false) and total_sleep==4500 and sleep_entries==1 and no_early_progress and actual_lying and completion_reset and returned_before_shift and desk_ready and (not restore_sleep or restored) and unchanged_economics and final_validation.is_empty() and errors.is_empty()
-	var details: Dictionary = {"passed":ok,"start_tick":start_tick,"schedule":kinds,"command":x.result.to_record(),"input_validation":first_validation,"bed_trip":input_quote,"first_actual_sleep_tick":first_sleep,"sleep_completed_tick":finished_sleep,"actual_sleep_ticks":total_sleep,"sleep_entries":sleep_entries,"no_travel_sleep_credit":no_early_progress,"lying":actual_lying,"awake_reset_at_completion":completion_reset,"returned_before_next_shift":returned_before_shift,"next_shift_real_desk_ready":desk_ready,"end_tick":sim.world.sim_tick,"restored_after_250_actual_ticks":restored,"economics_unchanged":unchanged_economics,"wage_delta":int(final_staff.wage_numerator)-before_wage,"steps":steps,"final_validation":final_validation,"final_staff":final_staff.duplicate(true),"errors":errors}
+	var details: Dictionary = {"passed":ok,"start_tick":start_tick,"schedule":kinds,"command":x.result.to_record(),"input_validation":first_validation,"bed_trip":input_quote,"first_actual_sleep_tick":first_sleep,"sleep_completed_tick":finished_sleep,"actual_sleep_ticks":total_sleep,"sleep_entries":sleep_entries,"no_travel_sleep_credit":no_early_progress,"lying":actual_lying,"awake_reset_at_completion":completion_reset,"returned_before_next_shift":returned_before_shift,"next_shift_real_desk_ready":desk_ready,"end_tick":sim.world.sim_tick,"restored_after_250_actual_ticks":restored,"economics_unchanged":unchanged_economics,"wage_delta":final_wage-before_wage,"steps":steps,"final_validation":final_validation,"final_staff":final_staff.duplicate(true),"errors":errors}
 	sim.dispose()
 	return details
 

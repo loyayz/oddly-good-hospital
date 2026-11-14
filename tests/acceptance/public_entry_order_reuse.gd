@@ -33,7 +33,6 @@ func run_case(suite: RefCounted) -> Dictionary:
 	x.p.waiting_life = null
 	x.p.environment = null
 	x.l.environment = null
-	x.l.visitors = null
 	x.c.recruitment = null
 	x.clear()
 	return result

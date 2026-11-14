@@ -1,6 +1,10 @@
 extends "res://tests/acceptance/staff_fixtures.gd"
 
 const CASES: Dictionary = {
+	"STAFF-82":"医院日常 §20；多人同到一张休息室沙发，实际入区后交接，实际到位才占用和入睡",
+	"STAFF-81":"模拟经营§工资、临床团队§培养；离职请求后安全离院，途中读档，结清一次工资和未完成学费",
+	"STAFF-80":"临床团队§2–3；新就诊创建与恢复一次初始化，真实离院同阶段结算病例且重复和恢复不重记",
+	"STAFF-79":"临床团队§9、身心§4；稳定班表不重复发布资格变化，体力/劳累阈值与个人床排序保持实时",
 	"STAFF-78":"docs/design/09-consultation-wellbeing.md §4；当前休班若等下次休班清醒将超1350秒则可提前真正睡450秒，保留本人床、安全交接与900秒闲时门槛",
 	"STAFF-77":"docs/design/09-consultation-wellbeing.md §4–5；正式召回后旧点被占或失效可改往真实安全位置，保持他人占位、原义务与班表并恢复返岗",
 	"STAFF-76":"docs/design/09-consultation-wellbeing.md §4、§5；真实到达院门后原移动安全结束才发布院外休整，恢复后不遗留移动，受阻返院等待且新路线正常返岗",
@@ -13,9 +17,9 @@ const CASES: Dictionary = {
 	"STAFF-07":"docs/design/07-clinical-team.md §3、§11；暂停恢复保留课程余量，取消按未完成比例只退款一次",
 	"STAFF-08":"docs/design/07-clinical-team.md §3；实践掌握终结半程课程并退款，不冒充结课",
 	"STAFF-09":"docs/design/07-clinical-team.md §3；同阶段真实结课优先实践，不重复升级退款",
-	"STAFF-10":"docs/design/07-clinical-team.md §2；逐级评估500币120秒，新工资从完成tick累计",
+	"STAFF-10":"docs/design/07-clinical-team.md §2；逐级评估500币120秒，日末按最终职称结算全天在职工资",
 	"STAFF-11":"docs/design/07-clinical-team.md §1、§11；培养目标只提示，不清实践或取消原课程",
-	"STAFF-12":"docs/design/07-clinical-team.md §8.1、§13；docs/design/08-hospital-life.md §10；护士共享基地排序、真实排队，改建保留原交接且不返回等待腾空区域",
+	"STAFF-12":"docs/design/07-clinical-team.md §8.1、§13；docs/design/08-hospital-life.md §10；护士上岗直接接班，无工作台排队或整理行程",
 	"STAFF-13":"docs/design/07-clinical-team.md §9；1800秒一日与600秒三班边界一致",
 	"STAFF-14":"docs/design/07-clinical-team.md §9、§10；至少一休且跨日最多连续两班，前日尾部统计保留，非法编辑原子拒绝",
 	"STAFF-15":"docs/design/12-implementation-plan.md 第15阶段15.2；建议保留锁定，无关变化不拒绝，相关变化须重核",
@@ -25,7 +29,7 @@ const CASES: Dictionary = {
 	"STAFF-19":"docs/design/09-consultation-wellbeing.md §4、§5；劳累90安全长休，55终点前不能召回接单",
 	"STAFF-20":"docs/design/09-consultation-wellbeing.md §4；工作移动休息和待岗按实际速率积分，不复制护士劳累",
 	"STAFF-21":"docs/design/09-consultation-wellbeing.md §4 空闲时自然短休；复用当前派工结果，无替手预测或每池限额，不抢断或强召回",
-	"STAFF-22":"docs/design/09-consultation-wellbeing.md §4 找到能真正使用的休息位置；真实兼容员工位与恢复总时长",
+	"STAFF-22":"docs/design/09-consultation-wellbeing.md §4 找到能真正使用的休息位置；就近使用兼容空座，无座再喝茶",
 	"STAFF-23":"docs/design/09-consultation-wellbeing.md §4 四类职员都需要真正睡觉；900秒无床自愿睡眠不等床或离院",
 	"STAFF-24":"docs/design/09-consultation-wellbeing.md §4 四类职员都需要真正睡觉；清醒1350秒后无合法睡眠位置不离院；新有合法个人床才真实开始睡眠",
 	"STAFF-25":"docs/design/09-consultation-wellbeing.md §4 四类职员都需要真正睡觉；睡25秒后移床20秒仍余425秒",
@@ -37,7 +41,7 @@ const CASES: Dictionary = {
 	"STAFF-31":"docs/design/08-hospital-life.md §17.3；安抚椅真实连续20秒减怒3且每Visit一次，离位读档不重领",
 	"STAFF-32":"docs/design/08-hospital-life.md §17.3；罩椅只减半当前噪声怒气分量，不改变环境和其他原因",
 	"STAFF-33":"docs/design/08-hospital-life.md §17.3；阅览椅减压0.04与活力椅回能1.2替代普通同类速率",
-	"STAFF-34":"docs/design/08-hospital-life.md §17；180秒生活需求仅真实候诊触发，临床预约优先，暂离保留票序等时",
+	"STAFF-34":"docs/design/08-hospital-life.md §17；真实候诊随机产生生活需求，临床预约优先，暂离保留票序等时",
 	"STAFF-35":"docs/design/08-hospital-life.md §17.1、§17.2；8秒安全使用或兜底，45秒寻找上限，需求效果与暂离原因唯一",
 	"STAFF-36":"docs/design/11-growth-arrivals-recruitment.md §6.1、§6.2、§6.4；标准候选稳定、原价录用一次、序号递增，不赠本院实践",
 	"STAFF-37":"docs/design/11-growth-arrivals-recruitment.md §6.2、§6.5；资金入口失败不收费，成功从1F真实录用tick付薪",
@@ -47,7 +51,7 @@ const CASES: Dictionary = {
 	"STAFF-41":"docs/design/09-consultation-wellbeing.md §4；个人床完整去返程与当前障碍，护理交接保持床位上限及实时排他",
 	"STAFF-42":"docs/design/08-hospital-life.md §17.2、§17.4；选座邻居查询保留真实路线、朋友关系与候选顺序，手动目标到场竞争",
 	"STAFF-43":"docs/design/07-clinical-team.md §3、§11；岗位候选、结算回执、茶位及招聘窄投影保留实时资格与唯一成长",
-	"STAFF-44":"docs/design/07-clinical-team.md §8、§11；等候占用、共享桌位与基地队列复用保留实时预约与独占",
+	"STAFF-44":"docs/design/07-clinical-team.md §8、§11；等候占用、共享桌位、办公室选位保留实时权限、预约与独占",
 	"STAFF-45":"公共设施区域寻址规格 §2、§3；双区域自动出发无具体设施预约，真实到场本区取位",
 	"STAFF-46":"公共设施区域寻址规格 §4、§5；手动固定繁忙设施，真实释放后接续",
 	"STAFF-47":"公共设施区域寻址规格 §4；厕所短时排队、实际退出与精确45秒开用边界",
@@ -56,11 +60,10 @@ const CASES: Dictionary = {
 	"STAFF-50":"公共设施区域寻址规格 §7；公共意图保存恢复不刷新目标、起时或队序",
 	"STAFF-51":"公共设施区域寻址规格 §3；手动目标移除停止，不静默改用另一设施",
 	"STAFF-52":"公共设施区域寻址规格 §3、§4；员工区域短休，实际走路无恢复，到场本区取位",
-	"STAFF-53":"公共设施区域寻址规格 §6；个人床自动分配、长期独占与新结构恢复",
+	"STAFF-53":"公共设施区域寻址规格 §6；个人床自动分配、长期独占、恢复与睡眠失败依据在实际资源变化时重评",
 	"STAFF-54":"公共设施区域寻址规格 §6；兼容最大匹配、缺床员工优先和稳定行程择优",
 	"STAFF-55":"公共设施区域寻址规格 §6；同身份库存保归属，正式移除释放",
 	"STAFF-56":"公共设施区域寻址规格 §6、§7；导入重映射床主、手动目标和区域身份",
-	"STAFF-57":"公共设施区域寻址规格 §4；亲友真实退出后患者取位，不同时占椅或穿身",
 	"STAFF-58":"公共设施区域寻址规格 §5；新清扫工作使未开场娱乐安全取消，完成原离位后接单",
 	"STAFF-59":"公共设施区域寻址规格 §5；开场前重核压力和同时娱乐人数，失去资格整组取消且不消费",
 	"STAFF-60":"公共设施区域寻址规格 §6；新人缺床不借，原主人离职结清且无实际使用后自动分配释放床",
@@ -72,7 +75,7 @@ const CASES: Dictionary = {
 	"STAFF-66":"docs/design/08-hospital-life.md §20；清洁行程由真实移动推进，途中不重复整程报价且不提前施工",
 	"STAFF-67":"公共设施区域寻址规格 §6；无主床暂受身体阻挡，实际让出后在几何不变时重试分配",
 	"STAFF-68":"公共设施区域寻址规格 §4；生活服务实际使用和返回期间不重算临床选址，真实返回后接续原票",
-	"STAFF-69":"公共设施区域寻址规格 §1；候诊椅/区域失败后按5秒行为扫描，不建失败队列，保存恢复不提前重试，无座反应保留，实际坐下才清除",
+	"STAFF-69":"公共设施区域寻址规格 §1；未安排诊室的公共候诊到区选一次、腾空后抽签。体验更新读取真实就座状态",
 	"STAFF-70":"公共设施区域寻址规格 §3、§5；已选短程目标到位后不全区重选，手动目标不执行自动排名",
 	"STAFF-71":"公共设施区域寻址规格 §3、§4；早到者仅竞争当前目标，短休和娱乐可取得其他本区候选并真实开用",
 	"STAFF-72":"公共设施区域寻址规格 §3、§4；用途失效重新选区，地面无路待重试不掩盖原45秒期限",
@@ -90,6 +93,18 @@ func run(t) -> void:
 		t.begin_case(case_id)
 		if not _content.error.is_empty():
 			t.check(case_id,false,{"content_error":_content.error})
+			continue
+		if case_id=="STAFF-82":
+			_case_82(t)
+			continue
+		if case_id=="STAFF-81":
+			_case_81(t)
+			continue
+		if case_id=="STAFF-80":
+			preload("res://tests/acceptance/staff_fact_boundaries.gd").new().run_lifecycle(t,_content)
+			continue
+		if case_id=="STAFF-79":
+			preload("res://tests/acceptance/staff_fact_boundaries.gd").new().run(t,_content)
 			continue
 		if case_id=="STAFF-78":
 			preload("res://tests/acceptance/staff_scheduled_sleep.gd").new().run_case(t,_content)
@@ -134,7 +149,7 @@ func _case_01(t) -> void:
 
 func _case_02(t) -> void:
 	var x: Dictionary = _fixture({"doctor":"doctor","nurse":"nurse"})
-	_facility(x,"diagnosis","FUR02",[42,76])
+	_facility(x,"diagnosis","core:FUR02",[42,76])
 	var visit: Dictionary = _visit(x)
 	var gp_data: Dictionary = {"doctor_fee":12,"facility_fee":8}
 	HospitalClinic.Flow.freeze_gp(x.c,x.world,visit,x.world.facts.staff.doctor,x.world.facts.facilities.diagnosis,gp_data)
@@ -170,15 +185,16 @@ func _case_03(t) -> void:
 	doctor.practice.surgery = 180
 	x.d.settle(x.world)
 	var thresholds_ok: bool = doctor.abilities.treatment==1 and doctor.practice.treatment==20 and doctor.abilities.surgery==0
-	x.world.facts.research.append("R11")
+	x.world.facts.research.append("core:R11")
 	for boundary: Array in [[20,2],[50,3],[100,4],[180,5]]:
 		doctor.practice.treatment = boundary[0]
+		x.world.fact_record_changed("staff_growth","doctor")
 		x.d.settle(x.world)
 		x.d.settle(x.world)
 		thresholds_ok = thresholds_ok and doctor.abilities.treatment==boundary[1] and doctor.practice.treatment==boundary[0]
 	x.c._practice(x.world,"doctor","treatment","cap_work")
 	x.c.settle_practice(x.world)
-	thresholds_ok = thresholds_ok and doctor.practice.treatment==180 and doctor.title_id=="DT01" and doctor.abilities.surgery==0 and doctor.completed_courses.is_empty()
+	thresholds_ok = thresholds_ok and doctor.practice.treatment==180 and doctor.title_id=="core:DT01" and doctor.abilities.surgery==0 and doctor.completed_courses.is_empty()
 	t.check("STAFF-03",thresholds_ok,{"abilities":doctor.abilities,"practice":doctor.practice})
 
 func _case_04(t) -> void:
@@ -187,7 +203,7 @@ func _case_04(t) -> void:
 	var cash_before: int = HospitalLedger.balance(x.world)
 	var gate_ok: bool = not x.d.execute(x.world,"train_staff",{"staff_id":"doctor","track":"treatment","desk_id":"desk"}).accepted
 	gate_ok = gate_ok and not x.d.execute(x.world,"train_staff",{"staff_id":"nurse","track":"surgery","desk_id":"desk"}).accepted
-	x.world.facts.research = ["R11","R34"]
+	x.world.facts.research = ["core:R11","core:R34"]
 	x.world.facts.staff.doctor.abilities.treatment = 2
 	gate_ok = gate_ok and not x.d.execute(x.world,"train_staff",{"staff_id":"doctor","track":"treatment","desk_id":"desk"}).accepted
 	gate_ok = gate_ok and HospitalLedger.balance(x.world)==cash_before and x.world.facts.training_jobs.is_empty()
@@ -201,7 +217,7 @@ func _case_05(t) -> void:
 	var normal: Dictionary = x.d.preview(x.world,"doctor","treatment")
 	var nurse_entry: Dictionary = x.d.preview(x.world,"nurse","surgery")
 	var job: Dictionary = _enroll(x)
-	x.world.facts.research.append("R17")
+	x.world.facts.research.append("core:R17")
 	var discounted: Dictionary = x.d.preview(x.world,"nurse","care")
 	var quote_ok: bool = normal.ok and normal.cost==400 and normal.work_ticks==1080 and nurse_entry.ok and nurse_entry.cost==200 and nurse_entry.work_ticks==1080 and discounted.ok and discounted.cost==200 and discounted.work_ticks==540
 	quote_ok = quote_ok and not job.is_empty() and job.cost==400 and job.total_work_milli==1080000 and HospitalLedger.balance(x.world)==24400
@@ -223,7 +239,7 @@ func _case_06(t) -> void:
 	for service: String in ["d","s","w","r","f"]:
 		mentor_fixture[service].ensure(mentor_fixture.world)
 	var mentor: Dictionary = mentor_fixture.world.facts.staff.mentor
-	mentor.title_id = "DT03"
+	mentor.title_id = "core:DT03"
 	mentor.abilities.treatment = 3
 	mentor.scheduled_kind = "training"
 	mentor.on_shift = true
@@ -279,6 +295,7 @@ func _case_08(t) -> void:
 	var x: Dictionary = _training_checkpoint(540)
 	var job: Dictionary = x.world.facts.training_jobs[x.world.facts.staff.doctor.training_job_id]
 	x.world.facts.staff.doctor.practice.treatment = 20
+	x.world.fact_record_changed("staff_growth","doctor")
 	x.d.settle(x.world)
 	var saved_id: String = job.id
 	x = _restore(x)
@@ -291,6 +308,7 @@ func _case_09(t) -> void:
 	var x: Dictionary = _training_checkpoint(1079)
 	var job: Dictionary = x.world.facts.training_jobs[x.world.facts.staff.doctor.training_job_id]
 	x.world.facts.staff.doctor.practice.treatment = 20
+	x.world.fact_record_changed("staff_growth","doctor")
 	_training_ticks(x,1)
 	x.d.settle(x.world)
 	var doctor: Dictionary = x.world.facts.staff.doctor
@@ -302,18 +320,22 @@ func _case_10(t) -> void:
 	var premature: CommandResult = x.d.execute(x.world,"promote_staff",{"staff_id":"doctor","desk_id":"desk"})
 	doctor.cured_cases = 20
 	doctor.abilities.treatment = 2
-	x.world.facts.research.append("R17")
+	x.world.facts.research.append("core:R17")
 	var promotion_quote: Dictionary = x.d.preview(x.world,"doctor","treatment","promotion")
 	var promotion: CommandResult = x.d.execute(x.world,"promote_staff",{"staff_id":"doctor","desk_id":"desk"})
 	x.d.dispatch(x.world)
 	_training_ticks(x,1199)
+	# The legal final-work boundary is the last tick of this hospital day.
+	x.world.facts.sim_tick = 17998
 	x.f.settle(x.world)
-	var old_wages: int = int(doctor.wage_numerator)
 	var old_title: String = doctor.title_id
 	_training_ticks(x,1)
+	var day_numerator: int = x.f.pending_wage_numerator(doctor,17999)
 	x.f.settle(x.world)
-	var promotion_ok: bool = not premature.accepted and promotion.accepted and promotion_quote.cost==500 and promotion_quote.work_ticks==1200 and old_title=="DT01" and doctor.title_id=="DT02" and doctor.title_rate_changed_tick==x.world.sim_tick and int(doctor.wage_numerator)-old_wages==180 and x.f.wage(doctor)==180
-	t.check("STAFF-10",promotion_ok,{"quote":promotion_quote,"title":doctor.title_id,"rate_tick":doctor.title_rate_changed_tick,"wage_delta":int(doctor.wage_numerator)-old_wages})
+	var promotion_ok: bool = not premature.accepted and promotion.accepted and promotion_quote.cost==500 and promotion_quote.work_ticks==1200 and old_title=="core:DT01" and doctor.title_id=="core:DT02" and doctor.title_rate_changed_tick==17999 and doctor.wage_remainder==0 and day_numerator==180*18000
+	var payment: Dictionary = x.world.facts.ledger.entries.get("doctor:wages_day_1",{})
+	promotion_ok = promotion_ok and payment.get("cost",-1)==180
+	t.check("STAFF-10",promotion_ok,{"quote":promotion_quote,"title":doctor.title_id,"rate_tick":doctor.title_rate_changed_tick,"day_end_payment":payment})
 
 func _case_11(t) -> void:
 	var x: Dictionary = _training_fixture()
@@ -327,9 +349,12 @@ func _case_11(t) -> void:
 	t.check("STAFF-11",changed.accepted and not invalid_goal.accepted and not nurse_promotion.ok and doctor.growth_direction=="diagnosis" and doctor.practice.diagnosis==7 and doctor.training_job_id==job.id and job.track=="treatment" and job.state=="waiting" and HospitalLedger.balance(x.world)==cash_before and job.desk_id.is_empty(),{"goal":doctor.growth_goal,"course":job})
 
 func _case_12(t) -> void:
-	var selection: Dictionary = _base_selection_examples()
-	var arrangement: Dictionary = _base_arrangement_examples()
-	t.check("STAFF-12",selection.ok and arrangement.ok,{"nurse_base_selection":selection,"nurse_base_arrangement":arrangement})
+	var x: Dictionary = _fixture({"nurse":"nurse"})
+	var nurse: Dictionary = x.world.facts.staff.nurse
+	x.s.boundaries(x.world)
+	x.d.dispatch(x.world)
+	var eligible: bool = nurse.on_shift and x.c._can_start(x.world,nurse)
+	t.check("STAFF-12",eligible and not nurse.has("base_task") and not x.world.facts.moves.has("nurse"),{"on_shift":nurse.on_shift,"eligible":eligible})
 
 func _case_13(t) -> void:
 	var x: Dictionary = _fixture({"doctor":"doctor"})
@@ -384,32 +409,21 @@ func _case_14(t) -> void:
 		var preserved_tail: bool = continued.world.facts.staff.doctor.previous_day_work_tail==2 and continued.world.facts.staff.doctor.schedule_day==1 and continued.world.facts.staff.doctor.schedule==legal_rollover and continued.s.validate(continued.world).is_empty()
 		previous_day_ok = previous_day_ok and preview_readonly and quoted_tail==2 and not rollover_rejected.accepted and rollover_rejected.code=="invalid_schedule" and unchanged and rollover_accepted.accepted and preserved_tail
 		previous_day_results.append({"boundaries_first":boundaries_first,"preview_readonly":preview_readonly,"quoted_tail":quoted_tail,"rejected":rollover_rejected.code,"unchanged":unchanged,"legal_edit":rollover_accepted.code,"saved_tail":preserved_tail})
-	var legacy_fixture: Dictionary = _training_fixture()
-	legacy_fixture.world.facts.staff.doctor.schedule[0].kind = "training"
-	var legacy_course: Dictionary = _enroll(legacy_fixture)
-	legacy_fixture.d.dispatch(legacy_fixture.world)
-	var legacy_dto: Dictionary = legacy_fixture.world.freeze()
-	for member: Dictionary in legacy_dto.staff.values():
-		member.erase("previous_day_work_tail")
-	var legacy_world: WorldState = WorldState.new(legacy_dto)
-	var before_legacy_validation: Dictionary = legacy_world.freeze()
-	var legacy_error: String = legacy_world.validate(_content)
-	var legacy_readonly: bool = legacy_world.freeze()==before_legacy_validation
-	var legacy_space: HospitalSpace = HospitalSpace.new(_content)
-	var legacy_scheduler: HospitalShiftScheduler = HospitalShiftScheduler.new(_content,legacy_space)
-	legacy_scheduler.ensure(legacy_world)
-	var expected_defaults: Dictionary = before_legacy_validation.duplicate(true)
-	for member: Dictionary in expected_defaults.staff.values():
-		member.previous_day_work_tail = 0
-	var default_only: bool = legacy_world.freeze()==expected_defaults
-	legacy_scheduler.boundaries(legacy_world)
-	var legacy_development: HospitalClinicalDevelopment = HospitalClinicalDevelopment.new(_content,legacy_space)
-	var legacy_remaining: int = int(legacy_world.facts.training_jobs[legacy_course.id].remaining_work_milli)
-	legacy_world.facts.sim_tick += 1
-	legacy_development.advance(legacy_world)
-	var legacy_continues: bool = legacy_world.facts.staff.doctor.on_shift and legacy_world.facts.training_jobs[legacy_course.id].remaining_work_milli==legacy_remaining-1000
-	var legacy_ok: bool = legacy_error.is_empty() and legacy_readonly and default_only and legacy_continues
-	t.check("STAFF-14",atomic and applied.accepted and x.world.facts.staff.doctor.schedule==legal and x.s.validate(x.world).is_empty() and previous_day_ok and legacy_ok,{"no_rest":no_rest.code,"across_day":across_day.code,"schedule":x.world.facts.staff.doctor.schedule,"previous_day":previous_day_results,"legacy":{"validation_error":legacy_error,"validation_readonly":legacy_readonly,"default_only":default_only,"continues":legacy_continues}})
+	var incomplete: WorldState = WorldState.new(x.world.freeze())
+	incomplete.facts.staff.doctor.erase("previous_day_work_tail")
+	var incomplete_before: Dictionary = incomplete.freeze()
+	var incomplete_error: String = incomplete.validate(_content)
+	var missing_tail_rejected: bool = not incomplete_error.is_empty() and incomplete.freeze()==incomplete_before
+	var invalid_tails: Array = []
+	for invalid_value: Variant in [null,-1,int(_content.balance.schedule.max_consecutive_work_shifts)+1,0.5,"0"]:
+		var invalid: WorldState = WorldState.new(x.world.freeze())
+		invalid.facts.staff.doctor.previous_day_work_tail = invalid_value
+		var invalid_before: Dictionary = invalid.freeze()
+		var invalid_reason: String = invalid.validate(_content)
+		var rejected_readonly: bool = not invalid_reason.is_empty() and invalid.freeze()==invalid_before
+		invalid_tails.append({"value":invalid_value,"rejected_readonly":rejected_readonly,"reason":invalid_reason})
+		missing_tail_rejected = missing_tail_rejected and rejected_readonly
+	t.check("STAFF-14",atomic and applied.accepted and x.world.facts.staff.doctor.schedule==legal and x.s.validate(x.world).is_empty() and previous_day_ok and missing_tail_rejected,{"no_rest":no_rest.code,"across_day":across_day.code,"schedule":x.world.facts.staff.doctor.schedule,"previous_day":previous_day_results,"missing_tail":{"validation_error":incomplete_error,"readonly_rejection":missing_tail_rejected},"invalid_tail_values":invalid_tails})
 
 func _case_15(t) -> void:
 	var x: Dictionary = _fixture({"doctor":"doctor"})
@@ -432,7 +446,7 @@ func _case_15(t) -> void:
 
 func _case_16(t) -> void:
 	var x: Dictionary = _fixture({"doctor":"doctor","anesthetist":"doctor","nurse":"nurse"})
-	_facility(x,"diagnosis","FUR02",[43,75])
+	_facility(x,"diagnosis","core:FUR02",[43,75])
 	var visit: Dictionary = _visit(x)
 	var gp_data: Dictionary = {"doctor_fee":12,"facility_fee":8}
 	HospitalClinic.Flow.freeze_gp(x.c,x.world,visit,x.world.facts.staff.doctor,x.world.facts.facilities.diagnosis,gp_data)
@@ -464,7 +478,7 @@ func _case_16(t) -> void:
 func _case_17(t) -> void:
 	var x: Dictionary = _fixture({"doctor":"doctor"})
 	var room: String = _room(x)
-	_facility(x,"rest_chair","FUR06",[43,75],room)
+	_facility(x,"rest_chair","core:FUR06",[43,75],room)
 	_position(x,"doctor",x.space.facility_layout(x.world,"rest_chair").patient_cell)
 	x.world.facts.staff.doctor.schedule = _schedule(["rest","outpatient","outpatient"])
 	x.world.facts.staff.doctor.active_job_id = "already_committed_safe_work"
@@ -486,7 +500,7 @@ func _case_17(t) -> void:
 
 func _case_18(t) -> void:
 	var x: Dictionary = _fixture({"doctor":"doctor"})
-	_facility(x,"diagnosis","FUR02",[43,75])
+	_facility(x,"diagnosis","core:FUR02",[43,75])
 	var visit: Dictionary = _visit(x)
 	var gp_data: Dictionary = {"doctor_fee":12,"facility_fee":8}
 	HospitalClinic.Flow.freeze_gp(x.c,x.world,visit,x.world.facts.staff.doctor,x.world.facts.facilities.diagnosis,gp_data)
@@ -502,13 +516,13 @@ func _case_18(t) -> void:
 	var left: bool = _reach_life_phase(x,"doctor","offsite")
 	var plan: Dictionary = x.world.facts.staff.doctor.leave_plan
 	var full_leave_ticks: int = int(plan.get("end_tick",-1))-int(plan.get("actual_start_tick",-1))
-	var paid_before: int = x.world.facts.staff.doctor.wage_numerator
+	var paid_before: int = x.f.pending_wage_numerator(x.world.facts.staff.doctor,x.world.sim_tick)
 	x.world.facts.sim_tick += 1
 	x.f.settle(x.world)
+	var paid_delta: int = x.f.pending_wage_numerator(x.world.facts.staff.doctor,x.world.sim_tick)-paid_before
 	_life_ticks(x,1)
 	var energy_after: float = x.world.facts.staff.doctor.energy
 	var recalled: CommandResult = x.s.execute(x.world,"cancel_leave",{"staff_id":"doctor"})
-	var paid_delta: int = int(x.world.facts.staff.doctor.wage_numerator)-paid_before
 	var leave_ok: bool = leave.accepted and waits_safe and left and full_leave_ticks==18000 and plan.actual_start_tick>requested_tick and plan.end_tick==x.world.sim_tick and recalled.accepted and x.world.facts.staff.has("doctor") and energy_after==x.world.facts.staff.doctor.energy and paid_delta==140
 	var y: Dictionary = _fixture({"doctor":"doctor"})
 	var original_cash: int = HospitalLedger.balance(y.world)
@@ -559,7 +573,7 @@ func _case_20(t) -> void:
 	x.w.advance(x.world,{},previous)
 	rates_ok = rates_ok and _near(doctor.energy,idle_energy-0.003) and _near(doctor.fatigue,50.015)
 	var room: String = _room(x)
-	_facility(x,"chair","FUR06",[43,75],room)
+	_facility(x,"chair","core:FUR06",[43,75],room)
 	_position(x,"doctor",x.space.facility_layout(x.world,"chair").patient_cell)
 	doctor.energy = 35.0
 	x.w.dispatch(x.world)
@@ -576,10 +590,9 @@ func _case_21(t) -> void:
 	# Its idle result is an input, never a prediction about a replacement worker.
 	var x: Dictionary = _fixture({"first":"doctor","second":"doctor"})
 	var shared_room: String = _room(x)
-	_facility(x,"first_chair","FUR06",[37,73],shared_room)
-	_facility(x,"second_chair","FUR06",[44,73],shared_room)
+	_facility(x,"first_chair","core:FUR06",[37,73],shared_room)
+	_facility(x,"second_chair","core:FUR06",[44,73],shared_room)
 	for staff: Dictionary in x.world.facts.staff.values():
-		staff.base_prepared = true
 		staff.scheduled_kind = "outpatient"
 		staff.dispatch_idle = true
 		staff.dispatch_idle_tick = x.world.sim_tick
@@ -592,10 +605,9 @@ func _case_21(t) -> void:
 	var together: bool = x.world.facts.staff.first.life_task.get("early",false) and x.world.facts.staff.second.life_task.get("early",false)
 	var solo: Dictionary = _fixture({"alone":"doctor"})
 	var solo_room: String = _room(solo)
-	_facility(solo,"chair","FUR06",[38,74],solo_room)
+	_facility(solo,"chair","core:FUR06",[38,74],solo_room)
 	_position(solo,"alone",solo.space.facility_layout(solo.world,"chair").patient_cell)
 	var alone: Dictionary = solo.world.facts.staff.alone
-	alone.base_prepared = true
 	alone.scheduled_kind = "outpatient"
 	alone.energy = 40.0
 	alone.dispatch_idle = true
@@ -611,11 +623,10 @@ func _case_21(t) -> void:
 	var actual_recovery: bool = alone.energy>before_energy and alone.life_task.phase=="rest"
 	var returned: bool = _reach_life_phase(solo,"alone","idle",1600)
 	var sleeping: Dictionary = _fixture({"sleeper":"doctor"})
-	var sleep_room: String = _room(sleeping,"dormitory")
-	_facility(sleeping,"bed","SE04",[43,75],sleep_room)
+	var sleep_room: String = _room(sleeping,"core:dormitory")
+	_facility(sleeping,"bed","core:SE04",[43,75],sleep_room)
 	_position(sleeping,"sleeper",[38,75])
 	var sleeper: Dictionary = sleeping.world.facts.staff.sleeper
-	sleeper.base_prepared = true
 	sleeper.scheduled_kind = "outpatient"
 	sleeper.awake_ticks = 9000
 	sleeper.energy = 50.0
@@ -623,7 +634,7 @@ func _case_21(t) -> void:
 	sleeper.dispatch_idle_tick = sleeping.world.sim_tick
 	input_validation += sleeping.world.validate(_content)
 	sleeping.w.dispatch(sleeping.world)
-	var selected_sleep: bool = sleeper.life_task.get("kind","")=="sleep" and sleeper.sleep_remaining_ticks==4500
+	var selected_sleep: bool = sleeper.life_task.get("kind","")=="sleep" and sleeper.sleep_remaining_ticks==0
 	var reached_sleep: bool = _reach_life_phase(sleeping,"sleeper","sleep")
 	var actual_sleep_before: int = sleeper.sleep_remaining_ticks
 	_life_ticks(sleeping,10,true)
@@ -634,7 +645,6 @@ func _case_21(t) -> void:
 		_room(y)
 		_position(y,"worker",[38,75])
 		var staff: Dictionary = y.world.facts.staff.worker
-		staff.base_prepared = true
 		staff.energy = 40.0
 		staff.dispatch_idle = true
 		staff.dispatch_idle_tick = y.world.sim_tick
@@ -648,11 +658,11 @@ func _case_21(t) -> void:
 func _case_22(t) -> void:
 	var x: Dictionary = _fixture({"doctor":"doctor"})
 	var room: String = _room(x)
-	_facility(x,"ordinary","FUR06",[40,70],room)
+	_facility(x,"ordinary","core:FUR06",[40,70],room)
 	# Both chairs must belong to the same local comparison, not distant
 	# independent regions that the staff member does not scan from here.
-	_facility(x,"vitality","FUR52",[44,70],room)
-	_position(x,"doctor",[43,73])
+	_facility(x,"vitality","core:FUR52",[44,70],room)
+	_position(x,"doctor",[41,73])
 	var doctor: Dictionary = x.world.facts.staff.doctor
 	doctor.energy = 35.0
 	x.w.dispatch(x.world)
@@ -666,9 +676,9 @@ func _case_22(t) -> void:
 	x = _restore(x)
 	doctor = x.world.facts.staff.doctor
 	var reached: bool = _reach_life_phase(x,"doctor","rest")
-	var reservation_ok: bool = no_advance_reservation and selected=="vitality" and no_early_recovery and travelling_energy<travel_before and reached and doctor.life_task.facility_id==selected and x.world.facts.staff_life.reservations.size()==1
+	var reservation_ok: bool = no_advance_reservation and selected=="ordinary" and no_early_recovery and travelling_energy<travel_before and reached and doctor.life_task.facility_id==selected and x.world.facts.staff_life.reservations.size()==1
 	var original_recovery: float = doctor.energy
-	x.world.facts.facilities.erase("vitality")
+	x.world.facts.facilities.erase("ordinary")
 	x.w.dispatch(x.world)
 	reservation_ok = reservation_ok and doctor.life_task.phase=="returning" and _near(doctor.energy,original_recovery) and doctor.rest_obligation
 	t.check("STAFF-22",reservation_ok,{"chosen":selected,"energy_before":travel_before,"energy_after_walk":travelling_energy,"task":doctor.life_task})
@@ -684,7 +694,39 @@ func _case_23(t) -> void:
 	var no_bed_early: bool = true
 	for staff: Dictionary in x.world.facts.staff.values():
 		no_bed_early = no_bed_early and staff.life_task.phase=="idle" and staff.sleep_remaining_ticks==0 and x.world.facts.actors[staff.id].location.kind=="floor"
-	t.check("STAFF-23",no_bed_early,{"roles":roles.keys(),"reservations":x.world.facts.staff_life.reservations})
+	var occupied: Dictionary = _failed_sleep_trip(true)
+	var broken: Dictionary = _failed_sleep_trip(false)
+	t.check("STAFF-23",no_bed_early and occupied.ok and broken.ok,{"roles":roles.keys(),"occupied_sofa":occupied,"failed_after_arrival":broken})
+
+func _failed_sleep_trip(occupied: bool) -> Dictionary:
+	var walking: Dictionary = _fixture({"seeker":"doctor","sleeper":"doctor"})
+	var staff: Dictionary = walking.world.facts.staff.seeker
+	var original: Array = walking.world.facts.actors.seeker.location.cell.duplicate()
+	var rest_room: String = _room(walking)
+	_facility(walking,"sofa","core:FUR06",[43,74],rest_room)
+	if occupied:
+		_position(walking,"sleeper",walking.space.facility_layout(walking.world,"sofa").patient_cell)
+		walking.world.facts.staff.sleeper.awake_ticks = 13500
+		if not _reach_life_phase(walking,"sleeper","sleep"): return {"ok":false,"error":"sofa sleeper failed to arrive"}
+	staff.awake_ticks = 9000
+	staff.dispatch_idle = true
+	staff.dispatch_idle_tick = walking.world.sim_tick
+	walking.w.dispatch(walking.world)
+	var arrived: bool = false
+	var returning: bool = false
+	for tick: int in 1000:
+		_life_ticks(walking,1,true)
+		var task: Dictionary = staff.life_task
+		if not arrived and task.has("area") and walking.space.public_areas.contains(walking.world,task.area,"seeker"):
+			arrived = true
+			if not occupied:
+				walking.world.facts.facilities.sofa.failed = true
+				walking.world.fact_record_changed("facility_availability","sofa")
+		walking.w.dispatch(walking.world)
+		returning = returning or staff.life_task.phase=="returning"
+		if staff.life_task.phase=="idle": break
+	var came_back: bool = arrived and returning and walking.space.at(walking.world,"seeker",1,original) and staff.sleep_remaining_ticks==0
+	return {"ok":came_back,"arrived_before_failure":arrived,"returned_after_failure":came_back}
 
 func _case_24(t) -> void:
 	var x: Dictionary = _fixture({"doctor":"doctor"})
@@ -696,29 +738,60 @@ func _case_24(t) -> void:
 	# A failed search neither teleports the worker nor advances sleep recovery.
 	# Observe beyond the superseded 45-second automatic-departure deadline.
 	for tick: int in 451:
+		x.s.boundaries(x.world)
+		x.w.boundaries(x.world)
+		if tick>0:
+			unchanged = unchanged and doctor.on_shift and x.c._can_start(x.world,doctor) and doctor.sleep_remaining_ticks==0
 		x.w.dispatch(x.world)
 		_life_ticks(x,1,true)
 		unchanged = unchanged and doctor.life_task.phase=="idle" and x.world.facts.actors.doctor.location.kind=="floor" and not x.world.facts.moves.has("doctor") and doctor.awake_ticks==13501+tick and _near(doctor.energy,old_energy)
-	var room: String = _room(x,"dormitory")
-	_facility(x,"own_bed","SE04",[43,75],room)
+	var room: String = _room(x,"core:dormitory")
+	_facility(x,"own_bed","core:SE04",[43,75],room)
 	x.world.touch()
 	var slept: bool = _reach_life_phase(x,"doctor","sleep")
-	t.check("STAFF-24",unchanged and slept and doctor.life_task.get("facility_id","")=="own_bed" and doctor.sleep_remaining_ticks==4500,{"no_false_sleep_or_departure":unchanged,"legal_bed_retried":slept,"task":doctor.life_task})
+	var lab: Dictionary = _fixture({"researcher":"researcher"})
+	lab.world.facts.staff.researcher.awake_ticks = 13500
+	lab.s.boundaries(lab.world)
+	lab.w.boundaries(lab.world)
+	lab.w.dispatch(lab.world)
+	var research: HospitalResearch = HospitalResearch.new(_content,lab.space)
+	var can_research: bool = research._worker_ready(lab.world,"researcher") and research._worker_ready(lab.world,"researcher","",true)
+	var sleeping: Dictionary = _sleep_fixture("researcher")
+	var sleep_research: HospitalResearch = HospitalResearch.new(_content,sleeping.space)
+	sleeping.s.boundaries(sleeping.world)
+	var cannot_research: bool = sleeping.world.facts.staff.sleeper.life_task.phase=="sleep" and not sleep_research._worker_ready(sleeping.world,"sleeper") and not sleep_research._worker_ready(sleeping.world,"sleeper","",true)
+	t.check("STAFF-24",unchanged and slept and doctor.life_task.get("facility_id","")=="own_bed" and doctor.sleep_remaining_ticks==4500 and can_research and cannot_research,{"no_false_sleep_or_departure":unchanged,"legal_bed_retried":slept,"researcher_can_work":can_research,"sleeping_researcher_excluded":cannot_research,"task":doctor.life_task})
 
 func _case_25(t) -> void:
 	var x: Dictionary = _sleep_fixture("doctor")
 	var doctor: Dictionary = x.world.facts.staff.sleeper
 	var was_sleeping: bool = doctor.life_task.phase=="sleep"
+	var studying: Dictionary = doctor.duplicate(true)
+	studying.scheduled_kind = "training"
+	studying.on_shift = true
+	was_sleeping = was_sleeping and not x.d._training_window(x.world,studying)
 	_life_ticks(x,250)
 	var energy_slept: float = doctor.energy
 	var interrupted: CommandResult = x.w.execute(x.world,"interrupt_staff_rest",{"staff_id":"sleeper","reason":"remodel"})
+	x.world.facts.facilities.bed.failed = true
+	x.world.fact_record_changed("facility_availability","bed")
 	_life_ticks(x,200,true)
 	var remaining_sleep: int = doctor.sleep_remaining_ticks
 	x = _restore(x)
 	var restored_sleep: int = x.world.facts.staff.sleeper.sleep_remaining_ticks
+	var left_bed: bool = _reach_life_phase(x,"sleeper","idle")
+	x.s.boundaries(x.world)
+	x.w.boundaries(x.world)
+	x.w.dispatch(x.world)
+	var can_work: bool = left_bed and x.world.facts.staff.sleeper.life_task.phase=="idle" and x.world.facts.staff.sleeper.on_shift and x.c._can_start(x.world,x.world.facts.staff.sleeper)
+	var student: Dictionary = x.world.facts.staff.sleeper.duplicate(true)
+	student.scheduled_kind = "training"
+	can_work = can_work and x.d._training_window(x.world,student)
+	x.world.facts.facilities.bed.failed = false
+	x.world.fact_record_changed("facility_availability","bed")
 	var resumed: bool = _reach_life_phase(x,"sleeper","sleep")
 	doctor = x.world.facts.staff.sleeper
-	t.check("STAFF-25",was_sleeping and interrupted.accepted and remaining_sleep==4250 and restored_sleep==4250 and resumed and doctor.sleep_remaining_ticks==4250 and doctor.energy<=energy_slept+0.00001 and x.world.facts.staff_life.reservations.size()==1 and x.w.validate(x.world).is_empty(),{"remaining_after_move":remaining_sleep,"remaining_after_resume":doctor.sleep_remaining_ticks,"resumed":resumed})
+	t.check("STAFF-25",was_sleeping and interrupted.accepted and remaining_sleep==4250 and restored_sleep==4250 and can_work and resumed and doctor.sleep_remaining_ticks==4250 and doctor.energy<=energy_slept+0.00001 and x.world.facts.staff_life.reservations.size()==1 and x.w.validate(x.world).is_empty(),{"remaining_after_move":remaining_sleep,"remaining_after_resume":doctor.sleep_remaining_ticks,"can_work_while_bed_failed":can_work,"resumed":resumed})
 
 func _case_26(t) -> void:
 	var x: Dictionary
@@ -756,10 +829,9 @@ func _case_26(t) -> void:
 func _case_27(t) -> void:
 	var x: Dictionary = _fixture({"doctor":"doctor","partner":"nurse"})
 	var room: String = _room(x)
-	_facility(x,"game","RC03",[43,75],room)
-	var game_layout: Dictionary = x.space.facility_layout(x.world,"game")
-	_position(x,"doctor",game_layout.patient_cell)
-	_position(x,"partner",game_layout.operator_cells[0])
+	_facility(x,"game","core:RC03",[43,75],room)
+	_position(x,"doctor",[43,83])
+	_position(x,"partner",[48,83])
 	for staff: Dictionary in x.world.facts.staff.values():
 		staff.energy = 60.0
 		staff.fatigue = 10.0 if staff.role=="doctor" else 0.0
@@ -767,12 +839,19 @@ func _case_27(t) -> void:
 		staff.on_shift = false
 	var cash_before: int = HospitalLedger.balance(x.world)
 	var recreation: CommandResult = x.w.execute(x.world,"staff_recreation",{"staff_ids":["doctor","partner"],"facility_id":"game"})
-	var count_before_start: bool = x.world.facts.staff.doctor.recreation_count==1 and x.world.facts.staff.partner.recreation_count==1 # Both are already at their true use positions.
-	x.w.dispatch(x.world)
-	var started: bool = x.world.facts.staff.doctor.life_task.phase=="recreation" and x.world.facts.staff.doctor.recreation_count==1 and x.world.facts.staff.partner.recreation_count==1
-	_life_ticks(x,300)
 	var doctor: Dictionary = x.world.facts.staff.doctor
-	var recreation_ok: bool = recreation.accepted and count_before_start and started and _near(doctor.energy,72.0) and doctor.stress_milli==45500 and _near(doctor.fatigue,9.7) and doctor.recreation_cooldown_tick==1200 and x.world.facts.staff_life.reservations.get("game",{}).get("remaining_ticks",-1)==0 and HospitalLedger.balance(x.world)==cash_before
+	var partner: Dictionary = x.world.facts.staff.partner
+	var count_before_start: bool = doctor.recreation_count==0 and partner.recreation_count==0 and doctor.recreation_cooldown_tick==0 and partner.recreation_cooldown_tick==0
+	var arrived: bool = _reach_life_phase(x,"doctor","recreation")
+	var start_tick: int = x.world.sim_tick
+	var started: bool = arrived and start_tick>0 and partner.life_task.phase=="recreation"
+	for staff: Dictionary in [doctor,partner]:
+		started = started and staff.recreation_count==1 and staff.last_recreation_tick==start_tick and staff.recreation_cooldown_tick==start_tick+1200
+	var start_energy: float = doctor.energy
+	var start_stress: int = doctor.stress_milli
+	var start_fatigue: float = doctor.fatigue
+	_life_ticks(x,300)
+	var recreation_ok: bool = recreation.accepted and count_before_start and started and _near(doctor.energy,start_energy+12.0) and doctor.stress_milli==start_stress-4500 and _near(doctor.fatigue,start_fatigue-0.3) and x.world.facts.staff_life.reservations.get("game",{}).get("remaining_ticks",-1)==0 and HospitalLedger.balance(x.world)==cash_before
 	var y: Dictionary = _fixture({"idle":"cleaner"})
 	var idle: Dictionary = y.world.facts.staff.idle
 	idle.energy = 60.0
@@ -788,7 +867,7 @@ func _case_27(t) -> void:
 	var cooled: bool = y.w._can_recreate(y.world,"idle")
 	idle.recreation_count = 3
 	var capped: bool = not y.w._can_recreate(y.world,"idle")
-	t.check("STAFF-27",recreation_ok and cooling and cooled and capped,{"start":started,"count_before_start":count_before_start,"doctor":doctor,"cooldown_gate":cooling,"daily_cap":capped})
+	t.check("STAFF-27",recreation_ok and cooling and cooled and capped,{"started":started,"start_tick":start_tick,"count_before_start":count_before_start,"doctor_phase":doctor.life_task.phase,"partner_phase":partner.life_task.phase,"energy":doctor.energy,"stress":doctor.stress_milli,"fatigue":doctor.fatigue,"cooldown_gate":cooling,"daily_cap":capped})
 
 func _case_28(t) -> void:
 	var x: Dictionary = _fixture({"idle":"cleaner","doctor":"doctor","nurse":"nurse"})
@@ -816,16 +895,16 @@ func _case_28(t) -> void:
 
 func _case_29(t) -> void:
 	var x: Dictionary = _fixture()
-	HospitalFactory._add_room(x.world,{"id":"staff_corner","type":"rest","anchor":[54,82],"size":[5,5],"door":{"definition_id":"DR01","offset":2}},_content)
-	HospitalFactory._add_room(x.world,{"id":"activity_corner","type":"rest","anchor":[54,70],"size":[5,5],"door":{"definition_id":"DR01","offset":2}},_content)
+	HospitalFactory._add_room(x.world,{"id":"staff_corner","type":"core:rest","anchor":[54,82],"size":[5,5],"door":{"definition_id":"core:DR01","offset":2}},_content)
+	HospitalFactory._add_room(x.world,{"id":"activity_corner","type":"core:rest","anchor":[54,70],"size":[5,5],"door":{"definition_id":"core:DR01","offset":2}},_content)
 	x.world.facts.rooms.activity_corner.kind = "activity"
-	_facility(x,"public_free","FUR06",[42,75])
-	_facility(x,"public_occupied","FUR06",[46,75])
-	_facility(x,"staff_seat","FUR06",[55,83],"staff_corner")
-	_facility(x,"activity_seat","FUR06",[55,71],"activity_corner")
+	_facility(x,"public_free","core:FUR06",[42,75])
+	_facility(x,"public_occupied","core:FUR06",[46,75])
+	_facility(x,"staff_seat","core:FUR06",[55,83],"staff_corner")
+	_facility(x,"activity_seat","core:FUR06",[55,71],"activity_corner")
 	var visit: Dictionary = _visit(x)
 	var visitor_cell: Array = x.space.facility_layout(x.world,"public_occupied").patient_cell
-	x.world.facts.actors.visitor = {"id":"visitor","name":"陪诊者","species_id":"S49","location":{"kind":"floor","floor_id":1,"cell":visitor_cell,"height_m":0.0},"facing":0.0,"posture":"seated","support_facility_id":"public_occupied"}
+	x.world.facts.actors.visitor = {"id":"visitor","name":"陪诊者","species_id":"core:S49","location":{"kind":"floor","floor_id":1,"cell":visitor_cell,"height_m":0.0},"facing":0.0,"posture":"seated","support_facility_id":"public_occupied"}
 	var choices: Array = x.l.seat_candidates(x.world,visit.id)
 	var legal_only: bool = choices.size()==1 and choices[0].facility_id=="public_free"
 	var chosen: CommandResult = x.l.execute(x.world,"waiting_select_seat",{"visit_id":visit.id,"facility_id":"public_free"})
@@ -835,16 +914,16 @@ func _case_29(t) -> void:
 func _case_30(t) -> void:
 	var x: Dictionary = _fixture()
 	x.world.facts.floors.overrides["1"].plots.append([2,2])
-	var visit: Dictionary = _visit(x,"choice",[32,70],"PP02")
+	var visit: Dictionary = _visit(x,"choice",[32,70],"core:PP02")
 	for item: Array in [["A",36],["B",48],["C",80],["D",94]]:
-		_facility(x,item[0],"FUR06",[item[1],69])
+		_facility(x,item[0],"core:FUR06",[item[1],69])
 		x.world.facts.facilities[item[0]].patient_cell = [item[1],70]
 	# Four real nearby bodies make A crowded. None overlaps a seat's body,
 	# operation area or the direct horizontal route to the candidate seats.
 	for index: int in 4:
 		var cell: Array = [[35,71],[36,72],[37,71],[36,73]][index]
 		var id: String = "nearby_%d" % index
-		x.world.facts.actors[id] = {"id":id,"name":"候诊者","species_id":"S49","location":{"kind":"floor","floor_id":1,"cell":cell,"height_m":0.0},"facing":0.0,"posture":"standing"}
+		x.world.facts.actors[id] = {"id":id,"name":"候诊者","species_id":"core:S49","location":{"kind":"floor","floor_id":1,"cell":cell,"height_m":0.0},"facing":0.0,"posture":"standing"}
 	var observations: SeatObservations = SeatObservations.new()
 	observations.cells = {"36:70":{"value":80.0,"noise":1.0,"clean":false,"water":false},
 		"48:70":{"value":78.0,"noise":0.0,"clean":false,"water":false},
@@ -853,7 +932,7 @@ func _case_30(t) -> void:
 	x.l.environment = observations
 	var random_before: Dictionary = x.world.facts.rng.duplicate(true)
 	var impatient: Array = x.l.seat_candidates(x.world,visit.id)
-	visit.personality_id = "PP04"
+	visit.personality_id = "core:PP04"
 	var shy: Array = x.l.seat_candidates(x.world,visit.id)
 	var chosen_shy_again: Array = x.l.seat_candidates(x.world,visit.id)
 	var bounded: bool = not impatient.is_empty() and not shy.is_empty() and impatient[0].facility_id=="A" and shy[0].facility_id=="B" and shy==chosen_shy_again
@@ -871,8 +950,8 @@ func _case_30(t) -> void:
 
 func _case_31(t) -> void:
 	var x: Dictionary = _fixture()
-	_facility(x,"calm","FUR49",[42,75])
-	_facility(x,"calm_again","FUR49",[47,75])
+	_facility(x,"calm","core:FUR49",[42,75])
+	_facility(x,"calm_again","core:FUR49",[47,75])
 	var visit: Dictionary = _visit(x)
 	var original_ticket: String = visit.ticket_id
 	var waited: int = x.world.facts.tickets[original_ticket].waited_ticks
@@ -909,33 +988,33 @@ func _case_32(t) -> void:
 	var seated: bool
 	var noise_results: Dictionary = {}
 	var raw_observations: Dictionary = {}
-	for chair_type: String in ["FUR06","FUR50"]:
+	for chair_type: String in ["core:FUR06","core:FUR50"]:
 		x = _fixture()
 		_facility(x,"seat",chair_type,[42,75])
 		visit = _visit(x)
 		seated = _seat_checkpoint(x,visit,"seat")
 		observations = SeatObservations.new()
-		observations.fallback = {"value":50.0,"noise":10.0,"clean":false,"water":false}
+		observations.fallback = {"value":50.0,"noise":10.0,"clean":true,"water":false,"status":"current"}
 		x.l.environment = observations
 		x.p.environment = observations
 		x.world.facts.sim_tick = 10000
-		var experience: Dictionary = x.world.facts.patient_experience.experience[visit.id]
-		experience.cause_clocks = {"construction_noise":0,"dirty":0}
-		x.p._sample_anger(x.world,visit,experience)
-		noise_results[chair_type] = {"seated":seated,"sources":experience.anger_sources.duplicate(true),"multiplier":x.l.noise_multiplier(x.world,visit.id)}
-		raw_observations[chair_type] = observations.environment_at(x.world,1,[42,76])
-	var ordinary_sources: Dictionary = noise_results.FUR06.sources
-	var shield_sources: Dictionary = noise_results.FUR50.sources
-	var noise_ok: bool = noise_results.FUR06.seated and noise_results.FUR50.seated and ordinary_sources.has("construction_noise") and shield_sources.has("construction_noise") and ordinary_sources.has("dirty") and shield_sources.has("dirty")
-	noise_ok = noise_ok and _near(float(shield_sources.get("construction_noise",-1)),float(ordinary_sources.get("construction_noise",0))*0.5) and _near(float(shield_sources.get("dirty",-1)),float(ordinary_sources.get("dirty",0))) and raw_observations.FUR06==raw_observations.FUR50
+		x.world.facts.tickets[visit.ticket_id].waited_ticks = 0
+		var before: float = float(visit.anger)
+		x.p.sample(x.world)
+		noise_results[chair_type] = {"seated":seated,"anger_change":float(visit.anger)-before,"multiplier":x.l.noise_multiplier(x.world,visit.id)}
+		raw_observations[chair_type] = observations.sample_at(x.world,1,[42,76])
+	var ordinary: Dictionary = noise_results["core:FUR06"]
+	var shield: Dictionary = noise_results["core:FUR50"]
+	var expected: float = 0.4*float(_content.definition("patient_personalities",visit.personality_id).anger_growth_multiplier)
+	var noise_ok: bool = ordinary.seated and shield.seated and _near(float(ordinary.anger_change),expected) and _near(float(shield.anger_change),expected*0.5) and raw_observations["core:FUR06"]==raw_observations["core:FUR50"]
 	x.l.execute(x.world,"waiting_release_seat",{"visit_id":visit.id})
 	noise_ok = noise_ok and _near(x.l.noise_multiplier(x.world,visit.id),1.0)
-	t.check("STAFF-32",noise_ok,{"ordinary":noise_results.FUR06,"shield":noise_results.FUR50,"environment":raw_observations})
+	t.check("STAFF-32",noise_ok,{"ordinary":noise_results["core:FUR06"],"shield":noise_results["core:FUR50"],"environment":raw_observations})
 
 func _case_33(t) -> void:
 	var x: Dictionary
 	var chair_results: Dictionary = {}
-	for chair_type: String in ["FUR06","FUR51","FUR52"]:
+	for chair_type: String in ["core:FUR06","core:FUR51","core:FUR52"]:
 		x = _fixture({"doctor":"doctor"})
 		var room: String = _room(x)
 		_facility(x,"seat",chair_type,[43,75],room)
@@ -947,14 +1026,14 @@ func _case_33(t) -> void:
 		x.w.dispatch(x.world)
 		_life_ticks(x,10)
 		chair_results[chair_type] = {"energy":doctor.energy,"stress":doctor.stress_milli,"awake":doctor.awake_ticks,"phase":doctor.life_task.phase}
-	var chair_ok: bool = _near(chair_results.FUR06.energy,36.0) and chair_results.FUR06.stress==49985 and _near(chair_results.FUR51.energy,36.0) and chair_results.FUR51.stress==49960 and _near(chair_results.FUR52.energy,36.2) and chair_results.FUR52.stress==49985
+	var chair_ok: bool = _near(chair_results["core:FUR06"].energy,36.0) and chair_results["core:FUR06"].stress==49985 and _near(chair_results["core:FUR51"].energy,36.0) and chair_results["core:FUR51"].stress==49960 and _near(chair_results["core:FUR52"].energy,36.2) and chair_results["core:FUR52"].stress==49985
 	for result: Dictionary in chair_results.values():
 		chair_ok = chair_ok and result.awake==10 and result.phase=="rest"
 	t.check("STAFF-33",chair_ok,chair_results)
 
 func _waiting_toilet(x: Dictionary) -> String:
-	var room: String = _room(x,"toilet")
-	_facility(x,"toilet","FUR07",[43,75],room)
+	var room: String = _room(x,"core:toilet")
+	_facility(x,"toilet","core:FUR07",[43,75],room)
 	x.world.touch()
 	return room
 
@@ -963,15 +1042,17 @@ func _case_34(t) -> void:
 	_waiting_toilet(x)
 	var visit: Dictionary = _visit(x,"visit",[44,91])
 	var original_ticket: String = visit.ticket_id
-	x.world.facts.sim_tick = 1799
+	AmenityInput.set_draws(x.world.facts,_content,["toilet"])
+	var random_before: Dictionary = x.world.facts.rng.amenity.duplicate()
+	x.world.facts.sim_tick = 49
 	x.l.dispatch(x.world)
-	var before_due: bool = x.world.facts.waiting_life.needs.is_empty()
-	x.world.facts.sim_tick = 1800
+	var between_checks: bool = x.world.facts.waiting_life.needs.is_empty() and x.world.facts.rng.amenity==random_before
+	x.world.facts.sim_tick = 50
 	var ticket: Dictionary = x.world.facts.tickets[original_ticket]
 	ticket.service_assigned = true
-	ticket.called_tick = 1800
+	ticket.called_tick = x.world.sim_tick
 	x.l.dispatch(x.world)
-	var clinical_first: bool = x.world.facts.waiting_life.needs.is_empty()
+	var clinical_first: bool = x.world.facts.waiting_life.needs.is_empty() and x.world.facts.rng.amenity==random_before
 	ticket.service_assigned = false
 	ticket.called_tick = -1
 	x.l.dispatch(x.world)
@@ -982,21 +1063,28 @@ func _case_34(t) -> void:
 		x.world.facts.sim_tick += 1
 		x.a.advance_wait(x.world)
 		x.a.needs(x.world)
-	var temporary: bool = not need.is_empty() and need.purpose=="toilet" and ticket.pause_reasons.has("need_service") and visit.ticket_id==original_ticket and ticket.waited_ticks==original_wait and x.world.facts.rng.patience==random_patience and not x.l.call_patient(x.world,visit.id)
-	t.check("STAFF-34",before_due and clinical_first and temporary,{"before_due":before_due,"clinical_first":clinical_first,"need":need,"ticket":ticket,"move":x.world.facts.moves.get(visit.actor_id,{})})
+	var temporary: bool = not need.is_empty() and need.purpose=="toilet" and need.started_tick==50 and ticket.pause_reasons.has("need_service") and visit.ticket_id==original_ticket and ticket.waited_ticks==original_wait and x.world.facts.rng.patience==random_patience and not x.l.call_patient(x.world,visit.id)
+	var missed: Dictionary = _fixture()
+	_visit(missed,"long_wait",[44,91])
+	missed.world.facts.sim_tick = 1800
+	AmenityInput.set_draws(missed.world.facts,_content,[""])
+	var miss_input: Dictionary = missed.world.facts.rng.amenity.duplicate()
+	missed.l.dispatch(missed.world)
+	var no_need: bool = missed.world.facts.waiting_life.needs.is_empty() and missed.world.facts.rng.amenity!=miss_input
+	t.check("STAFF-34",between_checks and clinical_first and temporary and no_need,{"between_checks":between_checks,"clinical_first":clinical_first,"miss_after_180_seconds":no_need,"need":need,"ticket":ticket,"move":x.world.facts.moves.get(visit.actor_id,{})})
 
 func _case_35(t) -> void:
 	var x: Dictionary = _fixture()
 	var visit: Dictionary = _visit(x,"no_toilet",[43,91])
 	x.world.facts.sim_tick = 1800
-	x.l.dispatch(x.world)
+	x.l._begin_need(x.world,visit,"toilet")
 	var absent: Dictionary = x.world.facts.waiting_life.needs.get(visit.id,{})
-	var no_facility_no_fake_service: bool = absent.get("phase","") in ["","returning"] and visit.anger==50.0 and x.world.facts.waiting_life.clocks[visit.id].next_purpose=="toilet" and x.world.facts.waiting_life.clocks[visit.id].next_need_tick==3600
+	var no_facility_no_fake_service: bool = absent.get("phase","") in ["","returning"] and visit.anger==50.0 and x.world.facts.adaptations.is_empty()
 	var y: Dictionary = _fixture()
 	_waiting_toilet(y)
 	var actual: Dictionary = _visit(y,"actual",[44,91])
 	y.world.facts.sim_tick = 1800
-	y.l.dispatch(y.world)
+	y.l._begin_need(y.world,actual,"toilet")
 	for _tick: int in 300:
 		if y.world.facts.waiting_life.needs.get(actual.id,{}).get("phase","")=="using":
 			break
@@ -1012,14 +1100,14 @@ func _case_35(t) -> void:
 	var use_safe: bool = use.get("phase","")=="using" and use.get("remaining_ticks",-1)==1 and y.world.facts.adaptations.has("toilet")
 	y.world.facts.sim_tick += 1
 	y.l.advance(y.world)
-	var facility_done: bool = actual.anger==50.0 and y.world.facts.waiting_life.clocks[actual.id].next_purpose=="water"
+	var facility_done: bool = actual.anger==50.0 and use.get("phase","")=="returning" and use.remaining_ticks==0
 	# An actual registered toilet search at its deadline still owes the
 	# portable fallback, unlike a failed search with no candidate at all.
 	var z: Dictionary = _fixture()
 	_waiting_toilet(z)
 	var timeout_visit: Dictionary = _visit(z,"timeout",[42,91])
 	z.world.facts.sim_tick = 1800
-	z.l.dispatch(z.world)
+	z.l._begin_need(z.world,timeout_visit,"toilet")
 	var timeout_need: Dictionary = z.world.facts.waiting_life.needs.get(timeout_visit.id,{})
 	var found_toilet: bool = timeout_need.get("toilet_room_id","")=="support_room" and timeout_need.get("phase","")!="using"
 	var ticket: Dictionary = z.world.facts.tickets[timeout_visit.ticket_id]
@@ -1034,14 +1122,13 @@ func _case_35(t) -> void:
 	z.world.facts.sim_tick += 1
 	z.l.advance(z.world)
 	z.l.advance(z.world)
-	var clock: Dictionary = z.world.facts.waiting_life.clocks[timeout_visit.id]
-	var once_fallback: bool = timeout_visit.anger==55.0 and clock.next_purpose=="water" and clock.next_need_tick==z.world.sim_tick+1800 and ticket.pause_reasons.get("event","")=="independent_event"
+	var once_fallback: bool = timeout_visit.anger==55.0 and timeout_need.get("phase","")=="returning" and ticket.pause_reasons.get("event","")=="independent_event"
 	t.check("STAFF-35",no_facility_no_fake_service and facility_started and quote_kept and use_safe and facility_done and found_toilet and timeout and safe_until_eight and once_fallback,{"no_facility":no_facility_no_fake_service,"actual_started":facility_started,"actual_safe":use_safe,"actual_finished":facility_done,"original_search":found_toilet,"deadline_fallback":timeout,"no_early_credit":safe_until_eight,"fallback_once":once_fallback,"actual":use,"deadline":timeout_need})
 
 func _case_36(t) -> void:
 	var x: Dictionary = _fixture()
 	x.world.facts.sim_tick = 123
-	var doctor_filter: Dictionary = {"role":"doctor","title_id":"DT01","primary_track":"treatment"}
+	var doctor_filter: Dictionary = {"role":"doctor","title_id":"core:DT01","primary_track":"treatment"}
 	var card: Dictionary = x.r.standard_preview(x.world,doctor_filter)
 	var again: Dictionary = x.r.standard_preview(x.world,doctor_filter)
 	var rng: Dictionary = x.world.facts.rng.recruitment.duplicate(true)
@@ -1062,7 +1149,7 @@ func _case_36(t) -> void:
 	t.check("STAFF-36",standard_ok,{"card":card,"hired":hired.code,"duplicate":duplicate.code,"next_id":next_card.get("id",""),"cash":HospitalLedger.balance(x.world)})
 
 func _case_37(t) -> void:
-	var doctor_filter: Dictionary = {"role":"doctor","title_id":"DT01","primary_track":"treatment"}
+	var doctor_filter: Dictionary = {"role":"doctor","title_id":"core:DT01","primary_track":"treatment"}
 	var x: Dictionary = _fixture()
 	x.world.facts.sim_tick = 321
 	var card: Dictionary = x.r.standard_preview(x.world,doctor_filter)
@@ -1085,20 +1172,25 @@ func _case_37(t) -> void:
 	var staff: Dictionary = x.world.facts.staff.get(doctor_id,{})
 	x.f.ensure(x.world)
 	x.f.settle(x.world)
-	var first_wage: int = int(staff.get("wage_numerator",0))
+	var first_wage: int = int(staff.get("wage_remainder",0))
 	x.f.settle(x.world)
 	var location: Dictionary = x.world.facts.actors.get(doctor_id,{}).get("location",{})
-	var hired_at_entrance: bool = hired.accepted and staff.get("hired_tick",-1)==321 and staff.get("wage_accrued_tick",-1)==321 and first_wage==140 and staff.wage_numerator==first_wage and location.get("kind","")=="floor" and location.get("floor_id",-1)==1 and x.world.facts.facilities.is_empty() and HospitalLedger.balance(x.world)==720
+	var hired_at_entrance: bool = hired.accepted and staff.get("hired_tick",-1)==321 and staff.get("wage_settled_tick",-1)==320 and first_wage==0 and staff.wage_remainder==first_wage and x.f.pending_wage_numerator(staff,320)==0 and location.get("kind","")=="floor" and location.get("floor_id",-1)==1 and x.world.facts.facilities.is_empty() and HospitalLedger.balance(x.world)==720
 	t.check("STAFF-37",fail_atomic and hired_at_entrance,{"funds_rejection":no_cash.code,"entry_rejection":no_entry.code,"hired":hired.code,"staff":staff,"location":location})
 
 func _case_38(t) -> void:
 	var x: Dictionary = _fixture()
-	var filter: Dictionary = {"role":"nurse","species_id":"S49","ability":"care","min_ability":1}
+	var filter: Dictionary = {"role":"nurse","species_id":"core:S49","ability":"care","min_ability":1}
 	var cash: int = HospitalLedger.balance(x.world)
+	var before_invalid: Dictionary = x.world.freeze()
+	var invalid_atomic: bool = true
+	for unusable: Dictionary in [{"min_ability":1.5},{"biography_id":"unknown"},{"social_personality_id":"unknown"}]:
+		var rejected: CommandResult = x.r.execute(x.world,"recruitment_search",{"filter":unusable})
+		invalid_atomic = invalid_atomic and not rejected.accepted and rejected.code=="invalid_filter" and x.world.freeze()==before_invalid
 	var search: CommandResult = x.r.execute(x.world,"recruitment_search",{"filter":filter})
 	var frozen: Dictionary = x.world.facts.recruitment.active_search.duplicate(true)
 	var second_search: CommandResult = x.r.execute(x.world,"recruitment_search",{"filter":filter})
-	var search_ok: bool = search.accepted and not second_search.accepted and frozen.get("candidates",[]).size()==3 and frozen.get("remaining_ticks",-1)==1200 and HospitalLedger.balance(x.world)==cash-100
+	var search_ok: bool = invalid_atomic and search.accepted and not second_search.accepted and frozen.get("candidates",[]).size()==3 and frozen.get("remaining_ticks",-1)==1200 and HospitalLedger.balance(x.world)==cash-100
 	var rng: Dictionary = x.world.facts.rng.recruitment.duplicate(true)
 	x = _restore(x)
 	search_ok = search_ok and x.world.facts.recruitment.active_search==frozen and x.world.facts.rng.recruitment==rng
@@ -1111,7 +1203,7 @@ func _case_38(t) -> void:
 	var published_ids: Dictionary = {}
 	for candidate: Dictionary in x.world.facts.recruitment.candidates.values():
 		published_ids[candidate.id] = true
-		search_ok = search_ok and candidate.role=="nurse" and candidate.species_id=="S49" and candidate.abilities.care>=1 and candidate.abilities.surgery==0
+		search_ok = search_ok and candidate.role=="nurse" and candidate.species_id=="core:S49" and candidate.abilities.care>=1 and candidate.abilities.surgery==0
 	search_ok = search_ok and published_ids.size()==3 and x.world.facts.recruitment.active_search.is_empty()
 	var new_search: CommandResult = x.r.execute(x.world,"recruitment_search",{"filter":filter})
 	var cancel: CommandResult = x.r.execute(x.world,"recruitment_cancel_search",{})
@@ -1175,7 +1267,7 @@ func _case_40(t) -> void:
 		practice_ok = practice_ok and x.world.facts.staff[id].skill==1 and x.world.facts.staff[id].job_practice==20 and not x.r.consume_completion(x.world,sources[id],last_receipt)
 		var unfinished: Dictionary = {"id":"unfinished_"+id,"staff_id":id,"standard_work_milli":0}
 		practice_ok = practice_ok and not x.r.consume_completion(x.world,sources[id],unfinished)
-	x.world.facts.research.append("R11")
+	x.world.facts.research.append("core:R11")
 	x.r.settle(x.world)
 	for id: String in sources:
 		practice_ok = practice_ok and x.world.facts.staff[id].skill==2 and x.world.facts.staff[id].job_practice==0 and x.world.facts.staff[id].first_job_tick==0
@@ -1192,7 +1284,7 @@ func _case_40(t) -> void:
 	for unit: int in 19:
 		x.r.research_work(x.world,"researcher",1200,{"id":"active_research_"+str(unit),"qualified_active_research":true})
 	practice_ok = practice_ok and x.world.facts.staff.researcher.skill==2 and x.world.facts.staff.researcher.job_practice==0
-	_facility(x,"machine","FUR02",[43,75])
+	_facility(x,"machine","core:FUR02",[43,75])
 	x.m._receipt(x.world,"repair_completed","major",{"contractor_a":900,"contractor_b":100},1000,"machine")
 	x.m._receipt(x.world,"repair_completed","tie",{"contractor_a":500,"contractor_b":500},1000,"machine")
 	x.m._receipt(x.world,"repair_completed","departed",{"contractor_c":900,"contractor_b":100},1000,"machine")
@@ -1212,3 +1304,93 @@ func _case_40(t) -> void:
 
 func _case_76(t) -> void:
 	preload("res://tests/acceptance/staff_exit_handoff.gd").new().run_case(t,_content)
+
+func _case_82(t) -> void:
+	var x: Dictionary = _fixture({"first":"doctor","second":"nurse","corner":"cleaner"})
+	var world: WorldState = x.world
+	HospitalFactory._add_room(world,{"id":"rest","type":"core:rest","anchor":[56,86],"size":[4,4],"door":{"edge":"south","definition_id":"core:DR01","offset":1}},_content)
+	_facility(x,"sofa","core:FUR06",[57,87],"rest")
+	_position(x,"first",[53,84])
+	_position(x,"second",[51,84])
+	_position(x,"corner",[56,86])
+	var seekers: Array[String] = ["first","second"]
+	var sleep_duration: int = roundi(float(_content.balance.staff_sleep.sleep_seconds)/WorldState.TICK_SECONDS)
+	for id: String in seekers:
+		world.facts.staff[id].awake_ticks = ceili(float(_content.balance.staff_sleep.awake_limit_seconds)/WorldState.TICK_SECONDS)
+	world.touch()
+	var initial_validation: String = world.validate(_content)
+	var area: Dictionary = x.space.public_areas.for_facility(world,"sofa")
+	var started_outside: bool = seekers.all(func(id: String) -> bool: return not x.space.public_areas.contains(world,area,id))
+	var service_cell: Array = x.space.facility_layout(world,"sofa").patient_cell
+	var entrance_targets: Dictionary = {}
+	var entered: Dictionary = {}
+	var winner: String = ""
+	var loser_done: bool = false
+	var legal_claim: bool = true
+	var counted_only_during_sleep: bool = true
+	for tick: int in 500:
+		var at_sofa: Dictionary = {}
+		for id: String in seekers:
+			at_sofa[id] = x.space.at(world,id,1,service_cell)
+			if x.space.public_areas.contains(world,area,id): entered[id] = true
+		x.w.dispatch(world)
+		var reservation: Dictionary = world.facts.staff_life.reservations.get("sofa",{})
+		var owners: Array = reservation.get("staff_ids",[])
+		if owners.size()>1: legal_claim = false
+		for id: String in seekers:
+			var staff: Dictionary = world.facts.staff[id]
+			var task: Dictionary = staff.life_task
+			var move: Dictionary = world.facts.moves.get(id,{})
+			if task.phase=="area_travel" and not move.is_empty() and not entrance_targets.has(id):
+				entrance_targets[id] = move.target_cell.duplicate()
+			if id in owners and winner.is_empty():
+				legal_claim = legal_claim and entered.has(id) and at_sofa[id]
+			if task.phase=="sleep":
+				var actor: Dictionary = world.facts.actors[id]
+				legal_claim = legal_claim and owners==[id] and actor.posture=="lying" and actor.get("support_facility_id","")=="sofa" and (winner.is_empty() or winner==id)
+				winner = id
+			elif not winner.is_empty() and id!=winner and entered.has(id) and task.get("kind","")!="sleep" and not staff.block_new_work and move.is_empty():
+				var location: Dictionary = world.facts.actors[id].location
+				loser_done = location.kind=="floor" and x.space.public_areas.safe_wait(world,id,int(location.floor_id),location.cell)
+			if id!=winner:
+				counted_only_during_sleep = counted_only_during_sleep and int(staff.sleep_remaining_ticks) in [0,sleep_duration]
+		if loser_done: break
+		_life_ticks(x,1,true)
+		world.touch(false)
+		x.space.finish_boundary(world)
+	var valid: String = world.validate(_content)
+	var checks: Dictionary = {"input_valid":initial_validation.is_empty(),"both_started_from_outside":started_outside,"both_entered":entered.size()==2,"exclusive_real_use":legal_claim and not winner.is_empty(),"no_sleep_while_walking":counted_only_during_sleep,"loser_ended_attempt":loser_done,"valid":valid.is_empty()}
+	var final_state: Dictionary = {}
+	for id: String in seekers:
+		final_state[id] = {"cell":world.facts.actors[id].location.cell,"inside":x.space.public_areas.contains(world,area,id),"target":world.facts.moves.get(id,{}).get("target_cell",[]),"task":world.facts.staff[id].life_task}
+	t.check("STAFF-82",not checks.values().has(false),{"checks":checks,"entrance_targets":entrance_targets,"entered":entered.keys(),"winner":winner,"validation":[initial_validation,valid],"tick":world.sim_tick,"reservation":world.facts.staff_life.reservations.get("sofa",{}),"final_state":final_state})
+
+func _case_81(t) -> void:
+	var ctx: Dictionary = _fixture({"departing":"doctor"})
+	var sim: HospitalSimulation = HospitalSimulation.new(ctx.world,_content)
+	var world: WorldState = sim.world
+	var id: String = "departing"
+	world.facts.research.append("core:R11")
+	var course: CommandResult = sim.apply(GameCommand.new("course",world.hospital_id,world.revision,"train_staff",BusinessPayload.new({"staff_id":id,"track":"treatment","queue_without_desk":true})))
+	var job_id: String = str(world.facts.staff[id].training_job_id)
+	var requested: CommandResult = sim.apply(GameCommand.new("dismiss",world.hospital_id,world.revision,"staff_dismiss",BusinessPayload.new({"staff_id":id})))
+	var pending: bool = requested.accepted and world.facts.actors[id].location.kind=="floor" and not world.facts.staff[id].get("departed",false)
+	var restored: bool = false
+	for tick: int in 600:
+		sim.step()
+		if not restored and world.facts.moves.has(id) and world.facts.staff[id].life_task.phase=="exiting":
+			var snapshot: Dictionary = world.freeze()
+			sim.dispose()
+			sim = HospitalSimulation.new(WorldState.new(snapshot),_content)
+			world = sim.world
+			restored = world.validate(_content).is_empty()
+		if world.facts.staff[id].get("departed",false): break
+	var ended: bool = world.facts.staff[id].get("departed",false) and world.facts.actors[id].location.kind=="outside" and not world.facts.moves.has(id)
+	var job: Dictionary = world.facts.training_jobs.get(job_id,{})
+	var refunded: bool = course.accepted and job.get("state","")=="cancelled" and job.refund==job.cost
+	var paid: Dictionary = world.facts.ledger.entries.get(id+":wages_departure",{})
+	var entries: Dictionary = world.facts.ledger.entries.duplicate(true)
+	var duplicate: CommandResult = sim.apply(GameCommand.new("repeat",world.hospital_id,world.revision,"staff_dismiss",BusinessPayload.new({"staff_id":id})))
+	var valid: String = world.validate(_content)
+	t.check("STAFF-81",pending and restored and ended and refunded and not paid.is_empty() and duplicate.code=="duplicate" and entries==world.facts.ledger.entries and valid.is_empty(),{"pending":pending,"restored":restored,"ended":ended,"refunded":refunded,"course":course.code,"wages":paid,"validation":valid})
+	sim.dispose()

@@ -48,22 +48,22 @@ func _actor(world: WorldState, id: String, species_id: String, cell: Array) -> v
 func run_case(content: HospitalContent) -> Dictionary:
 	var world: WorldState=HospitalFactory.create(HospitalSnapshots.uuid(),"墙边局部视图",false,content)
 	# Completed-floor input; the real connector owner buys and extends the lift.
-	world.facts.floors.height_intervals=[{"first":1,"last":3,"height_m":float(content.balance.floors.clear_height_m)}]
+
 	world.facts.floors.completed_top_floor={HospitalSpace.plot_key([1,2]):3}
 	for floor_id: int in [2,3]: world.facts.floors.overrides[str(floor_id)]={"plots":[[1,2]],"blocked":[],"wall_edges":[],"doors":[],"paths":[]}
 	world.touch()
 	var actual: ViewProbe=ViewProbe.new(content)
 	var original: FullChecks=FullChecks.new(content)
 	var connector: HospitalConnectors=HospitalConnectors.new(content,actual.space)
-	var bought: CommandResult=connector.execute(world,"connector_build",{"definition_id":"VC02","floor_id":1,"cell":[50,70]})
+	var bought: CommandResult=connector.execute(world,"connector_build",{"definition_id":"core:VC03","floor_id":1,"cell":[50,67]})
 	var checks: Dictionary={"connector_bought":bought.accepted}
 	if not bought.accepted: return {"checks":checks,"setup":bought.to_record()}
 	var connector_id: String=str(bought.changed_ids[0])
 	for floor_id: int in [2,3]: checks["extended_"+str(floor_id)]=connector.execute(world,"connector_extend",{"connection_id":connector_id,"floor_id":floor_id}).accepted
-	var seat: CommandResult=actual.execute(world,"build_facility",{"id":"wall_seat","definition_id":"FUR06","floor_id":1,"cell":[44,80]})
+	var seat: CommandResult=actual.execute(world,"build_facility",{"id":"wall_seat","definition_id":"core:FUR06","floor_id":1,"cell":[44,80]})
 	checks.seat_bought=seat.accepted
-	_actor(world,"wall_user","S53",[35,86])
-	_actor(world,"wall_operator","S01",[39,86])
+	_actor(world,"wall_user","core:S53",[35,86])
+	_actor(world,"wall_operator","core:S01",[39,86])
 	var reserved: String=actual.space.reserve_facility(world,"wall_seat","wall_user","wall_user",["wall_operator"]) if seat.accepted else "缺少设施"
 	checks.real_reservation=reserved.is_empty() and world.facts.adaptations.has("wall_seat")
 	var validation: String=world.validate(content)
@@ -119,7 +119,7 @@ func run_case(content: HospitalContent) -> Dictionary:
 	var builder: ViewProbe=ViewProbe.new(content)
 	var later: Dictionary={"kind":"build_wall","floor_id":1,"edges":[{"axis":"y","line":41,"low":84,"high":85}]}
 	var clear: Dictionary=builder.preview(fresh,later)
-	var placed: CommandResult=builder.execute(fresh,"build_facility",{"id":"later_seat","definition_id":"FUR06","floor_id":1,"cell":[40,84]})
+	var placed: CommandResult=builder.execute(fresh,"build_facility",{"id":"later_seat","definition_id":"core:FUR06","floor_id":1,"cell":[40,84]})
 	var blocked: Dictionary=builder.preview(fresh,later)
 	checks.next_request_reads_new_objects=clear.get("ok",false) and placed.accepted and not blocked.get("ok",true) and blocked.reason=="墙不能穿过实际设备或交通设施：later_seat"
 	return {"checks":checks,"validation":validation,"tested_edges":tested_edges,"reservation_only_rejections":reservation_rejections,"first_difference":difference}

@@ -31,7 +31,9 @@ func _geometry(saved: Dictionary) -> Dictionary:
 	var before: Dictionary=world.freeze()
 	var failed: Dictionary=sim.clinic._escort_formation_candidate(world,visit.actor_id,stay.escort_id,int(bed.floor_id),bed.patient_cell,Vector2.RIGHT)
 	var actual: Dictionary=sim.clinic._escort_formation(world,visit.actor_id,stay.escort_id,int(bed.floor_id),bed.patient_cell)
-	var checks: Dictionary={"original_east_tail_rejected":not failed.ok,"legal_alternative_found":actual.ok,"actual_west_facing_queue":actual.get("direction",[])==[-1.0,0.0],"nurse_gathering_is_reachable":actual.get("gathering",{}).get("ok",false),"both_queries_readonly":before==world.freeze(),"world_valid":world.validate(content).is_empty()}
+	var west: Dictionary=ConvoyTrail.formation(sim.space,world,visit.actor_id,[visit.actor_id,stay.escort_id],Vector2.LEFT)
+	var gathering: Dictionary=sim.space.travel_quote(world,stay.escort_id,int(bed.floor_id),actual.get("targets",{}).get(stay.escort_id,[])) if actual.ok else {"ok":false}
+	var checks: Dictionary={"original_east_tail_rejected":not failed.ok,"legal_alternative_found":actual.ok,"actual_west_facing_queue":actual.get("targets",{}).get(stay.escort_id,[])==west.targets[stay.escort_id],"nurse_gathering_is_reachable":gathering.ok,"both_queries_readonly":before==world.freeze(),"projection_queries_closed":sim.space._route_queries.is_empty(),"world_valid":world.validate(content).is_empty()}
 	var ok: bool=true
 	for check: bool in checks.values(): ok=ok and check
 	sim.dispose()
@@ -50,7 +52,7 @@ func _continue(saved: Dictionary, restore: bool) -> Dictionary:
 	var initial_facts: Dictionary=world.freeze()
 	var bed: Dictionary=sim.space.facility_layout(world,stay.bed_id)
 	var formation: Dictionary=sim.clinic._escort_formation(world,patient_id,escort_id,int(bed.floor_id),bed.patient_cell)
-	var readonly: bool=initial_facts==world.freeze()
+	var readonly: bool=initial_facts==world.freeze() and sim.space._route_queries.is_empty()
 	var legal_input: String=world.validate(content)
 	var errors: Array=[]
 	var saw_group: bool=false

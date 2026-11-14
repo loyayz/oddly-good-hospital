@@ -19,12 +19,12 @@ var _toolbar: HFlowContainer
 var _hospital_ids: Array[String] = []
 var _auto_deadline_ms: int = 0
 var _details_deadline_ms: int = 0
+var _details_basis: Array = []
 var _last_process_us: int = 0
 var _saved_revision: int = -1
 var _ui_scale: int = 1
-var _floor_static_preparation: Dictionary = {}
 var _observed_floor: int = 1
-var _selected_actor: String = "patient"
+var _selected_actor: String = ""
 var _selected_object: String = ""
 var _leave_operation: Dictionary = {}
 var _candidate: WorldState
@@ -323,17 +323,7 @@ func _acquire() -> void:
 	_clock.text = "医院资料需要恢复"
 	_show_panel("library")
 
-func _gameplay_world(source: WorldState) -> WorldState:
-	if int(source.facts.get("gameplay_version",0))==1:
-		return source
-	var upgraded: WorldState = WorldState.new(source.freeze())
-	upgraded.facts.gameplay_version = 1
-	if not upgraded.facts.has("entry"):
-		upgraded.facts.entry = {"floor_id":1,"cell":_content.starter_layout.entry.anchor.duplicate(),"exit_cell":[48,95]}
-	return upgraded
-
 func _activate(world: WorldState, restored: bool = false) -> bool:
-	world = _gameplay_world(world)
 	var session_id: String = HospitalSnapshots.uuid()
 	if HospitalSpace.floor_plots(world,_observed_floor).is_empty():
 		_observed_floor = 1
@@ -355,7 +345,7 @@ func _activate(world: WorldState, restored: bool = false) -> bool:
 	if _simulation!=null:
 		_simulation.dispose()
 	_simulation = HospitalSimulation.new(world,_content)
-	_floor_static_preparation = _simulation.prepare_floor_static(_observed_floor)
+	_simulation.prepare_floor_static(_observed_floor)
 	_session = GameSession.new(_simulation,session_id)
 	_last_process_us = Time.get_ticks_usec()
 	if not DisplayServer.window_is_focused():
@@ -496,10 +486,12 @@ func _locate_entity(id: String) -> void:
 		else:
 			_status.text = "该居民目前已离开现场，保留其病例记录。"
 	elif world.facts.facilities.has(id):
+		_selected_actor = ""
 		_selected_object = id
 		var facility: Dictionary = world.facts.facilities[id]
 		_locate_cell(int(facility.floor_id),facility.cell)
 	elif world.facts.rooms.has(id):
+		_selected_actor = ""
 		_selected_object = id
 		var room: Dictionary = world.facts.rooms[id]
 		_locate_cell(int(room.floor_id),room.origin)
@@ -755,7 +747,6 @@ func _prepare_switch_candidate() -> void:
 		_candidate = null
 		_leave_operation = {}
 		return
-	_candidate = _gameplay_world(_candidate)
 	# Candidate resources are prepared before the main-thread publication boundary.
 	var candidate_view: HospitalView = HospitalView.new(_content)
 	candidate_view.work_budget = _view_work_budget
@@ -780,8 +771,11 @@ func _prepare_switch_candidate() -> void:
 	if _simulation!=null:
 		_simulation.dispose()
 	_simulation = HospitalSimulation.new(_candidate,_content)
-	_floor_static_preparation = _simulation.prepare_floor_static(_observed_floor)
+	_simulation.prepare_floor_static(_observed_floor)
 	_session = GameSession.new(_simulation,candidate_session_id)
+	_selected_actor = ""
+	_selected_object = ""
+	_build_drag_start = []
 	_last_process_us = Time.get_ticks_usec()
 	if not DisplayServer.window_is_focused():
 		_session.pause("focus")
@@ -825,8 +819,10 @@ func _change_floor(floor_id: int) -> void:
 		if HospitalSpace.floor_plots(_simulation.world,floor_id).is_empty():
 			_status.text = "这一层还没有可用楼板。"
 			return
-		_floor_static_preparation = _simulation.prepare_floor_static(floor_id)
+		_simulation.prepare_floor_static(floor_id)
 		_observed_floor = floor_id
+		if floor_id!=_view.observed_floor:
+			_view.follow_actor = ""
 		_view.set_floor(floor_id)
 		_build_panel.set_floor(floor_id)
 		var environment_panel: HospitalEnvironmentPanel = _management_panels.get_node("environment")
@@ -921,13 +917,41 @@ func _world_input(event: InputEvent) -> void:
 				if cell!=_build_drag_start:
 					_build_panel.draw_room(_build_drag_start,cell)
 				_build_drag_start = []
-		else:
+		elif event.pressed:
 			var selection: Dictionary = _view.pick_entity(point)
 			if not selection.is_empty():
 				_locate_entity(str(selection.id))
+			else:
+				_selected_actor = ""
+				_selected_object = ""
+				_view.follow_actor = ""
 	if event is InputEventMouseButton and event.pressed and _view!=null:
 		if event.button_index in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]:
 			_view.zoom_camera(1.1 if event.button_index==MOUSE_BUTTON_WHEEL_DOWN else 1.0/1.1)
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not event is InputEventKey or not event.pressed or event.echo or _session==null or not _leave_operation.is_empty():
+		return
+	var focus := get_viewport().gui_get_focus_owner()
+	if focus is LineEdit or focus is TextEdit or event.alt_pressed or event.meta_pressed or event.shift_pressed:
+		return
+	if event.ctrl_pressed:
+		match event.keycode:
+			KEY_S: _save()
+			KEY_PAGEUP: _change_floor(_observed_floor+1)
+			KEY_PAGEDOWN: _change_floor(maxi(1,_observed_floor-1))
+			_: return
+	else:
+		match event.keycode:
+			KEY_SPACE: _set_speed(_session.last_running_speed if _session.requested_speed==0 else 0)
+			KEY_0, KEY_1, KEY_2, KEY_3: _set_speed(event.keycode-KEY_0)
+			KEY_HOME: _view.overview()
+			KEY_PAGEUP: _view.zoom_camera(1.0/1.1)
+			KEY_PAGEDOWN: _view.zoom_camera(1.1)
+			KEY_F: _follow_selected()
+			KEY_B: _show_panel("details" if _build_panel.is_visible_in_tree() else "building")
+			_: return
+	get_viewport().set_input_as_handled()
 
 func _update_details() -> void:
 	var world: WorldState = _simulation.world
@@ -937,48 +961,56 @@ func _update_details() -> void:
 		playback += " · 运行稍慢"
 	_clock.text = "%s   %s   %s   资金 %d · 治疗包 %d" % [world.facts.display_name,world.clock_text(),playback,HospitalLedger.balance(world),int(world.facts.inventory.units)]
 	if not _details.visible: return
+	var basis: Array = [world,world.revision,world.geometry_revision,world.safety_revision,_details.get_instance_id(),_observed_floor,_selected_actor,_selected_object,_session.pause_reasons()]
+	if basis==_details_basis: return
+	_details_basis = basis
 	var lines: PackedStringArray = PackedStringArray(["[b]院内情况[/b]","观察 %dF" % _observed_floor])
 	if not _session.pause_reasons().is_empty():
 		var reasons: PackedStringArray = []
 		for source: String in _session.pause_reasons():
 			reasons.append({"focus":"窗口未聚焦"}.get(source,source))
 		lines.append("暂停原因："+", ".join(reasons))
-	var sessions_by_visit: Dictionary = {}
-	for session: Dictionary in world.facts.sessions.values():
-		if not sessions_by_visit.has(session.visit_id): sessions_by_visit[session.visit_id] = []
-		sessions_by_visit[session.visit_id].append(session)
-	for visit_id: String in world.ids("visits"):
-		var visit: Dictionary = world.facts.visits[visit_id]
+	var visit: Dictionary = world.active_visit_for_actor(_selected_actor)
+	if visit.is_empty() and world.facts.actors.get(_selected_actor,{}).get("location",{}).get("kind","")=="outside":
+		for archived: Dictionary in world.facts.visits.values():
+			if archived.actor_id==_selected_actor:
+				visit = archived
+				break
+	if not visit.is_empty():
 		lines.append("\n[b]"+str(world.facts.actors[visit.actor_id].name)+"[/b]")
 		var diagnosed: bool=visit.get("diagnosis",{}).get("state","")=="diagnosed"
 		lines.append(str(_content.definition("diseases",visit.disease_id).name) if diagnosed else str(_content.definition("treatment_bindings",visit.binding_id).symptom_variant))
 		lines.append("已确诊" if diagnosed else "等待检查后复核" if visit.get("diagnosis",{}).get("exam_completed",false) else "信息不足，等待一次检查" if visit.get("diagnosis",{}).get("state","")=="insufficient" else "等待初诊结果")
-		lines.append(_phase_name(visit.phase))
+		lines.append(str(HospitalClinicalPanel.PHASES.get(visit.phase,"诊疗进行中")))
 		if not visit.waiting_reason.is_empty():
 			lines.append(visit.waiting_reason)
 		if not visit.plan_decision.is_empty():
 			lines.append(str(_content.definition("treatment_plans",visit.plan_decision.plan_id).name))
-		for session: Dictionary in sessions_by_visit.get(visit.id,[]):
-			lines.append("剩余 %d 医院分钟" % ceili(float(session.remaining_ticks)*4.8/60.0))
+		for session: Dictionary in world.facts.sessions.values():
+			if session.visit_id==visit.id:
+				lines.append("剩余 "+HospitalActionPanel.hospital_duration(int(session.remaining_ticks)))
 		if visit.final_result == "cured":
 			lines.append("[color=#"+Palette.SUCCESS.to_html(false)+"]已治愈，沿原流程离院[/color]")
 		elif visit.final_result == "retry":
-			lines.append("本次未治愈，继续原方案复治")
+			lines.append("上次治疗没有奏效，仍可再试一次。")
 		elif visit.final_result == "referred":
 			lines.append("已安排友好转诊")
 	if world.facts.actors.has(_selected_actor):
 		var actor: Dictionary = world.facts.actors[_selected_actor]
-		var body: Dictionary = _content.definition("species",actor.species_id).body
-		lines.append("\n[b]"+str(actor.name)+"[/b]")
+		var body: Dictionary = _content.actor_body(actor)
+		if visit.is_empty(): lines.append("\n[b]"+str(actor.name)+"[/b]")
 		lines.append("宽 %.1f米 · 深 %.1f米 · 高 %.1f米" % [float(body.width_m),float(body.depth_m),float(body.height_m)])
 	if world.facts.facilities.has(_selected_object):
 		var facility: Dictionary = world.facts.facilities[_selected_object]
 		lines.append("\n[b]"+str(_content.facility_definition(facility.definition_id).get("name",_selected_object))+"[/b]")
 		lines.append("%dF · 等级%d · 完好度%d%%" % [int(facility.floor_id),int(facility.grade),roundi(facility.condition)])
 		lines.append("当前故障，等待维修" if facility.failed else "按真实岗位与路线接单")
-		if facility.definition_id=="SE04":
+		if facility.definition_id=="core:SE04":
 			var owner: Dictionary = world.facts.get("staff_life",{}).get("personal_beds",{}).get(facility.id,{})
 			lines.append("未分配个人床" if owner.is_empty() else "个人床主人："+str(world.facts.actors[owner.staff_id].name)+" · 仅本人使用")
+	elif world.facts.rooms.has(_selected_object):
+		var room: Dictionary = world.facts.rooms[_selected_object]
+		lines.append("\n%dF · 房间 %s" % [room.floor_id,_selected_object])
 	var text: String = "\n".join(lines)
 	if _details.text!=text: _details.text = text
 
@@ -991,11 +1023,3 @@ func _notification(what: int) -> void:
 	elif what == NOTIFICATION_APPLICATION_FOCUS_IN or what == NOTIFICATION_APPLICATION_RESUMED:
 		if _session!=null:
 			_session.resume("focus")
-
-static func _phase_name(phase: String) -> String:
-	return {"arrival":"到院","wait_gp":"等候初诊","gp":"初诊中",
-		"wait_examination":"等候一次检查安排","wait_plan":"等待医生选择方案","continuation_leaving":"原医生下班，正在安全离院","continuation_outside":"等待预定时刻返回原医生",
-		"wait_spectrum":"等候光谱检查","spectrum":"光谱检查中","wait_resonance":"等候共振检查","resonance":"共振检查中",
-		"wait_consult":"等候原医生复核","consult":"原医生复核中","wait_outpatient":"等候门诊治疗","outpatient":"治疗中",
-		"wait_surgery":"手术准备","surgery":"手术进行中","wake":"治疗完成，苏醒中","transfer":"正在转床",
-		"recovery":"住院恢复与护理","leaving":"正在离院","departed":"已离院"}.get(phase,phase)

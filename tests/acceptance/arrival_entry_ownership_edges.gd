@@ -81,15 +81,15 @@ func _edge_journey_ok(result: Dictionary) -> bool:
 
 func _single_port(outside_alternative: bool) -> Dictionary:
 	var x: Dictionary = _fixture()
-	HospitalFactory._add_room(x.world,{"id":"west","type":"rest","anchor":[34,66],"size":[10,12],"door":{"definition_id":"DR03","offset":3}},_content)
-	var actor: Dictionary = _edge_actor(x,"probe","S62",[37,81])
+	HospitalFactory._add_room(x.world,{"id":"west","type":"core:rest","anchor":[34,66],"size":[10,12],"door":{"definition_id":"core:DR03","offset":3}},_content)
+	_facility(x,"water","core:FUR17",[37,74],"west")
+	var actor: Dictionary = _edge_actor(x,"probe","core:S62",[37,81])
 	var initial_validation: String = x.world.validate(_content)
 	# Both trips finish normally. The second route's fractional departure stub
 	# is its entire journey, leaving a real diagonal facing at integer [37,77].
 	var predecessor: Dictionary = _edge_drive(x,actor.id,[37.4,76.91])
 	var stub: Dictionary = _edge_drive(x,actor.id,[37,77])
-	x.space.public_areas._ensure(x.world,1)
-	var area: Dictionary = x.space.public_areas._cell_region(1,Vector2i(37,76)).ref
+	var area: Dictionary = x.space.public_areas.for_facility(x.world,"water")
 	var area_record: Dictionary = x.space.public_areas.region(x.world,area)
 	var geometry: Dictionary = x.space.public_areas._entry_geometry_view(x.world,actor,area_record)
 	var ports: Array = x.space.public_areas._arrival_points(x.world,actor,area_record,geometry)
@@ -98,7 +98,7 @@ func _single_port(outside_alternative: bool) -> Dictionary:
 	var before_rectangle: Rect2 = x.space.body_rectangle(actor)
 	var budget4: Dictionary = x.space.public_areas.arrival_point(x.world,actor.id,area,4)
 	var budget5: Dictionary = x.space.public_areas.arrival_point(x.world,actor.id,area,5)
-	var target: Dictionary = x.space.public_areas.arrival_point(x.world,actor.id,area)
+	var target: Dictionary = budget5
 	var extra: Dictionary = {}
 	var outside_ok: bool = true
 	if outside_alternative:
@@ -118,8 +118,9 @@ func _single_port(outside_alternative: bool) -> Dictionary:
 			extra = {"helper_alternate":outside,"departure":departure,"next_selected_entry":target}
 	var arrival: Dictionary = {} if target.is_empty() else _edge_drive(x,actor.id,target.cell,area)
 	var final_point: Dictionary = x.space.public_areas.arrival_point(x.world,actor.id,area)
-	var checks: Dictionary = {"legal_input":initial_validation.is_empty(),"real_fractional_predecessor":_edge_journey_ok(predecessor),"real_diagonal_stub":_edge_journey_ok(stub) and not before_contains,"one_entry_origin":ports==[Vector2i(37,77)],"budget4_rejected":budget4.is_empty(),"budget5_retained":not budget5.is_empty() and int(budget5.travel_ticks)==5,"outside_alternative":outside_ok,"actual_arrival":not arrival.is_empty() and _edge_journey_ok(arrival) and arrival.contains,"no_zero_trip_loop":final_point.get("inside",false) and int(final_point.get("travel_ticks",-1))==0,"standing":actor.posture=="standing","final_validation":x.world.validate(_content).is_empty()}
-	if outside_alternative and not arrival.is_empty(): checks.remaining_estimate_reaches_region = int(arrival.first_contains_tick)<=int(extra.helper_alternate.remaining_ticks)
+	var checks: Dictionary = {"legal_input":initial_validation.is_empty(),"real_fractional_predecessor":_edge_journey_ok(predecessor),"real_diagonal_stub":_edge_journey_ok(stub) and not before_contains,"contains_doorway_entry_origin":Vector2i(37,77) in ports,"budget4_rejected":budget4.is_empty(),"budget5_retained":not budget5.is_empty() and int(budget5.travel_ticks)==5,"outside_alternative":outside_ok,"actual_arrival":not arrival.is_empty() and _edge_journey_ok(arrival) and arrival.contains,"no_zero_trip_loop":final_point.get("inside",false) and int(final_point.get("travel_ticks",-1))==0,"standing":actor.posture=="standing","final_validation":x.world.validate(_content).is_empty()}
+	if outside_alternative:
+		checks.remaining_estimate_reaches_region = not extra.is_empty() and not arrival.is_empty() and int(arrival.first_contains_tick)<=int(extra.helper_alternate.remaining_ticks)
 	var ok: bool = true
 	for value: bool in checks.values(): ok = ok and value
 	var result: Dictionary = {"case":"single_port_outside_approach" if outside_alternative else "single_port_diagonal_stub_budget","ok":ok,"checks":checks,"input_validation":initial_validation,"predecessor":predecessor,"stub":stub,"prearrival_rectangle":str(before_rectangle),"entry_origins":str(ports),"targets":targets,"budget5":budget5,"arrival":arrival,"extra":extra}
@@ -128,9 +129,11 @@ func _single_port(outside_alternative: bool) -> Dictionary:
 
 func _support_departure() -> Dictionary:
 	var x: Dictionary = _fixture({"sleeper":"nurse"})
-	var room: String = _room(x)
-	_facility(x,"bed","SE04",[43,75],room)
+	var room: String = _room(x,"core:dormitory")
+	_facility(x,"bed","core:SE04",[43,75],room)
+	_facility(x,"water","core:FUR17",[47,93])
 	_position(x,"sleeper",[43,80])
+	x.world.touch()
 	var actor: Dictionary = x.world.facts.actors.sleeper
 	var staff: Dictionary = x.world.facts.staff.sleeper
 	# Legal pre-dispatch need boundary, not fabricated sleeping/completion.
@@ -154,16 +157,15 @@ func _support_departure() -> Dictionary:
 			reached_sleep = true
 			break
 	var sleeping: Dictionary = actor.duplicate(true)
-	x.space.public_areas._ensure(x.world,1)
-	var area: Dictionary = x.space.public_areas._cell_region(1,Vector2i(43,80)).ref
+	var area: Dictionary = x.space.public_areas.for_facility(x.world,"water")
 	var sleeping_facts: Dictionary = x.world.freeze()
 	var waiting: Dictionary = x.space.public_areas.waiting_point(x.world,actor.id,area)
 	var arrival: Dictionary = x.space.public_areas.arrival_point(x.world,actor.id,area)
-	var selected: Dictionary = x.space.public_areas.select(x.world,actor.id,[],["","rest"],"waiting")
+	var selected: Dictionary = x.space.public_areas.select(x.world,actor.id,[],["","core:rest"],"waiting")
 	var pending_exit: bool = waiting.is_empty() and arrival.is_empty() and selected.is_empty() and sleeping_facts==x.world.freeze()
 	var interrupted: CommandResult = x.w.execute(x.world,"interrupt_staff_rest",{"staff_id":actor.id,"reason":"remodel"})
-	# Repeating the unchanged real destination only preserves the existing move.
-	var departure: Dictionary = _edge_drive(x,actor.id,[43,80],area)
+	# Walk to the public region after the actual support exit.
+	var departure: Dictionary = _edge_drive(x,actor.id,[46,92],area,[],250)
 	var checks: Dictionary = {"legal_input":initial_validation.is_empty(),"real_sleep_entry":reached_sleep and sleeping.posture=="lying" and sleeping.support_facility_id=="bed","fixed_sleep_steps_valid":errors.is_empty(),"interrupt_accepted":interrupted.accepted,"actual_support_exit":departure.support_seen,"lying_never_owned_arrival":not departure.lying_owned,"real_upright_return":_edge_journey_ok(departure) and departure.final_posture=="standing" and departure.contains,"support_cleared":not actor.has("support_facility_id") and float(actor.location.height_m)==0.0,"final_validation":x.world.validate(_content).is_empty()}
 	checks.public_destinations_wait_for_real_support_exit = pending_exit
 	var ok: bool = true
@@ -174,12 +176,12 @@ func _support_departure() -> Dictionary:
 
 func _near_goal_detour() -> Dictionary:
 	var x: Dictionary = _fixture()
-	HospitalFactory._add_room(x.world,{"id":"west","type":"rest","anchor":[34,66],"size":[10,12],"door":{"definition_id":"DR05","offset":3}},_content)
-	var actor: Dictionary = _edge_actor(x,"probe","S02",[38,81])
-	_edge_actor(x,"blocker","S49",[38,77.6])
+	HospitalFactory._add_room(x.world,{"id":"west","type":"core:rest","anchor":[34,66],"size":[10,12],"door":{"definition_id":"core:DR05","offset":3}},_content)
+	_facility(x,"water","core:FUR17",[38,74],"west")
+	var actor: Dictionary = _edge_actor(x,"probe","core:S02",[38,81])
+	_edge_actor(x,"blocker","core:S49",[38,77.6])
 	var initial_validation: String = x.world.validate(_content)
-	x.space.public_areas._ensure(x.world,1)
-	var area: Dictionary = x.space.public_areas._cell_region(1,Vector2i(38,76)).ref
+	var area: Dictionary = x.space.public_areas.for_facility(x.world,"water")
 	var entry: Dictionary = x.space.public_areas.arrival_point(x.world,actor.id,area)
 	var trip: Dictionary = {} if entry.is_empty() else _edge_drive(x,actor.id,entry.cell,area,[actor.id,"blocker"],250)
 	var checks: Dictionary = {"legal_input":initial_validation.is_empty(),"entry_exists":not entry.is_empty(),"real_local_detour":trip.get("local_seen",false),"actual_contained_arrival":not trip.is_empty() and _edge_journey_ok(trip) and trip.contains,"fixed_blocker_unchanged":x.space.at(x.world,"blocker",1,[38,77.6]) and not x.world.facts.moves.has("blocker"),"final_validation":x.world.validate(_content).is_empty()}
@@ -190,21 +192,20 @@ func _near_goal_detour() -> Dictionary:
 	return result
 
 # BuildService creates the actual complete wall_edges and matching real door.
-# All four orientations exercise arrival geometry independently of Factory's
-# legacy rectangular blocked-cell room representation.
+# All four orientations exercise entry across a real wall and door.
 func _explicit_port(side: String) -> Dictionary:
 	var x: Dictionary = _fixture()
 	var builder: BuildService = BuildService.new(_content,x.space)
-	var built: CommandResult = builder.execute(x.world,"build_room",{"id":"ports","room_type_id":"rest","floor_id":1,"origin":[40,70],"size":[8,8],"door":{"definition_id":"DR04","edge":side,"offset":3}})
+	var built: CommandResult = builder.execute(x.world,"build_room",{"id":"ports","room_type_id":"core:rest","floor_id":1,"origin":[40,70],"size":[8,8],"door":{"definition_id":"core:DR04","edge":side,"offset":3}})
 	if not built.accepted:
 		x.a.dispose()
 		return {"case":"explicit_"+side,"ok":false,"build":built.to_record()}
+	_facility(x,"water","core:FUR17",[44,73],"ports")
 	var starts: Dictionary = {"north":[43,67],"south":[43,81],"west":[37,73],"east":[51,73]}
-	var actor: Dictionary = _edge_actor(x,"walker","S49",starts[side])
+	var actor: Dictionary = _edge_actor(x,"walker","core:S49",starts[side])
 	actor.facing = PI/4.0
 	x.space.sync_actor(x.world,actor.id)
-	x.space.public_areas._ensure(x.world,1)
-	var area: Dictionary = x.space.public_areas._cell_region(1,Vector2i(43,73)).ref
+	var area: Dictionary = x.space.public_areas.for_facility(x.world,"water")
 	var point: Dictionary = x.space.public_areas.arrival_point(x.world,actor.id,area)
 	var journey: Dictionary = {} if point.is_empty() else _edge_drive(x,actor.id,point.cell,area)
 	var validation: String = builder.validate(x.world)

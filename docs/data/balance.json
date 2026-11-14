@@ -171,15 +171,6 @@
         "anesthetist_title_id": "DT02",
         "anesthetist_surgery": 3,
         "nurse_surgery": 3
-      },
-      {
-        "id": "RC04",
-        "name": "复杂轮廓舒缓住院",
-        "binding_id": "B_S22_D14_M14",
-        "plan_id": "P_D14_GENTLE",
-        "gp_title_id": "DT01",
-        "complex_case": true,
-        "treatment_level": 3
       }
     ],
     "outpatient_examples": [
@@ -191,7 +182,6 @@
         "gp_title_id": "DT01",
         "treatment_level": 1,
         "upgrade_level": 0,
-        "comfort_level": 0,
         "condition": 100
       },
       {
@@ -202,7 +192,6 @@
         "gp_title_id": "DT01",
         "treatment_level": 1,
         "upgrade_level": 1,
-        "comfort_level": 0,
         "condition": 100
       },
       {
@@ -213,7 +202,6 @@
         "gp_title_id": "DT01",
         "treatment_level": 1,
         "upgrade_level": 0,
-        "comfort_level": 0,
         "condition": 39
       },
       {
@@ -224,7 +212,17 @@
         "gp_title_id": "DT01",
         "treatment_level": 1,
         "upgrade_level": 0,
-        "comfort_level": 0,
+        "condition": 100
+      },
+      {
+        "id": "RC04",
+        "name": "复杂轮廓舒缓门诊",
+        "binding_id": "B_S22_D14_M14",
+        "plan_id": "P_D14_GENTLE",
+        "gp_title_id": "DT01",
+        "complex_case": true,
+        "treatment_level": 3,
+        "upgrade_level": 0,
         "condition": 100
       }
     ]
@@ -395,7 +393,6 @@
       "write_mode": "single_background_transaction",
       "simulation_reads": "in_memory_world_only",
       "commit": "validate_seal_commit_reopen",
-      "legacy_import": "validated_complete_json_commits_transactional_source_preserved",
       "cleanup": "separate_transaction_after_success_no_daily_vacuum"
     },
     "resource_budget": {
@@ -584,7 +581,6 @@
       "M17",
       "EQ01",
       "EQ05",
-      "VC02",
       "VC03"
     ],
     "unlisted_policy": "no_wear_failure_or_maintenance",
@@ -694,7 +690,14 @@
     "nurse_or_seconds": 120
   },
   "clinical": {
-    "diagnosis_insufficient_bp": [0, 4000, 3200, 2400, 1600, 800],
+    "diagnosis_insufficient_bp": [
+      0,
+      4000,
+      3200,
+      2400,
+      1600,
+      800
+    ],
     "consult_seconds": 8,
     "minimum_predicted_success": 0.75,
     "outpatient_priority_success": 0.8,
@@ -818,19 +821,19 @@
       },
       {
         "id": "no_compatible_seat",
-        "grace_seconds": 15,
+        "grace_seconds": 0,
         "per_update": 0.6,
         "one_shot": 0
       },
       {
         "id": "dirty",
-        "grace_seconds": 10,
+        "grace_seconds": 0,
         "per_update": 0.4,
         "one_shot": 0
       },
       {
         "id": "construction_noise",
-        "grace_seconds": 10,
+        "grace_seconds": 0,
         "per_update": 0.4,
         "one_shot": 0
       },
@@ -1293,7 +1296,7 @@
       "active_count_excludes": "valid_committed_inpatient_bed",
       "zero_capacity_opportunities": 0,
       "slot_tie_order": "slot_index",
-      "support_readiness": "required_nurse_base_without_doctor_preparation_gate",
+      "support_readiness": "assigned_qualified_nurse_with_bedside_access",
       "ward_support": "per_nurse_beds_in_one_ward",
       "active_clinical_operators": "distinct_from_ward_coverage"
     },
@@ -1342,7 +1345,6 @@
     },
     "schedule": {
       "algorithm": "arrival-load-slot-v1",
-      "legacy_read_algorithm": "arrival-slot-v1",
       "storage": "count_three_shift_counts_seed_cursor",
       "shift_allocation": "capacity_weighted_largest_remainder_seed_hash_ties",
       "seed_draw": "one_arrival_u64_if_nonzero",
@@ -1442,8 +1444,6 @@
     "emergency_travel_seconds_per_floor": 4,
     "construction_role": "mechanic",
     "construction_tool_id": "SE02",
-    "structural_height_m": 8,
-    "clear_height_m": 7.5,
     "connector_object_count": "one_per_lift_driver",
     "lift_ground_floor_required": true,
     "section_pricing": {
@@ -1458,15 +1458,17 @@
     "completed_structure_storage": "top_floor_per_plot",
     "landing_storage": "contiguous_range",
     "floor_view_camera_cache": 32,
-    "capacity_policy": "actual_services_across_all_floors"
+    "capacity_policy": "actual_services_across_all_floors",
+    "height_m": 3.6,
+    "door_structure_m": 0.4
   },
   "recruitment": {
-    "passive_per_day": 6,
+    "passive_per_day": 4,
     "passive_days_retained": 2,
-    "max_passive": 14,
+    "max_passive": 8,
     "max_targeted_results": 6,
     "max_bookmarked": 4,
-    "total_candidate_cap": 24,
+    "total_candidate_cap": 18,
     "search_fee": 100,
     "search_seconds": 120,
     "search_result_count": 3,
@@ -1580,8 +1582,7 @@
     "first_job_scope": "once_per_staff"
   },
   "amenity_flow": {
-    "first_need_seconds": 180,
-    "cooldown_seconds": 180,
+    "need_probability_bp": 278,
     "seek_seconds": 45,
     "fallback_seconds": 8,
     "fallback_anger": 5,
@@ -2037,8 +2038,8 @@
   },
   "staff_rest_location": {
     "seat_candidates": "free_staff_area_compatible_reachable",
-    "selection": "earliest_recovery_including_travel",
-    "fallback": "legal_staff_tea_space_or_actual_exit",
+    "selection": "nearest_reachable_free_seat_in_room",
+    "fallback": "stand_for_tea_then_try_another_same_floor_rest_room",
     "occupied_seat_queue": false,
     "switch_after_rest_started": false,
     "recovery_while_travelling": false
@@ -2418,14 +2419,11 @@
   },
   "staff_work_bases": {
     "nurse_equipment_id": "SE06",
-    "assignment": "personal_doctor_desk_and_shared_nurse_base",
-    "ward_nurse_base": "same_floor_reachable",
+    "assignment": "personal_doctor_desk_and_shared_nursing_task_display",
     "emergency_care_preempts": true,
     "records_source": "existing_clinical_facts",
     "maintenance": false,
     "individual_office_assignment": true,
-    "preparation_seconds": 6,
-    "preparation_frequency": "continuous_work_block",
     "ward_handoff": "separate_real_bedside_transfer",
     "operator_area": "separate_real_body_area"
   },

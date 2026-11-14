@@ -44,6 +44,7 @@ New-Item -ItemType Directory -Path $target -Force | Out-Null
 $paths = @(& git -c core.quotePath=false -C $repo ls-files --cached --others --exclude-standard | Sort-Object -Unique)
 if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate acceptance source.' }
 $identity = foreach ($relative in $paths) {
+    if ($relative -eq 'acceptance-results.json') { continue }
     $source = Join-Path $repo $relative
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { continue }
     $destination = Join-Path $target $relative
@@ -58,14 +59,6 @@ New-Item -ItemType Directory -Force -Path $nativeTarget,(Join-Path $target '.god
 Copy-Item -LiteralPath $native -Destination $nativeTarget
 $mathNative = Join-Path (Split-Path -Parent $native) 'libgmp-10.dll'
 Copy-Item -LiteralPath $mathNative -Destination $nativeTarget
-$mpfrNative = Join-Path (Split-Path -Parent $native) 'libmpfr-6.dll'
-Copy-Item -LiteralPath $mpfrNative -Destination $nativeTarget
-$runtimeHashes = @{}
-foreach ($name in 'libgcc_s_seh-1.dll','libwinpthread-1.dll') {
-    $runtimePath = Join-Path (Split-Path -Parent $native) $name
-    Copy-Item -LiteralPath $runtimePath -Destination $nativeTarget
-    $runtimeHashes[$name] = (Get-FileHash -LiteralPath $runtimePath).Hash
-}
 # Reuse imported immutable assets; editor state and hospital data are never copied.
 Get-ChildItem -LiteralPath (Join-Path $repo '.godot/imported') -File | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $target '.godot/imported')
@@ -135,7 +128,6 @@ function Invoke-AcceptanceGodot([string[]]$EngineArguments, [string]$LogPath) {
 $engineHash = (Get-FileHash -LiteralPath $Godot -Algorithm SHA256).Hash
 $nativeHash = (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash
 $mathNativeHash = (Get-FileHash -LiteralPath $mathNative -Algorithm SHA256).Hash
-$mpfrNativeHash = (Get-FileHash -LiteralPath $mpfrNative -Algorithm SHA256).Hash
 function Test-FixtureSource([string]$Path) {
     $normalized=$Path.Replace('\','/')
     # Headless producers use simulation/content/persistence and native guards.
@@ -145,7 +137,7 @@ function Test-FixtureSource([string]$Path) {
     return $normalized -match '^(game/|content/|project\.godot$)'
 }
 $fixtureSources = @($identity | Where-Object { Test-FixtureSource $_.path })
-$fixtureIdentity = [ordered]@{ source=$fixtureSources; engine=$engineHash; native=$nativeHash; gmp=$mathNativeHash; mpfr=$mpfrNativeHash; runtime=$runtimeHashes }
+$fixtureIdentity = [ordered]@{ source=$fixtureSources; engine=$engineHash; native=$nativeHash; gmp=$mathNativeHash }
 $fixtureBytes = [Text.Encoding]::UTF8.GetBytes(($fixtureIdentity | ConvertTo-Json -Depth 8 -Compress))
 $fixtureHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($fixtureBytes)).ToLowerInvariant()
 [ordered]@{ directory=(Join-Path $repo '.cache/acceptance-checkpoints'); identity=$fixtureHash; basis=$fixtureIdentity; rebuild=[bool]$RebuildFixtures } |
@@ -154,7 +146,7 @@ $fixtureHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($
     head=(& git -C $repo rev-parse HEAD); cwd=$repo; project=$target; profile=$profile
     engine=$Godot; engine_sha256=$engineHash
     environment=[ordered]@{APPDATA=$isolatedAppData;LOCALAPPDATA=$isolatedLocalAppData}
-    native_sha256=$nativeHash; gmp_sha256=$mathNativeHash; mpfr_sha256=$mpfrNativeHash; runtime_sha256=$runtimeHashes; fixture_identity=$fixtureHash; rebuild_fixtures=[bool]$RebuildFixtures
+    native_sha256=$nativeHash; gmp_sha256=$mathNativeHash; fixture_identity=$fixtureHash; rebuild_fixtures=[bool]$RebuildFixtures
     import_arguments=$importArguments; test_arguments=$arguments; source=$identity
 } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $target 'source-identity.json') -Encoding utf8NoBOM
 Write-Output "ACCEPTANCE_PROJECT=$target"
@@ -185,11 +177,22 @@ $testExit = Invoke-AcceptanceGodot -EngineArguments $arguments -LogPath $testLog
 $timing.tests_ms = $runClock.ElapsedMilliseconds - $testStarted
 $timing.ended_at_utc = [DateTimeOffset]::UtcNow.ToString('o')
 $timing.total_ms = $runClock.ElapsedMilliseconds
-$timing.completed = $true
-$timing.phase = 'finished'
+$reportPath = Join-Path $target 'acceptance-results.json'
+$report = if (Test-Path -LiteralPath $reportPath) {
+    Get-Content -Raw -LiteralPath $reportPath | ConvertFrom-Json -AsHashtable
+}
+$expectedIds = @($catalog | Where-Object { $_.Suite -in $Suite -and ($CaseId.Count -eq 0 -or $_.CaseId -in $CaseId) } | Select-Object -ExpandProperty CaseId)
+$timing.completed = $report.completed -eq $true -and $expectedIds.Count -gt 0 -and $report.results.Count -eq $expectedIds.Count -and @($expectedIds | Where-Object { -not $report.results.Contains($_) }).Count -eq 0
+$timing.phase = if ($timing.completed) { 'finished' } else { 'incomplete' }
 $timing | ConvertTo-Json | Set-Content -LiteralPath $timingPath -Encoding utf8NoBOM
 $scriptErrors = [bool](Select-String -LiteralPath $testLog -Pattern 'SCRIPT ERROR:|Parse Error:|ERROR:' -Quiet)
 [ordered]@{import_exit=$importExit;test_exit=$testExit;script_errors=$scriptErrors;log=$testLog} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $target 'execution-status.json') -Encoding utf8NoBOM
 Get-Content -LiteralPath $testLog
 if ($testExit -ne 0 -or $scriptErrors) { throw "Acceptance failed: exit=$testExit log=$testLog" }
+if (-not $timing.completed) {
+    throw "Incomplete acceptance report: $target"
+}
+foreach ($id in $expectedIds) {
+    if ($report.results[$id].passed -ne $true) { throw "Missing or failed result for $id in $target" }
+}
 Write-Output "ACCEPTANCE_PASS=$target"

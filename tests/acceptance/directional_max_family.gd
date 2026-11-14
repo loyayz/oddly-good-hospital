@@ -11,11 +11,12 @@ func run()->void:
  # production landing grouping; no queued/onboard snapshots are fabricated.
  var binding:Dictionary={}
  for item:Dictionary in content.catalog.treatment_bindings:
-  if item.species_id=="S63":binding=item;break
+  if item.species_id=="core:S63":binding=item;break
  var v:Dictionary=base.suite._waiting_visit(s,"transport",[80,50],binding.id)
- s.world.facts.actors.erase(v.actor_id)
+ s.space.forget_actor(s.world,v.actor_id)
+ s.world.erase("actors",v.actor_id)
  v.actor_id="max_patient";s.world.facts.actors.max_patient.body_binding_id=binding.id
- base.suite._add_actor(s,"max_family","S63",[65,50])
+ base.suite._add_actor(s,"max_family","core:S63",[65,50])
  s.world.facts.actors.max_family.relative_of="max_patient"
  s.world.facts.visitors={"next_scan_tick":0,"requests":{},"stays":{"relative":{"id":"relative","visit_id":v.id,"actor_id":"max_family","purpose":"companion","phase":"walking","remaining_ticks":0,"life_task":{},"return_ward_first":false,"yielding":false}}}
  s.world.touch()
@@ -33,11 +34,9 @@ func run()->void:
   var error:String=s.world.validate(content)
   if not error.is_empty():errors.append({"tick":s.world.sim_tick,"error":error});break
   var lift:Dictionary=s.world.facts.connectors[c.connector_id]
-  for g:Dictionary in lift.get("passenger_groups",[]):
-   for id:String in g.get("companion_portals",{}):
-    var p:Dictionary=g.companion_portals[id]
-    var label:String="family_"+str(p.stage)
-    if int(p.cursor)>0 and not stages.has(label):stages[label]=s.world.sim_tick;FileAccess.open(output+"."+label+".bin",FileAccess.WRITE).store_var(s.world.freeze(),false)
+  if lift.phase in ["boarding","alighting"] and "max_family" in lift.riders:
+   var label:String="family_"+str(lift.phase)
+   if s.world.facts.actors.max_family.location.has("crossing_cell") and not stages.has(label):stages[label]=s.world.sim_tick;FileAccess.open(output+"."+label+".bin",FileAccess.WRITE).store_var(s.world.freeze(),false)
   if base.complete(c) and s.space.at(s.world,"max_family",2,[65,50]) and not s.world.facts.moves.has("max_family"):done=true;break
   if i%100==99:print("MAX_FAMILY ",s.world.sim_tick," ",lift.phase," ",lift.get("waiting_reason",""));await process_frame
  var result:Dictionary={"ok":done and errors.is_empty() and stages.size()==2,"completed":done,"errors":errors,"stages":stages,"tick":s.world.sim_tick,"moves":s.world.facts.moves,"lift":s.world.facts.connectors[c.connector_id],"scope":"Independent max same-species patient+family nursing transport, production queue grouping; not clinical or performance acceptance"}

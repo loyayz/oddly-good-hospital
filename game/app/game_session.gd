@@ -4,9 +4,9 @@ extends RefCounted
 signal tick_completed(result: TickResult)
 signal playback_changed()
 
-# Finish every started step. The wall-time budget only defers starting the
-# next synchronous step; its accumulated simulation time stays owed.
-const SYNCHRONOUS_BUDGET_USEC: int = 8000
+# Finish every started step in its original order. Yield only between atomic
+# command/domain handoffs; publish no TickResult or half-step presentation.
+const SYNCHRONOUS_BUDGET_USEC: int = HospitalSimulation.STEP_SLICE_USEC
 
 var simulation: HospitalSimulation
 var loading_session_id: String
@@ -69,32 +69,36 @@ func submit(command: GameCommand) -> CommandResult:
 		return CommandResult.new(false,"session_mismatch","输入属于旧医院会话",[],simulation.world.revision)
 	if command.hospital_id!=simulation.world.hospital_id:
 		return CommandResult.new(false,"hospital_mismatch","输入属于另一座医院",[],simulation.world.revision)
-	var captured: GameCommand = GameCommand.from_record(command.to_record())
+	var captured: GameCommand = command.capture()
 	if actual_speed()==0:
 		if not simulation.pending() and not simulation.saving_boundary():
 			return simulation.apply(captured)
-		simulation.enqueue(captured.to_record())
-		if not simulation.pending() and not simulation.saving_boundary(): simulation.drain_commands()
+		simulation.enqueue(captured)
+		if not simulation.pending() and not simulation.saving_boundary(): drain_commands()
 		var applied: Dictionary = simulation.receipt(captured.id)
 		if not applied.is_empty(): return CommandResult.from_record(applied)
 		return CommandResult.new(true,"queued","已接收，等待命令边界",[],simulation.world.revision)
-	simulation.enqueue(captured.to_record())
+	simulation.enqueue(captured)
 	return CommandResult.new(true,"queued","已接收，等待命令边界",[],simulation.world.revision)
 
 func drain_commands() -> Array[CommandResult]:
-	return simulation.drain_commands()
+	return simulation.drain_commands(SYNCHRONOUS_BUDGET_USEC)
 
 func advance(real_delta: float) -> Array[TickResult]:
 	var results: Array[TickResult] = []
 	# A started step finishes even after pause/focus/save intent. Waiting never
 	# accumulates elapsed frame deltas for a later burst of simulation ticks.
 	if simulation.step_in_progress():
+		if real_delta>1.0 or _skip_next_delta or actual_speed()==0:
+			_accumulator = 0.0
+			_skip_next_delta = false
+		elif not simulation.waiting_for_worker():
+			_accumulator += maxf(real_delta,0.0)*actual_speed()
 		var resumed: TickResult = simulation.step_nonblocking()
-		_accumulator = 0.0
 		if resumed!=null:
 			results.append(resumed)
 			tick_completed.emit(resumed)
-		running_slow = resumed==null
+		running_slow = resumed==null or _accumulator+0.000000001>=WorldState.TICK_SECONDS
 		return results
 	if simulation.saving_boundary():
 		simulation.save_boundary_ready()
@@ -109,10 +113,9 @@ func advance(real_delta: float) -> Array[TickResult]:
 	_accumulator += maxf(real_delta,0.0)*actual_speed()
 	var started: int = Time.get_ticks_usec()
 	while _accumulator+0.000000001>=WorldState.TICK_SECONDS and results.size()<8 and (results.is_empty() or Time.get_ticks_usec()-started<SYNCHRONOUS_BUDGET_USEC):
-		var result: TickResult = simulation.step_nonblocking()
+		var result: TickResult = simulation.step_nonblocking(maxi(1,SYNCHRONOUS_BUDGET_USEC-(Time.get_ticks_usec()-started)))
 		_accumulator = maxf(0.0,_accumulator-WorldState.TICK_SECONDS)
 		if result==null:
-			_accumulator = 0.0
 			break
 		results.append(result)
 		tick_completed.emit(result)

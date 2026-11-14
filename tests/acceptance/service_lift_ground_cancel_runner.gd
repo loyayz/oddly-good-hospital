@@ -12,7 +12,7 @@ func _add_contractor(sim: HospitalSimulation, cell: Array) -> String:
 	var result: CommandResult=suite._command(sim,"maintenance_order",{"facility_id":connector})
 	if not result.accepted: return ""
 	var id: String=str(result.changed_ids[0])
-	suite._add_actor(sim,CONTRACTOR,"S49",cell)
+	suite._add_actor(sim,CONTRACTOR,"core:S49",cell)
 	world.facts.actors[CONTRACTOR].service_role="mechanic"
 	world.facts.maintenance.contractors[CONTRACTOR]={"id":CONTRACTOR,"job_id":id,"phase":"assigned"}
 	var job: Dictionary=world.facts.maintenance.jobs[id]
@@ -38,7 +38,7 @@ func _line(sim: HospitalSimulation) -> Array:
 func _release_queued() -> void:
 	var sim: HospitalSimulation=suite._transit_fixture()
 	var world: WorldState=sim.world
-	suite._add_actor(sim,"car_positioner","S49",[36,76])
+	suite._add_actor(sim,"car_positioner","core:S49",[36,76])
 	var park_request: String=sim.space.request_move(world,"car_positioner",2,[46,85])
 	var parked: bool=suite._wait(sim,func()->bool:return sim.space.at(world,"car_positioner",2,[46,85]) and not world.facts.moves.has("car_positioner"),300,suite._movement_tick.bind(sim))
 	var job_id: String=_add_contractor(sim,[39,76])
@@ -46,7 +46,7 @@ func _release_queued() -> void:
 		row("contractor_ground_release",{"order_accepted":false})
 		sim.dispose()
 		return
-	suite._add_actor(sim,NEIGHBOR,"S49",[41,76])
+	suite._add_actor(sim,NEIGHBOR,"core:S49",[41,76])
 	var worker_request: String=sim.space.request_move(world,CONTRACTOR,2,[48,82])
 	var neighbor_request: String=sim.space.request_move(world,NEIGHBOR,2,[50,82])
 	var before_line: Array=[]
@@ -111,7 +111,6 @@ func run() -> void:
 	suite.content=HospitalContent.new()
 	_release_queued()
 	_release_in_cabin()
-	pending_family()
 	var passed: bool=rows.all(func(r: Dictionary)->bool:return r.passed)
 	var result: Dictionary={"passed":passed,"rows":rows}
 	FileAccess.open(args[0],FileAccess.WRITE).store_string(JSON.stringify(result,"\t"))

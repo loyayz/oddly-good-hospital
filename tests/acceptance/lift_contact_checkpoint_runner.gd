@@ -8,7 +8,7 @@ func run() -> void:
 	var sim:=HospitalSimulation.new(w,content)
 	sim.services.experience.sample_workers_enabled=true
 	sim.services.experience.sample_worker_tasks=4
-	var operations=load("res://tools/performance/current/comprehensive_operations.gd").new()
+	var operations=load("res://tests/fixtures/hospital_operations.gd").new()
 	for key: String in w.facts.command_receipts:
 		if key.begins_with(operations.PREFIX): operations.submitted[key.trim_prefix(operations.PREFIX)]={}
 	var initial: int=w.sim_tick

@@ -5,7 +5,6 @@ checked-in schema is the game's type/handler registry, never inferred on load.
 """
 from __future__ import annotations
 
-import copy
 import csv
 import hashlib
 import io
@@ -13,7 +12,6 @@ import json
 import math
 import re
 from pathlib import Path, PurePosixPath
-from types import MappingProxyType
 
 ROOT = Path(__file__).resolve().parents[2]
 GAME_VERSION = "1.97.0"
@@ -59,7 +57,9 @@ def version(value: str) -> tuple[int, int, int]:
 def version_matches(actual: str, wanted: str) -> bool:
     current = version(actual)
     require(isinstance(wanted, str) and bool(wanted.strip()), "requires.version_range", "empty version range")
+    any_matched = False
     for alternative in wanted.split("||"):
+        require(bool(alternative.strip()), wanted, "empty alternative in semantic version range")
         good = True
         for token in alternative.strip().split():
             if token == "*":
@@ -76,9 +76,8 @@ def version_matches(actual: str, wanted: str) -> bool:
             else:
                 good &= {">=": current >= target, "<=": current <= target, ">": current > target,
                          "<": current < target, "=": current == target, None: current == target}[op]
-        if good:
-            return True
-    return False
+        any_matched |= good
+    return any_matched
 
 
 def canonical(value: str, pack_id: str) -> str:
@@ -88,22 +87,6 @@ def canonical(value: str, pack_id: str) -> str:
     namespace, local = (pack_id, parts[0]) if len(parts) == 1 else parts
     require(PACK_ID.fullmatch(namespace) is not None and ID.fullmatch(local) is not None, value, "invalid pack/local ID")
     return namespace + ":" + local
-
-
-def freeze(value):
-    if isinstance(value, dict):
-        return MappingProxyType({key: freeze(child) for key, child in value.items()})
-    if isinstance(value, list):
-        return tuple(freeze(child) for child in value)
-    return value
-
-
-def thaw(value):
-    if isinstance(value, (dict, MappingProxyType)):
-        return {key: thaw(child) for key, child in value.items()}
-    if isinstance(value, (tuple, list)):
-        return [thaw(child) for child in value]
-    return value
 
 
 def localized(value, locale: dict):
@@ -132,8 +115,12 @@ def normalize(value, schema: dict, pack_id: str, path: str):
         return {key: normalize(child, properties[key], pack_id, path+"."+key) for key, child in value.items()}
     if kind == "map":
         require(type(value) is dict, path, "expected mapping object, not array")
-        return {(canonical(key, pack_id) if schema.get("key_ref") else key): normalize(child, schema["values"], pack_id, path+"."+key)
-                for key, child in value.items()}
+        result = {}
+        for key, child in value.items():
+            normalized_key = canonical(key, pack_id) if schema.get("key_ref") else key
+            require(normalized_key not in result, path, "duplicate mapping ID " + normalized_key)
+            result[normalized_key] = normalize(child, schema["values"], pack_id, path+"."+key)
+        return result
     if kind == "array":
         require(type(value) is list, path, "expected array")
         return [normalize(child, schema["items"], pack_id, path+f"[{index}]") for index, child in enumerate(value)]
@@ -195,17 +182,27 @@ def no_cycles(graph: dict[str, list[str]], label: str):
 
 
 def validate_semantics(collections: dict, rules: dict, indexes: dict, schema: dict):
+    floors = rules["floors"]
+    maximum_opening = floors["height_m"] - floors["door_structure_m"]
+    maximum_standing = maximum_opening - rules["door_safety_margin_m"]
+    require(floors["door_structure_m"] > 0 and maximum_standing > 0, "floors", "floor height must include structure and passage clearance")
+
     def values(name):
         return indexes[name].values()
+
     def body(value, path):
-        require(set(value) == set(AXES) and all(type(v) in (int, float) and math.isfinite(v) and 0 < v <= 7 for v in value.values()), path, "invalid complete metric envelope")
+        require(set(value) == set(AXES) and all(
+            type(value[axis]) in (int, float) and math.isfinite(value[axis])
+            and 0 < value[axis] <= (maximum_standing if axis == "height_m" else 7)
+            for axis in AXES
+        ), path, "invalid complete metric envelope")
     def numeric_walk(value, path):
         if isinstance(value, dict):
             for key, child in value.items():
                 current = path+"."+key
                 if type(child) in (int, float) and "delta" not in key and (key.endswith("_seconds") or key.endswith("_ticks") or key in ("price", "unit_price", "supply_units", "target")):
                     require(child >= 0, current, "negative duration, quantity or price")
-                if key in ("footprint", "min_inner_size", "cabin_size") and child is not None:
+                if key in ("footprint", "cabin_size") and child is not None:
                     require(type(child) is list and len(child) == 2 and all(type(v) is int and 0 < v <= 96 for v in child), current, "invalid grid dimensions")
                 numeric_walk(child, current)
         elif isinstance(value, list):
@@ -249,7 +246,10 @@ def validate_semantics(collections: dict, rules: dict, indexes: dict, schema: di
             require(key not in facilities, key, "duplicate physical facility definition")
             facilities[key] = row
     for row in values("doors"):
-        require(0 < row["clear_width_m"] < row["span_cells"]*1.5 and row["clear_height_m"] > 0 and row["fit_policy"] == "automatic", row["id"], "invalid automatic door geometry")
+        require(0 < row["clear_width_m"] < row["span_cells"]*1.5 and 0 < row["clear_height_m"] <= maximum_opening and row["fit_policy"] == "automatic", row["id"], "invalid automatic door geometry")
+    require(sum(row["kind"] == "lift" for row in values("vertical_connectors")) == 1, "vertical_connectors", "hospital provides one lift model")
+    for row in values("vertical_connectors"):
+        require(math.isclose(row["clear_height_m"], maximum_opening, abs_tol=0.00001), row["id"], "visible clearance must match the standard opening")
     for row in values("treatment_routines"):
         require(len(row["beats"]) == 4 and all(row["beats"]) and 0 < row["service_seconds"] <= 300, row["id"], "incomplete routine work or four beats")
     for row in values("treatment_protocols"):
@@ -288,37 +288,11 @@ def validate_semantics(collections: dict, rules: dict, indexes: dict, schema: di
         require(row["release_reservations_on_finish"] and row["restores_state"] and 4+row["natural_resolution_seconds"]+row["actor_recovery_seconds"] <= row["max_duration_seconds"], row["id"], "event lacks bounded complete release")
     for row in values("staff_talent_handlers"):
         require(schema["handler_versions"].get(row["id"]) == row["version"], row["id"], "missing or unsupported compiled handler version")
-    return envelopes
 
 
-class ContentRegistry:
-    """Read-only normalized definitions. Queries return immutable records."""
-    def __init__(self, collections, rules, layouts, starter, assets, packs, schema, indexes, envelopes):
-        self.collections, self.rules, self.layouts, self.starter = map(freeze, (collections, rules, layouts, starter))
-        self.assets, self.packs, self.indexes = map(freeze, (assets, packs, indexes))
-        self.envelopes = freeze(envelopes)
-        self.fingerprint = sha("".join(pack["id"]+"|"+pack["version"]+"|"+pack["fingerprint"]+"\n" for pack in packs).encode("utf-8"))
-        bindings = {}
-        for row in indexes["treatment_bindings"].values():
-            bindings.setdefault((row["species_id"], row["disease_id"]), []).append(row)
-        self._bindings = freeze({key: sorted(rows, key=lambda row: row["id"]) for key, rows in bindings.items()})
-        self._sealed = True
-
-    def __setattr__(self, name, value):
-        if getattr(self, "_sealed", False):
-            raise TypeError("ContentRegistry is immutable")
-        object.__setattr__(self, name, value)
-
-    def definition(self, collection, identifier):
-        return self.indexes.get(collection, {}).get(canonical(identifier, "core"), MappingProxyType({}))
-
-    def resolve_bindings(self, species_id, disease_id):
-        return self._bindings.get((canonical(species_id, "core"), canonical(disease_id, "core")), ())
-
-
-def load_packs(paths: list[Path], schema_path=SCHEMA_PATH) -> ContentRegistry:
-    """Build a complete candidate; failure never mutates a previous registry."""
-    schema = read_json(schema_path)
+def validate_packs(paths: list[Path]) -> dict:
+    """Validate the pack data before reporting its published identity."""
+    schema = read_json(SCHEMA_PATH)
     manifests, payloads, packs = {}, {}, []
     for directory in paths:
         manifest = read_json(directory/"manifest.json")
@@ -333,6 +307,7 @@ def load_packs(paths: list[Path], schema_path=SCHEMA_PATH) -> ContentRegistry:
         dependencies = set()
         for dependency in manifest["requires"]:
             require(type(dependency) is dict and set(dependency) == {"pack_id", "version_range"}, pack_id, "invalid dependency")
+            require(isinstance(dependency["pack_id"], str) and PACK_ID.fullmatch(dependency["pack_id"]) is not None, pack_id, "invalid dependency ID")
             require(dependency["pack_id"] not in dependencies, pack_id, "duplicate dependency")
             dependencies.add(dependency["pack_id"])
         require(pack_id == "core" or "core" in dependencies, pack_id, "extension must require core")
@@ -354,7 +329,7 @@ def load_packs(paths: list[Path], schema_path=SCHEMA_PATH) -> ContentRegistry:
         else:
             require(not any(name in pack_files for name in ("rules.json", "layouts.json", "starter_layout.json")), pack_id, "extension cannot replace core rules or layouts")
         payloads[pack_id] = pack_files
-        packs.append({"id": pack_id, "version": manifest["version"], "fingerprint": sha(encoded(manifest))})
+        packs.append({"id": pack_id, "version": manifest["version"], "fingerprint": sha((directory/"manifest.json").read_bytes())})
     require("core" in manifests, "packs", "missing mandatory core pack")
     no_cycles({key: [row["pack_id"] for row in value["requires"]] for key, value in manifests.items()}, "packs")
     for pack_id, manifest in manifests.items():
@@ -411,16 +386,17 @@ def load_packs(paths: list[Path], schema_path=SCHEMA_PATH) -> ContentRegistry:
     for asset in assets["assets"]:
         require(asset["content_id"] not in asset_ids, asset["content_id"], "duplicate resource binding")
         asset_ids.add(asset["content_id"])
-    envelopes = validate_semantics(collections, special["rules"], indexes, schema)
-    return ContentRegistry(collections, special["rules"], special["layouts"], special["starter_layout"], assets,
-                           sorted(packs, key=lambda pack: pack["id"]), schema, indexes, envelopes)
+    validate_semantics(collections, special["rules"], indexes, schema)
+    identity = "".join(pack["id"]+"|"+pack["version"]+"|"+pack["fingerprint"]+"\n"
+                       for pack in sorted(packs, key=lambda item: item["id"]))
+    return {"definitions": sum(len(index) for index in indexes.values()),
+            "fingerprint": sha(identity.encode("utf-8"))}
 
 
 def design_sources():
     catalog = read_json(ROOT/"docs/data/content-catalog.json")
     rules = read_json(ROOT/"docs/data/balance.json")
     content = (ROOT/"docs/design/02-content.md").read_text(encoding="utf-8")
-    simulation = (ROOT/"docs/design/01-simulation.md").read_text(encoding="utf-8")
     arrivals = (ROOT/"docs/design/11-growth-arrivals-recruitment.md").read_text(encoding="utf-8")
     no_progress = re.search(r"或(\d+)秒无进展时", arrivals)
     require(no_progress is not None, "arrivals §2", "missing deterministic no-progress deadline")
@@ -558,6 +534,5 @@ def publish(destination: Path, check_only=False):
             target = destination/path
             target.parent.mkdir(parents=True,exist_ok=True)
             target.write_bytes(data)
-    registry = load_packs([destination])
-    return {"pack_id":"core","version":catalog["content_version"],"files":len(payloads),"definitions":sum(len(value) for value in registry.indexes.values()),
-            "localizations":len(locale),"fingerprint":registry.fingerprint,"performance":"skipped"}
+    return {"pack_id":"core","version":catalog["content_version"],"files":len(payloads),**validate_packs([destination]),
+            "localizations":len(locale),"performance":"skipped"}

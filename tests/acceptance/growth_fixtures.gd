@@ -10,9 +10,9 @@ const DayPlan = preload("res://game/arrivals/day_plan.gd")
 # This observer counts real production queries without substituting a result.
 class AdmissionObserver extends HospitalClinic:
 	var readiness_queries: int = 0
-	func arrival_readiness(world: WorldState, binding_id: String, complex_case: bool = false, explain: bool = true) -> Dictionary:
+	func _arrival_case_readiness(world: WorldState, binding: Dictionary) -> Dictionary:
 		readiness_queries += 1
-		return super.arrival_readiness(world,binding_id,complex_case,explain)
+		return super._arrival_case_readiness(world,binding)
 
 var _content: HospitalContent
 var _simulations: Array[HospitalSimulation] = []
@@ -36,7 +36,7 @@ func _context(preset: bool = true, opened: bool = false) -> Dictionary:
 	return {"world":world,"simulation":simulation,"space":simulation.space,"clinic":simulation.clinic,
 		"arrivals":arrivals,"research":simulation.services.research,"development":simulation.services.development}
 
-func _single_case(ctx: Dictionary, disease_id: String = "D09") -> void:
+func _single_case(ctx: Dictionary, disease_id: String = "core:D09") -> void:
 	for disease: Dictionary in _content.catalog.diseases:
 		ctx.arrivals.execute(ctx.world,"arrivals_weight",{"disease_id":disease.id,"weight":1 if disease.id==disease_id else 0})
 	ctx.arrivals.execute(ctx.world,"arrivals_intake",{"open":true})
@@ -54,7 +54,7 @@ func _slot_ticks(plan: Dictionary) -> Array:
 	return result
 
 func _add_room(world: WorldState, id: String, kind: String, origin: Array, size: Array) -> void:
-	HospitalFactory._add_room(world,{"id":id,"type":kind,"anchor":origin,"size":size,"door":{"offset":1,"definition_id":"DR04"}},_content)
+	HospitalFactory._add_room(world,{"id":id,"type":kind,"anchor":origin,"size":size,"door":{"offset":1,"definition_id":"core:DR04"}},_content)
 	world.touch()
 
 func _add_facility(world: WorldState, id: String, definition_id: String, room_id: Variant, cell: Array) -> void:
@@ -79,13 +79,13 @@ func _observer(ctx: Dictionary) -> AdmissionObserver:
 # Arrival-to-service integration begins at the actual entry, with no ticket
 # or actor position overwritten before clinical dispatch.
 func _admit_fixture(ctx: Dictionary, binding_id: String, key: String) -> Dictionary:
-	var result: CommandResult = ctx.clinic.execute(ctx.world,"clinical_arrive",{"arrival_key":key,"binding_id":binding_id,"personality_id":"PP01","complex":false})
+	var result: CommandResult = ctx.clinic.execute(ctx.world,"clinical_arrive",{"arrival_key":key,"binding_id":binding_id,"personality_id":"core:PP01","complex":false})
 	ctx.last_admission = result.to_record()
 	return ctx.world.facts.visits[result.changed_ids[0]] if result.accepted else {}
 
 # Fixture setup uses production admission and queue creation. The chosen cell is
 # the initial position of this focused saved-world input, not a movement result.
-func _patient(ctx: Dictionary, cell: Array, binding: String = "B_S49_D37_M37", personality: String = "PP01", resident: Dictionary = {}) -> Dictionary:
+func _patient(ctx: Dictionary, cell: Array, binding: String = "core:B_S49_D37_M37", personality: String = "core:PP01", resident: Dictionary = {}) -> Dictionary:
 	var payload: Dictionary = {"arrival_key":ctx.world.new_id("acceptance_arrival"),"binding_id":binding,"personality_id":personality,"complex":false}
 	if not resident.is_empty():
 		payload.resident_id = resident.id
@@ -110,9 +110,9 @@ func _patient(ctx: Dictionary, cell: Array, binding: String = "B_S49_D37_M37", p
 	ticket.wait_accounted_tick = ctx.world.sim_tick
 	return visit
 
-func _wait_ctx(personality: String = "PP01") -> Dictionary:
+func _wait_ctx(personality: String = "core:PP01") -> Dictionary:
 	var ctx: Dictionary = _context()
-	ctx.visit = _patient(ctx,[45,76],"B_S49_D37_M37",personality)
+	ctx.visit = _patient(ctx,[45,76],"core:B_S49_D37_M37",personality)
 	ctx.ticket = ctx.world.facts.tickets.get(ctx.visit.get("ticket_id",""),{})
 	_seed_survival(ctx.world)
 	return ctx
@@ -135,9 +135,9 @@ func _patience_events(service: HospitalArrivalService) -> int:
 	return count
 
 func _resident(ctx: Dictionary, cell: Array) -> Dictionary:
-	var resident: Dictionary = ctx.arrivals._new_identity(ctx.world,"S49")
+	var resident: Dictionary = ctx.arrivals._new_identity(ctx.world,"core:S49")
 	resident.remembered = true
-	var visit: Dictionary = _patient(ctx,cell,"B_S49_D37_M37","PP01",resident)
+	var visit: Dictionary = _patient(ctx,cell,"core:B_S49_D37_M37","core:PP01",resident)
 	return {"resident":resident,"visit":visit}
 
 func _actual_departure(ctx: Dictionary, visit: Dictionary) -> bool:
@@ -178,7 +178,7 @@ func _prepare_opened_snapshot() -> void:
 	# _context supplies the frozen current day; full steps here only need the
 	# original manually admitted patient's real first GP, with no new arrivals.
 	ctx.arrivals.execute(ctx.world,"arrivals_intake",{"open":false})
-	var result: CommandResult = ctx.clinic.execute(ctx.world,"clinical_arrive",{"arrival_key":"research_opening_patient","binding_id":"B_S49_D37_M37","personality_id":"PP01"})
+	var result: CommandResult = ctx.clinic.execute(ctx.world,"clinical_arrive",{"arrival_key":"research_opening_patient","binding_id":"core:B_S49_D37_M37","personality_id":"core:PP01"})
 	if not result.accepted:
 		_fixture_errors.append({"opening":result.reason})
 		return
@@ -199,8 +199,8 @@ func _vector_plan(world: WorldState) -> Dictionary:
 func _research_context(desk: bool = true, worker: bool = true) -> Dictionary:
 	var ctx: Dictionary = _context(true,true)
 	if desk:
-		_add_room(ctx.world,"research_room","research",[42,69],[6,6])
-		_add_facility(ctx.world,"research_desk","FUR05","research_room",[43,70])
+		_add_room(ctx.world,"research_room","core:research",[42,69],[6,6])
+		_add_facility(ctx.world,"research_desk","core:FUR05","research_room",[43,70])
 	if worker:
 		HospitalFactory._add_staff(ctx.world,"research_worker","研究员","researcher",[45,70],_content)
 		ctx.simulation.services.scheduler.ensure(ctx.world)
@@ -258,7 +258,7 @@ func _research_tick(ctx: Dictionary) -> void:
 	ctx.world.touch()
 	ctx.space.finish_boundary(ctx.world)
 
-func _start(ctx: Dictionary, research_id: String = "R12", extra: Dictionary = {}) -> CommandResult:
+func _start(ctx: Dictionary, research_id: String = "core:R12", extra: Dictionary = {}) -> CommandResult:
 	var payload: Dictionary = {"research_id":research_id}
 	payload.merge(extra,true)
 	return ctx.research.execute(ctx.world,"research_start",payload)

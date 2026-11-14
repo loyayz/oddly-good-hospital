@@ -58,6 +58,6 @@
       }
     ],
     "service": "resonance",
-    "unlock": "R11"
+    "unlock": "core:R11"
   }
 ]

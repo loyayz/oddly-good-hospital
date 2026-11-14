@@ -42,7 +42,7 @@ func run() -> void:
 	check(before==JSON.stringify(w.facts) and panel._proposal.changes.size()==1,"manual preview read only")
 	# Guidance reporting must depend on the guidance desk, not a clinical station.
 	var removed: Dictionary = {}
-	for id: String in w.facility_ids("FUR02"):
+	for id: String in w.facility_ids("core:FUR02"):
 		removed[id] = w.facts.facilities[id]
 		w.facts.facilities.erase(id)
 	validate_input(w,db,s,sim.services.wellbeing,"guidance without clinic")
@@ -57,8 +57,8 @@ func run() -> void:
 	var fixtures = preload("res://tests/acceptance/staff_fixtures.gd").new()
 	fixtures._content = db
 	var ward: Dictionary = fixtures._fixture({"nurse":"nurse"})
-	var ward_room: String = fixtures._room(ward,"ward")
-	fixtures._facility(ward,"preview_bed","EQ05",[43,75],ward_room)
+	var ward_room: String = fixtures._room(ward,"core:ward")
+	fixtures._facility(ward,"preview_bed","core:EQ05",[43,75],ward_room)
 	var qualification_proposal: Dictionary = ward.s.suggestion(ward.world)
 	ward.world.facts.staff.nurse.certificates = []
 	validate_input(ward.world,db,ward.s,ward.w,"raw care without ward certificate")

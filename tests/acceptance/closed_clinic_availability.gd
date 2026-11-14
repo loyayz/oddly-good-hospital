@@ -33,13 +33,12 @@ func run() -> void:
  var before: Dictionary = world.freeze()
  var quotes: Array = sim.clinic.compare_plans(world,visit.id)
  for quote: Dictionary in quotes:
-  if quote.plan_id=="P_D09_SURGERY": continue
+  if quote.plan_id=="core:P_D09_SURGERY": continue
   check("closed_current_"+str(quote.plan_id),not quote.ok and quote.structural_ok and "房间" in quote.reason and "关闭" in quote.reason and quote.availability_reason==quote.reason,quote)
   var structural: Dictionary = sim.clinic.plan_quote(world,visit.id,quote.plan_id,{"structural_only":true,"ignore_supplies":true})
   check("structural_"+str(quote.plan_id),structural.ok and structural.structural_ok,structural)
  check("closed_new_dispatch_candidates",sim.clinic.service_candidates(world,visit,"outpatient").is_empty())
  check("closed_guidance_target",sim.clinic.floor_guidance._target_ids(world,visit,"outpatient").is_empty())
- check("closed_missing_reason","房间" in sim.clinic._missing_service_reason(world,visit,"outpatient") and "关闭" in sim.clinic._missing_service_reason(world,visit,"outpatient"),sim.clinic._missing_service_reason(world,visit,"outpatient"))
  check("queries_read_only",before==world.freeze())
  # Stop the red baseline before advancing a known-invalid treatment decision.
  for row: Dictionary in checks:
@@ -67,7 +66,7 @@ func run() -> void:
  # not a construction/UI test and changes no positions, timers, work or ticket.
  room.open_intent = true
  save("reopened-input",world.freeze())
- check("reopened_quote",sim.clinic.plan_quote(world,visit.id,str(decision.get("plan_id","P_D09_COMMON"))).ok)
+ check("reopened_quote",sim.clinic.plan_quote(world,visit.id,str(decision.get("plan_id","core:P_D09_COMMON"))).ok)
  check("reopened_candidates",not sim.clinic.service_candidates(world,visit,"outpatient").is_empty())
  check("reopened_guidance",sim.clinic.floor_guidance._target_ids(world,visit,"outpatient")==["zombie_machine"])
  var resume_tick: int = world.sim_tick
@@ -84,7 +83,7 @@ func run() -> void:
   var attempts: Dictionary = world.facts.attempts.duplicate(true)
   var session_ids: Array = world.ids("sessions")
   # Close to new starts, not to cancel an already committed safe service.
-  room.open = false
+  room.open_intent = false
   save("active-closed-input",world.freeze())
   sim.step()
   check("active_commitment_survives_close",world.facts.attempts==attempts and world.ids("sessions")==session_ids and visit.phase=="outpatient")
@@ -96,12 +95,12 @@ func run() -> void:
 func multiple_candidates(raw: Dictionary, content: HospitalContent) -> void:
  var sim: HospitalSimulation = HospitalSimulation.new(WorldState.new(raw.duplicate(true)),content)
  var builder: BuildService = BuildService.new(content,sim.space)
- var room_result: CommandResult = builder.execute(sim.world,"build_room",{"id":"room_alternative","room_type_id":"T01","floor_id":1,"origin":[49,76],"size":[5,6],"doors":[{"definition_id":"DR04","edge":"south","offset":1}]})
+ var room_result: CommandResult = builder.execute(sim.world,"build_room",{"id":"room_alternative","room_type_id":"core:gp","floor_id":1,"origin":[49,76],"size":[5,6],"doors":[{"definition_id":"core:DR04","edge":"south","offset":1}]})
  check("alternative_room_built",room_result.accepted,room_result.reason)
  if not room_result.accepted:
   sim.dispose()
   return
- var facility_result: CommandResult = builder.execute(sim.world,"build_facility",{"id":"zz_alternative_machine","definition_id":"M09","floor_id":1,"cell":[50,77],"room_id":"room_alternative"})
+ var facility_result: CommandResult = builder.execute(sim.world,"build_facility",{"id":"zz_alternative_machine","definition_id":"core:M09","floor_id":1,"cell":[50,77],"room_id":"room_alternative"})
  check("alternative_machine_built",facility_result.accepted,facility_result.reason)
  if not facility_result.accepted:
   sim.dispose()
@@ -118,7 +117,7 @@ func multiple_candidates(raw: Dictionary, content: HospitalContent) -> void:
  var visit: Dictionary = sim.world.facts.visits.visit_00000011
  var candidates: Array = sim.clinic.service_candidates(sim.world,visit,"outpatient")
  check("skip_closed_choose_later_open",not candidates.is_empty() and candidates[0].facility_id=="zz_alternative_machine",candidates)
- var quote: Dictionary = sim.clinic.plan_quote(sim.world,visit.id,"P_D09_COMMON")
+ var quote: Dictionary = sim.clinic.plan_quote(sim.world,visit.id,"core:P_D09_COMMON")
  check("quote_skips_closed_choose_later_open",quote.ok and quote.get("facility_id","")=="zz_alternative_machine",quote)
  var targets: Array = sim.clinic.floor_guidance._target_ids(sim.world,visit,"outpatient")
  check("guidance_skips_closed_choose_later_open",targets==["zz_alternative_machine"],targets)

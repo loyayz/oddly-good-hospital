@@ -27,7 +27,7 @@ class BoundsView extends HospitalView:
 	func _sync_entities() -> Dictionary: return {}
 	func _sync_environment_marks() -> void: pass
 	func _complete_resources(_visits: Variant = null) -> void: pass
-	func _update_space_geometry() -> void: pass
+	func _update_space_geometry(_actor_samples: Dictionary) -> void: pass
 	func _update_selection() -> void: pass
 	func _visible_body_bounds(_actor_samples: Dictionary = {}) -> AABB:
 		bounds_calls += 1
@@ -49,16 +49,17 @@ class ResourceView extends HospitalView:
 class QuoteClinic extends HospitalClinic:
 	var comparisons: int = 0
 	var submissions: int = 0
+	var probability_bp: int = 9167
 	func compare_plans(world: WorldState, visit_id: String) -> Array:
 		comparisons += 1
 		var rows: Array = []
 		for plan: Dictionary in content.catalog.treatment_plans:
 			if plan.disease_id==world.facts.visits[visit_id].disease_id:
-				rows.append({"plan_id":plan.id,"ok":false,"reason":"controlled unavailable quote"})
+				rows.append({"plan_id":plan.id,"ok":true,"probability_bp":probability_bp})
 		return rows
 	func plan_quote(_world: WorldState, _visit_id: String, _plan_id: String, _options: Dictionary = {}) -> Dictionary:
 		submissions += 1
-		return {"ok":false}
+		return {"ok":true,"probability_bp":probability_bp}
 
 class SearchStatus extends RefCounted:
 	var status_calls: int = 0
@@ -85,11 +86,12 @@ func run_projection(t, content: HospitalContent, case_id: String = "CORE-51") ->
 		cold.update_facts()
 	var reused: bool = int(warm.builds.geometry)==1 and int(warm.builds.environment)==1 and world.freeze()==before
 	world.facts.floors.overrides["1"].blocked.append([36,90])
+	world.invalidate_geometry()
 	var unchanged_revision: int = world.revision
 	warm.update_facts()
 	cold.update_facts()
 	var geometry: bool = int(warm.builds.geometry)==2 and warm._geometry_signature==cold._geometry_signature and world.revision==unchanged_revision
-	var dirt: String = simulation.services.environment.spawn_dirt(world,"CL01","projection-probe","projection-probe:scatter",1,[39,90])
+	var dirt: String = simulation.services.environment.spawn_dirt(world,"core:CL01","projection-probe","projection-probe:scatter",1,[39,90])
 	warm.update_facts()
 	cold.update_facts()
 	var environment: bool = not dirt.is_empty() and warm._environment_marks_signature==cold._environment_marks_signature
@@ -119,8 +121,8 @@ func run_projection(t, content: HospitalContent, case_id: String = "CORE-51") ->
 func _environment_dependencies(t, content: HospitalContent) -> Dictionary:
 	var world: WorldState = HospitalFactory.create(HospitalSnapshots.uuid(),"环境标记读集",false,content)
 	var simulation: HospitalSimulation = HospitalSimulation.new(world,content)
-	var ordered: CommandResult = simulation.services.environment.execute(world,"renovation_order",{"material_id":"MAT01","floor_id":1,"units":[{"cell":[42,80]}],"allow_waiting":true})
-	var dirt: String = simulation.services.environment.spawn_dirt(world,"CL01","mark-probe","mark-probe:scatter",1,[44,80])
+	var ordered: CommandResult = simulation.services.environment.execute(world,"renovation_order",{"material_id":"core:MAT01","floor_id":1,"units":[{"cell":[42,80]}],"allow_waiting":true})
+	var dirt: String = simulation.services.environment.spawn_dirt(world,"core:CL01","mark-probe","mark-probe:scatter",1,[44,80])
 	if not ordered.accepted or dirt.is_empty():
 		simulation.dispose()
 		return {"passed":false,"order":ordered.to_record(),"dirt":dirt}
@@ -200,7 +202,7 @@ func _surface_finishes(t, content: HospitalContent) -> Dictionary:
 	# Independent already-paid legal history for mark geometry. The upper
 	# floor's hole and the lower L must not become a rectangular fill.
 	world.facts.floors.completed_top_floor["1:2"]=2
-	world.facts.floors.height_intervals=[{"first":1,"last":2,"height_m":float(content.balance.floors.clear_height_m)}]
+
 	world.facts.floors.overrides["2"]={"plots":[[1,2]],"blocked":[],"walls":[],"doors":[],"paths":[]}
 	var lower: Array=[[36,86],[37,86],[36,87]]
 	var upper: Array=[[35,70],[36,70],[37,70],[35,71],[37,71],[35,72],[36,72],[37,72]]
@@ -208,7 +210,7 @@ func _surface_finishes(t, content: HospitalContent) -> Dictionary:
 	var expected_payment: int=0
 	var paid: bool=true
 	for floor_id: int in [1,2]:
-		var material: String="MAT01" if floor_id==1 else "MAT04"
+		var material: String="core:MAT01" if floor_id==1 else "core:MAT04"
 		var cells: Array=lower if floor_id==1 else upper
 		var price: int=int(content.definition("renovation_materials",material).unit_price)
 		var units: Array=cells.map(func(cell: Array)->Dictionary: return {"cell":cell})
@@ -238,7 +240,7 @@ func _surface_finishes(t, content: HospitalContent) -> Dictionary:
 		view.update_facts()
 		var actual: Array=_drawn_finishes(view)
 		var cells: Array=lower if floor_id==1 else upper
-		var material: String="MAT01" if floor_id==1 else "MAT04"
+		var material: String="core:MAT01" if floor_id==1 else "core:MAT04"
 		var expected_color: Color=HospitalView.Palette.SURFACE.lerp(HospitalView.Palette.OAK,0.24) if floor_id==1 else HospitalView.Palette.WARD_FLOOR
 		var exact: bool=actual.size()==cells.size()
 		for index: int in mini(actual.size(),cells.size()):
@@ -249,7 +251,7 @@ func _surface_finishes(t, content: HospitalContent) -> Dictionary:
 			var surface: StandardMaterial3D=box.material
 			exact=exact and mark.get_meta("completed_material_id")==material and mark.position.is_equal_approx(expected_position) and box.size.is_equal_approx(Vector3(1.48,0.025,1.48)) and surface.albedo_color.is_equal_approx(expected_color) and is_equal_approx(surface.roughness,0.9)
 		view.walls_cut=true
-		view._update_space_geometry()
+		view._update_space_geometry({})
 		var visible: bool=actual.all(func(mark: MeshInstance3D)->bool:return mark.visible)
 		passed=passed and exact and visible
 		observations.append({"floor_id":floor_id,"expected":cells.size(),"actual":actual.size(),"geometry_and_material":exact,"visible_after_wall_cut":visible})
@@ -267,7 +269,7 @@ func _drawn_finishes(view: HospitalView) -> Array:
 func _geometry_dependencies(t, content: HospitalContent) -> Dictionary:
 	var world: WorldState = HospitalFactory.create(HospitalSnapshots.uuid(),"装饰几何读集",true,content)
 	var simulation: HospitalSimulation = HospitalSimulation.new(world,content)
-	var made: CommandResult = simulation.services.connectors.execute(world,"connector_build",{"definition_id":"VC02","floor_id":1,"cell":[36,72]})
+	var made: CommandResult = simulation.services.connectors.execute(world,"connector_build",{"definition_id":"core:VC03","floor_id":1,"cell":[36,69]})
 	if not made.accepted:
 		simulation.dispose()
 		return {"passed":false,"connector_build":made.to_record()}
@@ -288,10 +290,9 @@ func _geometry_dependencies(t, content: HospitalContent) -> Dictionary:
 	var passed: bool = initial_validation.is_empty()
 	# These are direct-write read-view probes, each restored from the same legal
 	# world. They do not stand in for transport, construction or clinical flows.
-	for probe: String in ["used","transport_clock","other_floor","room_origin","room_size","legacy_origin","legacy_size","room_cells","cell_order","wall_edges","blocked","door_cell","door_span","connector_cell","connector_anchor","connector_footprint","connector_stop","plots","top_floor"]:
+	for probe: String in ["used","transport_clock","other_floor","room_origin","room_size","room_cells","cell_order","wall_edges","blocked","door_cell","door_span","connector_cell","connector_anchor","connector_footprint","connector_stop","plots","top_floor"]:
 		world.facts = baseline.duplicate(true)
 		if probe=="cell_order": world.facts.rooms.room_gp.cells = [[36,86],[37,86],[36,87]]
-		if probe in ["legacy_origin","legacy_size"]: world.facts.rooms.room_gp.erase("cells")
 		warm.observed_floor = 1
 		cold.observed_floor = 1
 		warm._sync_geometry()
@@ -306,8 +307,8 @@ func _geometry_dependencies(t, content: HospitalContent) -> Dictionary:
 				upper.id = "upper_probe"
 				upper.floor_id = 2
 				world.facts.rooms.upper_probe = upper
-			"room_origin", "legacy_origin": world.facts.rooms.room_gp.origin[0] += 1
-			"room_size", "legacy_size": world.facts.rooms.room_gp.size[0] += 1
+			"room_origin": world.facts.rooms.room_gp.origin[0] += 1
+			"room_size": world.facts.rooms.room_gp.size[0] += 1
 			"room_cells": world.facts.rooms.room_gp.cells = [[36,86],[37,86],[36,87]]
 			"cell_order": world.facts.rooms.room_gp.cells = [[36,87],[37,86],[36,86]]
 			"wall_edges": world.facts.rooms.room_gp.wall_edges = [{"axis":"x","line":86,"low":36,"high":40}]
@@ -315,7 +316,7 @@ func _geometry_dependencies(t, content: HospitalContent) -> Dictionary:
 			"door_cell": world.facts.floors.overrides["1"].doors[0].cell[0] += 1
 			"door_span":
 				var door: Dictionary = world.facts.floors.overrides["1"].doors[0]
-				world.facts.adaptations[door.id] = {"span":int(door.span)+1}
+				door.span = int(door.span)+1
 			"connector_cell": world.facts.connectors[connector_id].cell[0] += 1
 			"connector_anchor": world.facts.connectors[connector_id].anchor[0] += 1
 			"connector_footprint": world.facts.connectors[connector_id].footprint[0] += 1
@@ -327,26 +328,37 @@ func _geometry_dependencies(t, content: HospitalContent) -> Dictionary:
 				warm.observed_floor = 2
 				cold.observed_floor = 2
 				world.facts.floors.completed_top_floor = {"1:2":2}
+		if not probe in ["used","transport_clock","other_floor","room_origin","room_size","room_cells","cell_order","wall_edges"]: world.invalidate_geometry()
 		var revision: int = world.revision
 		var before: Dictionary = world.freeze()
 		warm._sync_geometry()
 		cold._geometry_signature = ""
 		cold._sync_geometry()
-		var ignored: bool = probe in ["used","transport_clock","other_floor","room_origin","room_size"]
+		var ignored: bool = probe in ["used","transport_clock","other_floor","room_origin","room_size","room_cells","cell_order","wall_edges"]
 		var nodes: Array = warm._decorations.get_children().map(func(node: Node) -> int: return node.get_instance_id())
 		var rebuilt: bool = int(warm.builds.geometry)==before_builds+1 and nodes!=before_nodes
-		var untouched: bool = int(warm.builds.geometry)==before_builds and nodes==before_nodes and warm._geometry_signature==original_signature and nodes==original_nodes
+		var untouched: bool = int(warm.builds.geometry)==before_builds and nodes==before_nodes and warm._geometry_signature==original_signature
 		var equal: bool = warm._geometry_signature==cold._geometry_signature
 		var readonly: bool = world.freeze()==before and world.revision==revision
 		var ok: bool = equal and readonly and (untouched if ignored else rebuilt)
 		passed = passed and ok
 		observations.append({"probe":probe,"passed":ok,"projection_runs":int(warm.builds.geometry)-before_builds,"rebuilt":rebuilt,"matches_cold":equal,"readonly":readonly})
 	world.facts = baseline.duplicate(true)
+	warm.observed_floor = 1
+	warm._sync_geometry()
+	var retained: Array = warm._decorations.get_children().map(func(node: Node)->int:return node.get_instance_id())
+	var added: CommandResult = simulation.apply(GameCommand.new("view-local-wall",world.hospital_id,world.revision,"build_wall",BusinessPayload.new({"floor_id":1,"edges":[{"axis":"x","line":65,"low":60,"high":62}]})))
+	warm._sync_geometry()
+	var after_nodes: Array = warm._decorations.get_children().map(func(node: Node)->int:return node.get_instance_id())
+	var local_reuse: bool = added.accepted and after_nodes.size()==retained.size()+2 and retained.all(func(id: int)->bool:return id in after_nodes)
+	passed = passed and local_reuse
+	observations.append({"probe":"real_local_wall_preserves_unrelated_nodes","passed":local_reuse,"result":added.to_record(),"before_count":retained.size(),"after_count":after_nodes.size(),"retained_count":retained.filter(func(id: int)->bool:return id in after_nodes).size()})
+	world.facts = baseline.duplicate(true)
 	var restored_validation: String = world.validate(content)
 	warm.queue_free()
 	cold.queue_free()
 	simulation.dispose()
-	return {"passed":passed and restored_validation.is_empty(),"initial_validation":initial_validation,"restored_validation":restored_validation,"observations":observations,"scope":"direct-write geometry dependencies and node reuse; no frame or GPU claim"}
+	return {"passed":passed and restored_validation.is_empty(),"initial_validation":initial_validation,"restored_validation":restored_validation,"observations":observations,"scope":"declared geometry changes and unchanged-node reuse; no frame or GPU claim"}
 
 func run_resources(t, content: HospitalContent, case_id: String = "CORE-52") -> void:
 	var bounds: BoundsView = BoundsView.new(content)
@@ -378,8 +390,10 @@ func run_resources(t, content: HospitalContent, case_id: String = "CORE-52") -> 
 		var label: Label3D = Label3D.new()
 		wrapper.add_child(label)
 		view._actor_labels[id] = label
-		var signature: String = str(actor.species_id)+":"+str(actor.get("body_binding_id",""))+":"+JSON.stringify(content.actor_body(actor),"",true,true)
-		view._bind_entity("actor:"+id,signature,wrapper,"res://assets/models/core_"+str(actor.species_id).to_lower()+"_body.glb")
+		var signature: String = str(actor.species_id)+":"+str(actor.get("body_binding_id",""))
+		# The resource double publishes two real tickets for the same model.
+		# Unmodelled starter species normally keep their proxy indefinitely.
+		view._bind_entity("actor:"+id,signature,wrapper,"res://"+str(content._assets["core:S14"].asset_path))
 	var before: Dictionary = world.freeze()
 	view._complete_resources()
 	var coalesced: bool = actor_ids.size()==2 and view._pending_resources.is_empty() and view.rebinds==1 and not view._publishing_resources
@@ -391,12 +405,12 @@ func run_resources(t, content: HospitalContent, case_id: String = "CORE-52") -> 
 	var facility_only: bool = false
 	for id: String in world.ids("facilities"):
 		var facility: Dictionary = world.facts.facilities[id]
-		if facility.definition_id!="SE01": continue
+		if facility.definition_id!="core:SE01": continue
 		var wrapper: Node3D = Node3D.new()
 		view.add_child(wrapper)
 		view._facilities[id] = wrapper
 		var signature: String = str(facility.definition_id)+":"+JSON.stringify(facility.footprint)+":"+str(facility.get("rotation",0))
-		view._bind_entity("facility:"+id,signature,wrapper,"res://assets/models/core_se01_machine.glb")
+		view._bind_entity("facility:"+id,signature,wrapper,"res://"+str(content._assets["core:EQ01"].asset_path))
 		# Cache the proxy's missing player, then publish the replacement.
 		view._animation_player(wrapper)
 		facility_only = view.publish_resource(view.resource_ticket("facility:"+id),Node3D.new()) and view.rebinds==2 and not wrapper.has_meta("_hospital_animation_player")
@@ -456,7 +470,7 @@ func _skin_batch_pages(t, content: HospitalContent) -> Dictionary:
 		var members: int = 0
 		var capacities: bool = true
 		for batch: SkinnedPoseBatch in view._skin_batches:
-			var rows: int = int(batch.resource_usage().members)
+			var rows: int = batch._instances.multimesh.instance_count
 			members += rows
 			capacities = capacities and rows>0 and rows<=64
 		var expected_pages: int = 0 if count==1 else ceili(float(count)/64.0)
@@ -547,8 +561,12 @@ func run_ui(t, content: HospitalContent, case_id: String = "CORE-53") -> void:
 	var actual: Array = []
 	for index: int in panel._plans.item_count: actual.append(panel._plans.get_item_metadata(index))
 	var once: bool = clinic.comparisons==1 and not expected.is_empty() and actual==expected
-	panel._submit()
-	var submit_rechecks: bool = clinic.submissions==1
+	var captured: Array = []
+	panel.command_requested.connect(func(kind: String, payload: Dictionary) -> void: captured.append(clinic.execute(c.world,kind,payload).code))
+	clinic.probability_bp = 8850
+	var before_click: Dictionary = c.world.freeze()
+	panel._apply.pressed.emit()
+	var submit_rechecks: bool = panel._summary.text.contains("91.67%") and captured==["material_change"] and clinic.submissions==1 and c.world.freeze()==before_click
 	var search: SearchStatus = SearchStatus.new()
 	var recruitment: RefCounted = simulation.services.recruitment
 	simulation.services.recruitment = search

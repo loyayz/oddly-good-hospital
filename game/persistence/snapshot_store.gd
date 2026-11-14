@@ -67,69 +67,6 @@ func _initialize_database(database: RefCounted, hospital_id: String) -> Dictiona
 			return result
 	return database.call("execute","INSERT INTO hospital VALUES(1,?)",[hospital_id])
 
-func _legacy_import(hospital_id: String) -> Dictionary:
-	var database_path: String = ROOT.path_join(hospital_id).path_join(DATABASE_NAME)
-	if FileAccess.file_exists(database_path):
-		var existing: Dictionary = _connect(hospital_id)
-		if not existing.ok:
-			return existing
-		var identity: Dictionary = _database_identity(existing.database,hospital_id)
-		var empty: bool = _empty_database(existing.database) if not identity.ok else false
-		existing.database.call("close")
-		if identity.ok or not empty:
-			return identity
-	var commits: String = ROOT.path_join(hospital_id).path_join("commits")
-	if not DirAccess.dir_exists_absolute(commits):
-		return {"ok":true}
-	var records: Array[Dictionary] = []
-	for snapshot_id: String in DirAccess.get_directories_at(commits):
-		if not valid_uuid(snapshot_id):
-			continue
-		var path: String = commits.path_join(snapshot_id)
-		var record: Dictionary = _legacy_manifest(path,hospital_id,snapshot_id)
-		if not record.ok:
-			continue
-		var decoder: HospitalJsonStream = HospitalJsonStream.new()
-		var decoded: Dictionary = decoder.decode(path.path_join("world.json"),int(record.manifest.world_bytes),record.manifest.world_sha256,_budget)
-		if decoded.ok and _validate_world(decoded.value,record.manifest).ok:
-			records.append({"manifest":record.manifest,"path":path})
-	if records.is_empty():
-		return {"ok":false,"error":"旧医院没有通过完整校验的保存点，原文件保留"}
-	var opened: Dictionary = _connect(hospital_id,true)
-	if not opened.ok:
-		return opened
-	var database: RefCounted = opened.database
-	var result: Dictionary = database.call("execute","BEGIN IMMEDIATE",[])
-	if result.ok:
-		result = _initialize_database(database,hospital_id)
-	for record: Dictionary in records:
-		if not result.ok:
-			break
-		var manifest: Dictionary = record.manifest
-		var raw: PackedByteArray = FileAccess.get_file_as_bytes(record.path.path_join("manifest.json"))
-		result = database.call("execute","INSERT INTO snapshots VALUES(?,?,?,?,0)",[manifest.snapshot_id,manifest.sequence,raw,_sha(raw)])
-		var file: FileAccess = FileAccess.open(record.path.path_join("world.json"),FileAccess.READ)
-		if file==null:
-			result = {"ok":false,"error":"旧世界读取失败"}
-		var index: int = 0
-		while result.ok and file.get_position()<file.get_length():
-			var chunk: PackedByteArray = file.get_buffer(HospitalJsonStream.CHUNK)
-			if not _budget(index*HospitalJsonStream.CHUNK+chunk.size()):
-				result = {"ok":false,"error":"旧医院导入资源不足"}
-			else:
-				result = database.call("execute","INSERT INTO world_chunks VALUES(?,?,?)",[manifest.snapshot_id,index,chunk])
-			index += 1
-		if file!=null:
-			file.close()
-		if result.ok:
-			result = _read_snapshot(database,hospital_id,manifest.snapshot_id,false)
-		if result.ok:
-			result = database.call("execute","UPDATE snapshots SET sealed=1 WHERE snapshot_id=?",[manifest.snapshot_id])
-	if result.ok:
-		result = database.call("execute","COMMIT",[])
-	database.call("close") # Closing rolls back an unfinished initial/import transaction.
-	return {"ok":result.ok,"error":str(result.get("error",""))}
-
 static func uuid() -> String:
 	var raw: PackedByteArray = Crypto.new().generate_random_bytes(16)
 	raw[6] = (raw[6] & 15) | 64
@@ -167,9 +104,8 @@ func begin(source: RefCounted, session_id: String, kind: String = "manual", slot
 	return started
 
 func _begin_world(world: WorldState, session_id: String, kind: String, slot: String, identity: Dictionary = {}) -> Dictionary:
-	var reason: String = world.validate(content)
-	if not reason.is_empty() or not valid_uuid(str(world.facts.get("hospital_id",""))):
-		return {"ok":false,"error":"医院不能保存："+reason}
+	if not valid_uuid(str(world.facts.get("hospital_id",""))):
+		return {"ok":false,"error":"医院不能保存：医院身份无效"}
 	if not _budget(estimate(world.facts)):
 		return {"ok":false,"error":"快照副本所需内存或磁盘不足"}
 	var snapshot_id: String = str(identity.get("snapshot_id",uuid()))
@@ -251,15 +187,16 @@ func list_commits(hospital_id: String = "", errors: Variant = null) -> Array[Dic
 			continue
 		if not hospital_id.is_empty() and id != hospital_id:
 			continue
-		var imported: Dictionary = _legacy_import(id)
-		if not imported.ok:
-			issues[id] = imported.error
-			continue
 		var opened: Dictionary = _connect(id)
 		if not opened.ok:
 			issues[id] = opened.error
 			continue
 		var database: RefCounted = opened.database
+		var identity: Dictionary = _database_identity(database,id)
+		if not identity.ok:
+			issues[id] = identity.error
+			database.call("close")
+			continue
 		var before: int = 9223372036854775807
 		while true:
 			var result: Dictionary = database.call("execute","SELECT snapshot_id,sequence,CASE WHEN length(manifest)<=65536 THEN manifest END AS manifest,manifest_sha256 FROM snapshots WHERE sealed=1 AND sequence<=? ORDER BY sequence DESC LIMIT 256",[before])
@@ -282,14 +219,13 @@ func list_commits(hospital_id: String = "", errors: Variant = null) -> Array[Dic
 func load_commit(hospital_id: String, snapshot_id: String) -> Dictionary:
 	if not valid_uuid(hospital_id) or not valid_uuid(snapshot_id):
 		return {"ok":false,"error":"医院或保存点身份无效"}
-	var imported: Dictionary = _legacy_import(hospital_id)
-	if not imported.ok:
-		return imported
 	var opened: Dictionary = _connect(hospital_id)
 	if not opened.ok:
 		return opened
 	var database: RefCounted = opened.database
 	var result: Dictionary = database.call("execute","BEGIN",[])
+	if result.ok:
+		result = _database_identity(database,hospital_id)
 	if result.ok:
 		result = _read_snapshot(database,hospital_id,snapshot_id)
 	database.call("close")
@@ -337,7 +273,7 @@ func _validate_world(value: Dictionary, manifest: Dictionary) -> Dictionary:
 	var reason: String = world.validate(content)
 	if not reason.is_empty():
 		return {"ok":false,"error":reason}
-	if world.facts.hospital_id != manifest.hospital_id or int(world.facts.sim_tick) != int(manifest.sim_tick) or world.facts.display_name != manifest.display_summary.display_name or world.facts.mode != manifest.display_summary.mode or world.present_actor_count() != int(manifest.display_summary.present_actor_count) or (manifest.has("world_revision") and int(world.facts.world_revision)!=int(manifest.world_revision)):
+	if world.facts.hospital_id != manifest.hospital_id or int(world.facts.sim_tick) != int(manifest.sim_tick) or world.facts.display_name != manifest.display_summary.display_name or world.facts.mode != manifest.display_summary.mode or world.present_actor_count() != int(manifest.display_summary.present_actor_count) or int(world.facts.world_revision)!=int(manifest.world_revision):
 		return {"ok":false,"error":"医院身份或清单摘要与世界不符"}
 	return {"ok":true,"world":world,"manifest":manifest}
 
@@ -349,9 +285,11 @@ func _write(frozen: Dictionary, request: Dictionary) -> Dictionary:
 	if frozen.get("hospital_id")!=request.get("hospital_id") or frozen.get("world_revision")!=request.get("world_revision") or frozen.get("sim_tick")!=request.get("sim_tick"):
 		receipt.error = "冻结世界与保存请求身份不符"
 		return receipt
-	var imported: Dictionary = _legacy_import(request.hospital_id)
-	if not imported.ok:
-		receipt.error = imported.error
+	# Only the owned boundary copy is validated here. No active world or scene
+	# nodes cross into the writer, and invalid facts never enter a transaction.
+	var reason: String = WorldState.new(frozen).validate(content)
+	if not reason.is_empty():
+		receipt.error = "医院不能保存："+reason
 		return receipt
 	var opened: Dictionary = _connect(request.hospital_id,true)
 	if not opened.ok:
@@ -412,32 +350,22 @@ func _write(frozen: Dictionary, request: Dictionary) -> Dictionary:
 	_cleanup(request.hospital_id,request.snapshot_id)
 	return receipt
 
-func _legacy_manifest(path: String, hospital_id: String, snapshot_id: String) -> Dictionary:
-	var file: FileAccess = FileAccess.open(path.path_join("manifest.json"),FileAccess.READ)
-	if file == null or file.get_length()>65536:
-		return {"ok":false,"error":"保存清单缺失或超限"}
-	var raw: PackedByteArray = file.get_buffer(file.get_length())
-	file.close()
-	if FileAccess.get_file_as_string(path.path_join("COMMITTED")) != _sha(raw):
-		return {"ok":false,"error":"保存提交标记缺失或不符"}
-	return _parse_manifest(raw,hospital_id,snapshot_id)
-
 func _parse_manifest(raw: PackedByteArray, hospital_id: String, snapshot_id: String) -> Dictionary:
 	var json: JSON = JSON.new()
 	if json.parse(raw.get_string_from_utf8()) != OK or not json.data is Dictionary:
 		return {"ok":false,"error":"保存清单JSON无效"}
 	var data: Dictionary = json.data
-	for field: String in ["format","schema_version","game_version","hospital_id","snapshot_id","sequence","slot_kind","slot_key","created_utc","sim_tick","content_packs","world_bytes","world_sha256","display_summary"]:
+	for field: String in ["format","schema_version","game_version","hospital_id","snapshot_id","sequence","slot_kind","slot_key","created_utc","sim_tick","world_revision","content_packs","world_bytes","world_sha256","display_summary"]:
 		if not data.has(field):
 			return {"ok":false,"error":"保存清单缺少字段："+field}
-	var types: Dictionary = {"format":TYPE_STRING,"schema_version":TYPE_INT,"game_version":TYPE_STRING,"hospital_id":TYPE_STRING,"snapshot_id":TYPE_STRING,"sequence":TYPE_INT,"slot_kind":TYPE_STRING,"slot_key":TYPE_STRING,"created_utc":TYPE_STRING,"sim_tick":TYPE_INT,"content_packs":TYPE_ARRAY,"world_bytes":TYPE_INT,"world_sha256":TYPE_STRING,"display_summary":TYPE_DICTIONARY}
-	if not WorldState._fields(data,types).is_empty() or not WorldState._natural(data.sim_tick) or not data.slot_kind in ["manual","auto","checkpoint"] or not _valid_sha(data.world_sha256) or data.slot_key.is_empty() or data.slot_key.to_utf8_buffer().size()>64 or (data.has("world_revision") and not WorldState._natural(data.world_revision)):
+	var types: Dictionary = {"format":TYPE_STRING,"schema_version":TYPE_INT,"game_version":TYPE_STRING,"hospital_id":TYPE_STRING,"snapshot_id":TYPE_STRING,"sequence":TYPE_INT,"slot_kind":TYPE_STRING,"slot_key":TYPE_STRING,"created_utc":TYPE_STRING,"sim_tick":TYPE_INT,"world_revision":TYPE_INT,"content_packs":TYPE_ARRAY,"world_bytes":TYPE_INT,"world_sha256":TYPE_STRING,"display_summary":TYPE_DICTIONARY}
+	if not WorldState._fields(data,types).is_empty() or not WorldState._natural(data.sim_tick) or not data.slot_kind in ["manual","auto","checkpoint"] or not _valid_sha(data.world_sha256) or data.slot_key.is_empty() or data.slot_key.to_utf8_buffer().size()>64 or not WorldState._natural(data.world_revision):
 		return {"ok":false,"error":"保存清单字段类型无效"}
 	if data.content_packs != _content_identity():
 		return {"ok":false,"error":"保存点需要不同的核心内容版本"}
 	if not WorldState._fields(data.display_summary,{"display_name":TYPE_STRING,"mode":TYPE_STRING,"present_actor_count":TYPE_INT}).is_empty() or not WorldState._natural(data.display_summary.present_actor_count):
 		return {"ok":false,"error":"保存清单显示摘要无效"}
-	if data.format!=FORMAT or int(data.schema_version)!=1 or data.hospital_id!=hospital_id or data.snapshot_id!=snapshot_id or not WorldState._natural(data.world_bytes) or not WorldState._natural(data.sequence) or int(data.sequence)<1:
+	if data.format!=FORMAT or data.schema_version!=1 or data.hospital_id!=hospital_id or data.snapshot_id!=snapshot_id or not WorldState._natural(data.world_bytes) or not WorldState._natural(data.sequence) or int(data.sequence)<1:
 		return {"ok":false,"error":"保存清单身份或格式无效"}
 	return {"ok":true,"manifest":data}
 
@@ -517,12 +445,12 @@ static func estimate(value: Variant) -> int:
 static func _estimate(value: Variant, key_costs: Dictionary) -> int:
 	if value is Dictionary:
 		var size: int = 2
-		for key: String in value:
+		for key: Variant in value:
 			# The original key charge is at least four, so zero is an exact
 			# missing marker. This cache belongs only to one estimate call.
 			var key_cost: int = key_costs.get(key,0)
 			if key_cost==0:
-				key_cost = key.to_utf8_buffer().size()*6+4
+				key_cost = str(key).to_utf8_buffer().size()*6+4
 				key_costs[key] = key_cost
 			size += key_cost+_estimate(value[key],key_costs)
 		return size

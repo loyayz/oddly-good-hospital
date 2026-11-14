@@ -11,17 +11,17 @@ func run_sources(database: HospitalContent, selected: Array) -> Dictionary:
 
 func _source_fixture() -> Dictionary:
 	var x: Dictionary = _fixture()
-	HospitalFactory._add_room(x.world,{"id":"room","type":"","anchor":[40,72],"size":[12,12],"door":{"definition_id":"DR04","edge":"south","offset":3}},_content)
+	HospitalFactory._add_room(x.world,{"id":"room","type":"","anchor":[40,72],"size":[12,12],"door":{"definition_id":"core:DR04","edge":"south","offset":3}},_content)
 	var helper: RefCounted = preload("res://tests/acceptance/environment_source_intersection.gd").new()
 	helper._content = _content
 	for x_cell: int in range(32,64):
-		for y_cell: int in range(64,96): helper._surface(x,[x_cell,y_cell],"","MAT01")
+		for y_cell: int in range(64,96): helper._surface(x,[x_cell,y_cell],"","core:MAT01")
 	for offset: int in 12:
-		helper._surface(x,[40+offset,72],"north","MAT05")
-		helper._surface(x,[40+offset,83],"south","MAT08")
-		helper._surface(x,[40,72+offset],"west","MAT05")
-		helper._surface(x,[51,72+offset],"east","MAT08")
-	for index: int in 12: x.e.spawn_dirt(x.world,"CL01","source_%d"%index,"source:%d"%index,1,[34+index*2,88])
+		helper._surface(x,[40+offset,72],"north","core:MAT05")
+		helper._surface(x,[40+offset,83],"south","core:MAT08")
+		helper._surface(x,[40,72+offset],"west","core:MAT05")
+		helper._surface(x,[51,72+offset],"east","core:MAT08")
+	for index: int in 12: x.e.spawn_dirt(x.world,"core:CL01","source_%d"%index,"source:%d"%index,1,[34+index*2,88])
 	x.world.touch()
 	return x
 
@@ -44,7 +44,7 @@ func _source_scopes() -> Dictionary:
 	# Position identity is stable, but replaced material/value records are live.
 	var key: String = x.e._surface_key(1,[40,72],"wall","north")
 	x.world.facts.environment.surfaces[key] = x.world.facts.environment.surfaces[key].duplicate(true)
-	x.world.facts.environment.surfaces[key].material_id = "MAT08"
+	x.world.facts.environment.surfaces[key].material_id = "core:MAT08"
 	checks.same_key_record_replacement_is_live = _compare_direct(x,reference,[40,72]).ok
 	var result: Dictionary = {"ok":not checks.values().has(false),"checks":checks,"warm_scopes":300,"source_records":{"surfaces":wall_visits,"dirt":dirt_visits},"comparisons":comparisons}
 	Coverage.new()._dispose(x)
@@ -81,7 +81,7 @@ func _source_owners() -> Dictionary:
 	var suite: RefCounted = preload("res://tests/acceptance/operations.gd").new()
 	suite._content = _content
 	var f: Dictionary = suite._new("Environment source owner boundaries",false,20000)
-	HospitalFactory._add_room(f.w,{"id":"room","type":"","anchor":[40,72],"size":[12,12],"door":{"definition_id":"DR04","edge":"south","offset":3}},_content)
+	HospitalFactory._add_room(f.w,{"id":"room","type":"","anchor":[40,72],"size":[12,12],"door":{"definition_id":"core:DR04","edge":"south","offset":3}},_content)
 	f.w.touch()
 	suite._staff(f,"source_cleaner","cleaner",[38,88])
 	var x: Dictionary = {"world":f.w,"e":f.s.services.environment,"space":f.s.space}
@@ -91,7 +91,7 @@ func _source_owners() -> Dictionary:
 	# space is an area, not a room type.
 	checks.real_wall_fixture = f.w.facts.rooms.has("room") and x.e._wall_edge(f.w,1,[40,78],"west")
 	var builds: int = _count(x.space,"dirt_source_builds")
-	var id: String = x.e.spawn_dirt(f.w,"CL01","warm_new","warm_new:1",1,[40,88])
+	var id: String = x.e.spawn_dirt(f.w,"core:CL01","warm_new","warm_new:1",1,[40,88])
 	checks.actual_spawn_updates_one = not id.is_empty() and _compare_direct(x,reference,[40,88]).ok and _count(x.space,"dirt_source_builds")==builds and x.e.sample_at(f.w,1,[40,88]).dirt==1
 	var boundaries: Array = []
 	var observer: Callable = func(stage: String) -> void:
@@ -103,7 +103,7 @@ func _source_owners() -> Dictionary:
 	checks.tool_placed = suite._construction_tools(f)
 	var wall_builds: int = _count(x.space,"surfaces_source_builds")
 	var rows: Array = []
-	for material: String in ["MAT05","MAT08"]:
+	for material: String in ["core:MAT05","core:MAT08"]:
 		var applied: CommandResult = suite._command(f,"renovation_order",{"material_id":material,"floor_id":1,"units":[{"cell":[40,78],"edge":"west"}]})
 		if not applied.accepted:
 			rows.append({"ok":false,"reason":applied.reason});continue
@@ -137,20 +137,20 @@ func _source_edges() -> Dictionary:
 	checks.removing_extreme_retains_safe_bound = view.bounds[1]==old_bounds and not view.floors.is_empty() and _compare_direct(x,reference,[34,88]).ok
 	var helper: RefCounted = preload("res://tests/acceptance/environment_source_intersection.gd").new()
 	helper._content = _content
-	var key: String = helper._surface(x,[44,78],"","MAT02")
+	var key: String = helper._surface(x,[44,78],"","core:MAT02")
 	var builds: int = _count(x.space,"surfaces_source_builds")
 	x.e._surface_sources.written(x.world,x.space,"surfaces",key)
 	checks.excluded_floor_replacement_keeps_count = x.e._surface_sources._views.surfaces.members.has(key) and x.e._surface_sources._views.surfaces.members[key]==null and _compare_direct(x,reference,[44,78]).ok and _count(x.space,"surfaces_source_builds")==builds
-	_facility(x,"source_bin","FUR18",[60,80]);x.world.touch()
+	_facility(x,"source_bin","core:FUR18",[60,80]);x.world.touch()
 	var dirt_builds: int = _count(x.space,"dirt_source_builds")
-	var bin_id: String = x.e.spawn_dirt(x.world,"CL02","bin_use","bin_use:1",1,[60,80])
+	var bin_id: String = x.e.spawn_dirt(x.world,"core:CL02","bin_use","bin_use:1",1,[60,80])
 	checks.actual_bin_excluded_without_rebuild = not bin_id.is_empty() and x.world.facts.environment.dirt[bin_id].bin_id=="source_bin" and view.members.has(bin_id) and view.members[bin_id]==null and _compare_direct(x,reference,[60,80]).ok and _count(x.space,"dirt_source_builds")==dirt_builds
 	checks.legal_gameplay_inputs = x.world.validate(_content).is_empty()
 	# Large raw coordinates are only key/bounds calculation inputs, not a legal
 	# hospital floor or a claimed simulated renovation.
 	var raw: WorldState = WorldState.new(x.world.freeze())
 	var raw_key: String = x.e._surface_key(1,[4294967300,78],"wall","west")
-	raw.facts.environment.surfaces = {raw_key:{"floor_id":1,"cell":[4294967300,78],"surface":"wall","edge":"west","material_id":"MAT05"}}
+	raw.facts.environment.surfaces = {raw_key:{"floor_id":1,"cell":[4294967300,78],"surface":"wall","edge":"west","material_id":"core:MAT05"}}
 	var positions: Dictionary = x.e._surface_sources.sources(raw,x.space,"surfaces")
 	checks.raw_64_bit_key_and_conservative_fallback = positions[1].has("4294967300:78") and x.e._surface_sources.bounds("surfaces")[1]==null
 	var result: Dictionary = {"ok":not checks.values().has(false),"checks":checks}
@@ -159,19 +159,20 @@ func _source_edges() -> Dictionary:
 
 func _source_workers() -> Dictionary:
 	var x: Dictionary = _source_fixture()
+	var reference: HospitalEnvironment = _reference_for(x)
 	var batch_script: GDScript = preload("res://game/operations/environment_sample_batch.gd")
 	var rows: Array = []
 	for round_index: int in 2:
-		if round_index==1: x.e.spawn_dirt(x.world,"CL01","worker_new","worker_new:1",1,[44,78])
+		if round_index==1: x.e.spawn_dirt(x.world,"core:CL01","worker_new","worker_new:1",1,[44,78])
 		for count: int in [1,4]:
 			x.e.begin_query(x.world)
 			x.e._prepare_facility_sources(x.world);x.e._prepare_sample_sources(x.world)
 			var bounds: Variant = x.e._prepare_observation_bounds(x.world)
 			x.e._coverage_edges(x.world,1)
-			var requests: Array = [["wall","",1,[40,72]],["dirt","",1,[34,88]],["new","",1,[44,78]],["floor","",1,[60,94]]]
+			var requests: Array = [[1,[40,72],null,null],[1,[34,88],null,null],[1,[44,78],null,null],[1,[60,94],null,null]]
 			var expected: Array = []
-			for request: Array in requests: expected.append(x.e.sample_at(x.world,1,request[3]))
 			var before: Dictionary = x.world.freeze()
+			for request: Array in requests: expected.append(reference.sample_at(x.world,1,request[batch_script.RowSlot.CELL]))
 			var jobs: Array = []
 			for index: int in count:
 				var job: RefCounted = batch_script.SampleJob.new(_content)
@@ -184,11 +185,13 @@ func _source_workers() -> Dictionary:
 				WorkerThreadPool.wait_for_group_task_completion(group)
 			var actual: Array = []
 			var borrowed: bool = true
+			var no_navigation_rebuild: bool = true
 			for job: RefCounted in jobs:
 				borrowed = borrowed and is_same(job.environment._query.samples.walls,x.e._query.samples.walls) and is_same(job.environment._query.samples.dirt,x.e._query.samples.dirt) and job.environment._surface_sources._views.is_empty()
-				for result: Array in job.results: actual.append(result[batch_script.ResultSlot.OBSERVATION])
+				no_navigation_rebuild = no_navigation_rebuild and job.environment.space.query_counts.reservation_index_builds==0
+				for request: Array in job.requests: actual.append(request[batch_script.RowSlot.OBSERVATION])
 				job.release_borrowed()
-			rows.append({"round":round_index,"workers":count,"ok":actual==expected and before==x.world.freeze() and borrowed,"full_values_match":actual==expected,"facts_and_random_readonly":before==x.world.freeze(),"borrowed_without_rebuild":borrowed})
+			rows.append({"round":round_index,"workers":count,"ok":actual==expected and before==x.world.freeze() and borrowed and no_navigation_rebuild,"full_values_match":actual==expected,"facts_and_random_readonly":before==x.world.freeze(),"borrowed_without_rebuild":borrowed,"wall_edges_use_prepared_snapshot":no_navigation_rebuild})
 			x.e.end_query()
 	var result: Dictionary = {"ok":rows.all(func(row: Dictionary)->bool:return row.ok),"rows":rows}
 	Coverage.new()._dispose(x)

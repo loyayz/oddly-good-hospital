@@ -11,15 +11,13 @@ func _entry_checks(content: HospitalContent) -> Dictionary:
 	var world: WorldState = HospitalFactory.create(HospitalSnapshots.uuid(),"入口校验",false,content)
 	var original: Dictionary = world.freeze()
 	var checks: Dictionary = {"default_first_floor":world.facts.entry.floor_id==1 and world.validate(content).is_empty()}
-	var legacy: WorldState = WorldState.new(original.duplicate(true))
-	legacy.facts.erase("entry")
-	legacy.facts.erase("gameplay_version")
-	var legacy_before: Dictionary = legacy.freeze()
-	checks.legacy_missing_default_preserved = legacy.entry_validation_error().is_empty() and legacy.validate(content).is_empty() and legacy.freeze()==legacy_before
-	legacy.facts.gameplay_version = 0
-	checks.explicit_legacy_version_preserved = legacy.validate(content).is_empty() and not legacy.facts.has("entry")
-	legacy.facts.gameplay_version = 1
-	checks.production_missing_entry_rejected = not legacy.entry_validation_error().is_empty() and not legacy.validate(content).is_empty()
+	var missing: WorldState = WorldState.new(original.duplicate(true))
+	missing.facts.erase("entry")
+	var missing_before: Dictionary=missing.freeze()
+	checks.missing_entry_rejected_without_mutation=not missing.validate(content).is_empty() and missing.freeze()==missing_before
+	var old: WorldState=WorldState.new(original.duplicate(true))
+	old.facts.gameplay_version=0
+	checks.unsupported_gameplay_version_rejected=not old.validate(content).is_empty()
 	var errors: Dictionary = {}
 	for floor_id: Variant in [0,2,-1,1.5,"1",null]:
 		var invalid: WorldState = WorldState.new(original.duplicate(true))
@@ -45,11 +43,11 @@ func _entry_checks(content: HospitalContent) -> Dictionary:
 
 func _fit_checks(content: HospitalContent) -> Dictionary:
 	var world: WorldState = HospitalFactory.create(HospitalSnapshots.uuid(),"导诊台适配校验",false,content)
-	var definition: Dictionary = content.facility_definition("SE01")
-	HospitalFactory._add_facility(world,{"id":"guide","definition_id":"SE01","anchor":[44,74],"size":definition.footprint.duplicate(),"room_id":null},content)
-	world.facts.actors["patient"] = _actor("patient","S49",[36,84])
+	var definition: Dictionary = content.facility_definition("core:SE01")
+	HospitalFactory._add_facility(world,{"id":"guide","definition_id":"core:SE01","anchor":[44,74],"size":definition.footprint.duplicate(),"room_id":null},content)
+	world.facts.actors["patient"] = _actor("patient","core:S49",[36,84])
 	HospitalFactory._add_staff(world,"nurse","导诊护士","nurse",[52,84],content)
-	world.facts.actors.nurse.species_id = "S53"
+	world.facts.actors.nurse.species_id = "core:S53"
 	world.touch()
 	var space: HospitalSpace = HospitalSpace.new(content)
 	var initial: Dictionary = world.freeze()
@@ -58,7 +56,7 @@ func _fit_checks(content: HospitalContent) -> Dictionary:
 	var checks: Dictionary = {
 		"legal_input":input_error.is_empty(),
 		"fixed_price_and_footprint":definition.price==600 and definition.footprint==[2,1],
-		"reuse_workstation_profile":definition.fit_profile_id=="FF06" and definition.max_clearance_cells==3 and float(definition.max_height_m)==6.5,
+		"reuse_workstation_profile":definition.fit_profile_id=="core:FF06" and definition.max_clearance_cells==3 and float(definition.max_height_m)==6.5,
 		"real_patient_and_nurse_quote":fit.get("ok",false) and not fit.get("unchanged",false) and fit.get("staff_ids",[])==["nurse"] and fit.get("regions",[]).has([44,75,1,1]) and fit.get("regions",[]).has([44,71,3,3]),
 		"quote_readonly":world.freeze()==initial}
 	var missing: Dictionary = space.facility_quote(world,"guide","patient",["missing_nurse"])
@@ -70,15 +68,15 @@ func _fit_checks(content: HospitalContent) -> Dictionary:
 	var obstructed: Dictionary = space.facility_quote(world,"guide","patient",["nurse"])
 	checks.large_nurse_geometry_rejected = not obstructed.get("ok",true)
 	world.facts.floors.overrides["1"].blocked.erase([46,71])
-	world.facts.actors["blocker"] = _actor("blocker","S49",[46,71])
+	world.facts.actors["blocker"] = _actor("blocker","core:S49",[46,71])
 	world.touch()
 	var occupied: Dictionary = space.facility_quote(world,"guide","patient",["nurse"])
 	checks.large_nurse_occupancy_rejected = not occupied.get("ok",true)
 	world.facts.actors.erase("blocker")
 	world.touch()
 	checks.unblocked_nurse_recovers = space.facility_quote(world,"guide","patient",["nurse"]).get("ok",false)
-	world.facts.actors.patient.species_id = "S53"
-	world.facts.actors.nurse.species_id = "S49"
+	world.facts.actors.patient.species_id = "core:S53"
+	world.facts.actors.nurse.species_id = "core:S49"
 	world.touch()
 	var large_patient: Dictionary = space.facility_quote(world,"guide","patient",["nurse"])
 	checks.real_patient_size = large_patient.get("ok",false) and large_patient.get("regions",[]).has([44,75,3,3]) and large_patient.get("footprint",[])==[2,1]

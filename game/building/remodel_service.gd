@@ -54,9 +54,19 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 	ensure(world)
 	if kind=="remodel_prepare":
 		var commands: Array = payload.get("commands",[]).duplicate(true)
-		if commands.is_empty(): return _result(world,false,"改建安排缺少完整目标布局")
 		var room_ids: Array = []
 		var members: Array = []
+		var upgrade_level: int = 0
+		if payload.has("upgrade_facility_id"):
+			var facility_id: String = str(payload.upgrade_facility_id)
+			var item: Dictionary = world.facts.facilities.get(facility_id,{})
+			if not commands.is_empty() or item.is_empty() or blocked(world,facility_id): return _result(world,false,"升级准备需要一台未参与其他改建的实际设备")
+			if not WorldState._natural(payload.get("target_level")) or int(payload.target_level)<=int(item.get("upgrade_level",item.get("grade",0))) or int(payload.target_level)>2: return _result(world,false,"升级准备的目标等级无效")
+			if not services.maintenance._upgradable(item) or item.get("ownership","")=="borrowed" or item.get("borrowed",false): return _result(world,false,"该设备不能准备升级")
+			if not services.maintenance._active_upgrade(world,facility_id).is_empty(): return _result(world,false,"设备已有未完成升级")
+			upgrade_level = int(payload.target_level)
+			members.append(facility_id)
+		elif commands.is_empty(): return _result(world,false,"改建安排缺少完整目标布局")
 		for command: Variant in commands:
 			if not command is Dictionary or not command.get("kind","") in ["build_move","build_rotate","build_resize","build_door","build_demolish"]: return _result(world,false,"改建操作类型无效")
 			var id: String = str(command.get("target_id",""))
@@ -71,12 +81,14 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 				if not room_id in room_ids: room_ids.append(room_id)
 				if not room_id in members: members.append(room_id)
 			if not id in members: members.append(id)
-		for facility: Dictionary in world.facts.facilities.values():
-			if facility.get("room_id","") in room_ids and not facility.id in members:
-				if blocked(world,facility.id): return _result(world,false,"房内成员已有其他改建安排")
-				members.append(facility.id)
+		if not room_ids.is_empty():
+			for facility: Dictionary in world.facts.facilities.values():
+				if facility.get("room_id","") in room_ids and not facility.id in members:
+					if blocked(world,facility.id): return _result(world,false,"房内成员已有其他改建安排")
+					members.append(facility.id)
 		var id: String = world.new_id("remodel")
 		world.facts.remodels[id] = {"id":id,"state":"preparing","room_ids":room_ids,"member_ids":members,"commands":commands,"created_tick":world.sim_tick,"safe_transfer":bool(payload.get("safe_transfer",false)),"source_blueprint_revision":payload.get("source_blueprint_revision",0)}
+		if upgrade_level>0: world.facts.remodels[id].upgrade_level = upgrade_level
 		return _result(world,true,"",[id])
 	var id: String = str(payload.get("order_id",""))
 	var order: Dictionary = world.facts.remodels.get(id,{})
@@ -84,7 +96,9 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 	if kind=="remodel_cancel":
 		order.state = "cancelled"
 		return _result(world,true,"",[id])
-	var plan: Dictionary = preview(world,id)
+	if order.has("upgrade_level"): return _result(world,false,"请在设备维护中确认升级，准备随升级工单一次提交")
+	var plan: Dictionary = world.take_layout_plan("remodel_apply",{"order_id":id})
+	if plan.is_empty(): plan = _plan(world,id)
 	if not plan.ok: return _result(world,false,plan.reason)
 	if payload.get("quote",{})!={"price":plan.price,"refund":plan.refund,"layout":plan.layout}:
 		return _result(world,false,"请先查看当前完整改建报价，再确认应用")
@@ -94,17 +108,33 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 	candidate.facts.remodels[id].state = "applied"
 	candidate.facts.remodels[id].applied_tick = world.sim_tick
 	candidate.facts.remodels[id].amount = int(plan.refund)-int(plan.price)
-	world.facts = candidate.facts
+	world.commit_local(candidate)
 	return _result(world,true,"",order.member_ids+[id])
 
 func preview(world: WorldState, id: String) -> Dictionary:
+	var plan: Dictionary = _plan(world,id)
+	world.remember_layout_plan("remodel_apply",{"order_id":id},plan)
+	plan = plan.duplicate()
+	plan.erase("candidate")
+	return plan.duplicate(true)
+
+func _plan(world: WorldState, id: String) -> Dictionary:
 	var order: Dictionary = world.facts.get("remodels",{}).get(id,{})
 	if order.is_empty() or order.state!="preparing": return BuildGeometry.failure("改建安排已经结束")
+	if order.has("upgrade_level"): return BuildGeometry.failure("升级准备不改变布局，请在设备维护中确认")
 	var reason: String = _waiting(world,order)
 	if not reason.is_empty(): return BuildGeometry.failure(reason)
-	var candidate: WorldState = WorldState.new(world.freeze())
+	var builder: BuildService = BuildService.new(content,space)
+	# The allowed remodel kinds use the building planner's owned layout facts.
+	# Clinical, movement and reservation trees remain read-only throughout preview.
+	var candidate: WorldState = builder._scratch(world)
+	candidate.facts.remodels = world.facts.remodels.duplicate(true)
+	candidate.facts.ledger = world.facts.ledger.duplicate(true)
+	if world.facts.has("environment"):
+		candidate.facts.environment = world.facts.environment.duplicate()
+		if world.facts.environment.has("surfaces"):
+			candidate.facts.environment.surfaces = world.facts.environment.surfaces.duplicate()
 	candidate.facts.remodels[id].state = "applying"
-	var builder: BuildService = BuildService.new(content,HospitalSpace.new(content))
 	builder._deferred_checks = true
 	builder._remodel_application = true
 	var price: int = 0
@@ -142,7 +172,7 @@ func preview(world: WorldState, id: String) -> Dictionary:
 	return {"ok":true,"reason":"","price":price,"refund":refund,"layout":order.commands.duplicate(true),"candidate":candidate,"world_revision":world.revision}
 
 func _waiting_view(world: WorldState) -> Dictionary:
-	var view: Dictionary = {"sessions":{},"beds":{},"preparations":{},"units":{},"actors":{},"occupied_door_rooms":{}}
+	var view: Dictionary = {"sessions":{},"beds":{},"preparations":{},"units":{},"actors":{}}
 	for session: Dictionary in world.facts.sessions.values():
 		view.sessions[session.facility_id] = true
 	for stay: Dictionary in world.facts.ward_stays.values():
@@ -162,21 +192,6 @@ func _waiting_view(world: WorldState) -> Dictionary:
 		var floor_id: int = int(actor.location.floor_id)
 		if not view.actors.has(floor_id): view.actors[floor_id] = []
 		view.actors[floor_id].append(actor)
-	# Resolve ownership from current source doors, including saved orders whose
-	# member_ids contain rooms but not their doors. Movement owns their release.
-	for floor_key: Variant in world.facts.floors.overrides:
-		var layout: Dictionary = world.facts.floors.overrides[floor_key]
-		for door: Dictionary in layout.get("doors",[]):
-			if world.facts.adaptations.has(door.id):
-				view.occupied_door_rooms[door.room_id] = true
-				continue
-			# Ordinary passage need not own the whole doorway. Remodeling still
-			# waits for actual bodies to leave the source opening.
-			var opening: Rect2 = space._door_rect(door,int(door.span))
-			for actor: Dictionary in view.actors.get(int(floor_key),[]):
-				if space.body_rectangle(actor).intersects(opening,false):
-					view.occupied_door_rooms[door.room_id] = true
-					break
 	return view
 
 func waiting_all(world: WorldState) -> Dictionary:
@@ -187,6 +202,15 @@ func waiting_all(world: WorldState) -> Dictionary:
 	for id: String in orders:
 		if world.facts.remodels[id].state=="preparing": result[id] = _waiting(world,world.facts.remodels[id],view)
 	return result
+
+func _room_door_occupied(world: WorldState, room_id: String) -> bool:
+	var floor_id: int = int(world.facts.rooms.get(room_id,{}).get("floor_id",0))
+	var doors: Array = world.facts.floors.overrides.get(str(floor_id),{}).get("doors",[])
+	for door: Dictionary in doors:
+		if door.room_id!=room_id: continue
+		var opening: Rect2 = space._door_rect(door,int(door.span))
+		if space.intersects_actor_body(world,floor_id,opening): return true
+	return false
 
 func _waiting(world: WorldState, order: Dictionary, view: Dictionary = {}) -> String:
 	if view.is_empty(): view = _waiting_view(world)
@@ -202,7 +226,7 @@ func _waiting(world: WorldState, order: Dictionary, view: Dictionary = {}) -> St
 	for member: String in order.member_ids:
 		if world.facts.adaptations.has(member): return "等待使用者实际离开并释放原占用"
 	for room_id: String in order.room_ids:
-		if view.occupied_door_rooms.has(room_id): return "等待使用者实际离开并释放原占用"
+		if _room_door_occupied(world,room_id): return "等待使用者实际离开并释放原占用"
 	var affected: Dictionary = _affected_view(world,order)
 	for floor_id: int in affected:
 		for actor: Dictionary in view.actors.get(floor_id,[]):
@@ -210,6 +234,10 @@ func _waiting(world: WorldState, order: Dictionary, view: Dictionary = {}) -> St
 	return ""
 
 func dispatch(world: WorldState) -> void:
+	var evacuation_view: Dictionary = {}
+	var preparation_view: Dictionary = {}
+	var reservation_owners: Dictionary = {}
+	var releases_prepared: bool = false
 	for order_id: String in world.active_operation_ids("remodels","",["applied","cancelled"],false,"state"):
 		var order: Dictionary = world.facts.remodels[order_id]
 		if order.state!="preparing": continue
@@ -218,63 +246,100 @@ func dispatch(world: WorldState) -> void:
 			if order.safe_transfer: clinic.suspend_outpatient(world,facility_id)
 			services.research.suspend_facility(world,facility_id,"等待原改建安排")
 			services.development.suspend_facility(world,facility_id,"等待原改建安排")
-		var reservations_by_owner: Dictionary = {}
-		for reservation: Dictionary in world.facts.adaptations.values():
-			if not reservations_by_owner.has(reservation.owner_id): reservations_by_owner[reservation.owner_id] = []
-			reservations_by_owner[reservation.owner_id].append(reservation)
-		for preparation_id: String in world.facts.preparations.keys():
-			var preparation: Dictionary = world.facts.preparations[preparation_id]
-			if preparation.facility_id in order.member_ids:
+		# Suspension owners can cancel their original ground moves.
+		evacuation_view.erase("targets")
+		if not releases_prepared:
+			for reservation_id: String in world.facts.adaptations:
+				var reservation: Dictionary = world.facts.adaptations[reservation_id]
+				reservation_owners.get_or_add(str(reservation.owner_id),[]).append(reservation_id)
+			for preparation: Dictionary in world.facts.preparations.values():
+				preparation_view.get_or_add(str(preparation.facility_id),[]).append(preparation.id)
+			releases_prepared = true
+		for facility_id: String in order.member_ids:
+			for preparation_id: String in preparation_view.get(facility_id,[]):
+				if not world.facts.preparations.has(preparation_id): continue
+				var preparation: Dictionary = world.facts.preparations[preparation_id]
 				var visit: Dictionary = world.facts.visits[preparation.visit_id]
-				for reservation: Dictionary in reservations_by_owner.get(preparation.id,[]): reservation.owner_id = visit.actor_id
-				world.facts.preparations.erase(preparation_id)
+				for reservation_id: String in reservation_owners.get(preparation.id,[]):
+					var reservation: Dictionary = world.facts.adaptations[reservation_id]
+					reservation.owner_id = visit.actor_id
+					space.reservation_changed(world,reservation_id)
+				world.erase("preparations",preparation_id)
 				if world.facts.tickets.has(visit.ticket_id):
 					world.facts.tickets[visit.ticket_id].service_assigned = false
 					world.facts.tickets[visit.ticket_id].called_tick = -1
 		var affected: Dictionary = _affected_view(world,order)
-		for actor_id: String in world.ids("actors"):
+		var clinical_view: Dictionary = {}
+		var candidates: Array[String] = _affected_actor_ids(world,order,affected)
+		var cursor: int = 0
+		while cursor<candidates.size():
+			var actor_id: String = candidates[cursor]
+			cursor += 1
 			var actor: Dictionary = world.facts.actors[actor_id]
 			if actor.location.kind!="floor" or not _in_affected_area(world,order,actor,affected) or world.facts.moves.has(actor_id): continue
 			var life: Dictionary = world.facts.staff.get(actor_id,{}).get("life_task",{})
 			if life.get("kind","") in ["rest","sleep","recreation"] and life.get("phase","") in ["returning","release"]:
-				var safe: Array = _evacuation(world,order,actor)
+				var safe: Array = _evacuation(world,order,actor,affected,evacuation_view)
 				if not safe.is_empty():
 					life.floor_id = int(actor.location.floor_id)
 					life.cell = safe.duplicate()
 					space.request_move(world,actor_id,int(life.floor_id),life.cell)
+					_sync_movement_target(world,actor_id,evacuation_view)
 				continue
 			if life.get("phase","idle")!="idle" and life.get("kind","") in ["rest","sleep","recreation"] and not life.phase in ["returning","release","offsite","exiting"]:
-				var safe: Array = _evacuation(world,order,actor)
+				var safe: Array = _evacuation(world,order,actor,affected,evacuation_view)
 				if not safe.is_empty():
 					life.return_location = {"kind":"floor","floor_id":int(actor.location.floor_id),"cell":safe.duplicate(),"height_m":0.0}
 					services.wellbeing._interrupt(world,actor_id)
+					# Recreation returns can change every participant's posture and
+					# destination. Reacquire only remaining spatial candidates.
+					evacuation_view.erase("targets")
+					candidates = _affected_actor_ids(world,order,affected,actor_id)
+					cursor = 0
 				continue
-			if _clinical_busy(world,actor_id): continue
-			var target: Array = _evacuation(world,order,actor)
+			if _clinical_busy(world,actor_id,clinical_view): continue
+			var target: Array = _evacuation(world,order,actor,affected,evacuation_view)
 			if not target.is_empty():
 				actor.posture = "standing"
 				actor.erase("support_facility_id")
+				space.sync_actor(world,actor_id)
 				space.request_move(world,actor_id,int(actor.location.floor_id),target)
+				_sync_movement_target(world,actor_id,evacuation_view)
 
-func _clinical_busy(world: WorldState, actor_id: String) -> bool:
+func _affected_actor_ids(world: WorldState, order: Dictionary, affected: Dictionary, after: String = "") -> Array[String]:
+	space._ensure_actor_index(world)
+	var found: Dictionary = {}
+	for floor_id: int in affected:
+		var regions: Array[Rect2] = []
+		for room: Dictionary in affected[floor_id].rooms:
+			regions.append(Rect2(float(room.origin[0]),float(room.origin[1]),float(room.size[0]),float(room.size[1])))
+		regions.append_array(affected[floor_id].rects)
+		for owner: String in space._actor_index.candidates_in_regions(floor_id,regions):
+			for id: String in space._convoy_members.get(owner,[owner]):
+				if id<=after or found.has(id): continue
+				var actor: Dictionary = world.facts.actors[id]
+				if actor.location.kind=="floor" and int(actor.location.floor_id)==floor_id and _in_affected_area(world,order,actor,affected): found[id] = true
+	var result: Array[String] = []
+	result.assign(found.keys())
+	result.sort()
+	return result
+
+func _clinical_busy(world: WorldState, actor_id: String, view: Dictionary = {}) -> bool:
 	var staff: Dictionary = world.facts.staff.get(actor_id,{})
 	if staff.get("life_task",{}).get("phase","idle")!="idle": return true
-	var base_task: Dictionary = staff.get("base_task",{})
-	if base_task.get("phase","")=="working" and int(base_task.get("remaining_ticks",0))>0 and staff.get("on_shift",false) and not world.facts.moves.has(actor_id) and world.facts.facilities.has(base_task.get("facility_id","")):
-		var base: Dictionary = space.facility_layout(world,base_task.facility_id)
-		var operator_cell: Array = base.operator_cells[0] if not base.get("operator_cells",[]).is_empty() else base.patient_cell
-		if space.at(world,actor_id,int(base.floor_id),operator_cell): return true
-	for need: Dictionary in world.facts.get("waiting_life",{}).get("needs",{}).values():
-		if world.facts.visits[need.visit_id].actor_id==actor_id and need.phase=="using": return true
-	if HospitalClinicalDevelopment.safe_busy(world,actor_id): return true
-	for session: Dictionary in world.facts.sessions.values():
-		if actor_id in session.resources: return true
-	for stay: Dictionary in world.facts.ward_stays.values():
-		if world.facts.visits[stay.visit_id].actor_id==actor_id: return true
-		# Coverage and required nursing care remain medical duties between
-		# bedside sessions; evacuation must not take their staff out of service.
-		if stay.phase in ["reserved","transfer","recovery"] and actor_id in [stay.nurse_id]: return true
-	return false
+	if not view.has("actors"):
+		var busy: Dictionary = {}
+		for need: Dictionary in world.facts.waiting_life.needs.values():
+			if need.phase=="using": busy[world.facts.visits[need.visit_id].actor_id] = true
+		for session: Dictionary in world.facts.sessions.values():
+			for id: String in session.resources: busy[id] = true
+		for stay: Dictionary in world.facts.ward_stays.values():
+			busy[world.facts.visits[stay.visit_id].actor_id] = true
+			# Required nursing care remains a duty between bedside sessions.
+			if stay.phase in ["reserved","transfer","recovery"]: busy[stay.nurse_id] = true
+		view.actors = busy
+		view.development = HospitalClinicalDevelopment.busy_view(world)
+	return view.actors.has(actor_id) or HospitalClinicalDevelopment.safe_busy(world,actor_id,view.development)
 
 func _source_floor(world: WorldState, order: Dictionary) -> int:
 	for id: String in order.room_ids:
@@ -323,40 +388,57 @@ func _in_affected_area(world: WorldState, order: Dictionary, actor: Dictionary, 
 		if body.intersects(rect,false): return true
 	return false
 
-func _evacuation(world: WorldState, order: Dictionary, actor: Dictionary) -> Array:
+func _evacuation(world: WorldState, order: Dictionary, actor: Dictionary, affected: Dictionary = {}, view: Dictionary = {}) -> Array:
 	var floor_id: int = int(actor.location.floor_id)
 	var probe: Dictionary = actor.duplicate()
 	probe.location = actor.location.duplicate()
 	probe.posture = "standing"
-	var affected: Dictionary = _affected_view(world,order)
+	if affected.is_empty(): affected = _affected_view(world,order)
+	if not view.has("owned_columns"): view.owned_columns = {}
+	if not view.owned_columns.has(floor_id):
+		var rows: Dictionary = {}
+		for plot: Array in HospitalSpace.floor_plots(world,floor_id):
+			var column: int = int(plot[0])
+			var row: int = int(plot[1])
+			if column>=0 and column<3 and row>=0 and row<3: rows.get_or_add(row,{})[column] = true
+		var columns: Dictionary = {}
+		for row: int in rows:
+			var ordered: Array = rows[row].keys()
+			ordered.sort()
+			columns[row] = ordered
+		view.owned_columns[floor_id] = columns
 	for y: int in 96:
-		for x: int in 96:
-			var origin: Vector2i = Vector2i(x,y)
-			if not space.owned(world,floor_id,origin) or not space.static_reason(world,probe,floor_id,origin).is_empty(): continue
-			var point: Array = [x,y]
-			probe.location.cell = point
-			if _in_affected_area(world,order,probe,affected): continue
-			var rectangle: Rect2 = space.body_rectangle(probe)
-			if not space._dynamic_clear(world,actor.id,floor_id,rectangle) or not _movement_targets_clear(world,actor.id,floor_id,rectangle): continue
-			var inside: bool = false
-			for room: Dictionary in world.facts.rooms.values():
-				if int(room.floor_id)==floor_id and BuildGeometry.intersects_room(rectangle,room): inside = true
-			if inside: continue
-			var route: Dictionary = space.route_cost(world,actor.id,floor_id,point)
-			if route.ok and route.get("status","")!="contention": return point
+		for column: int in view.owned_columns[floor_id].get(y/32,[]):
+			for x: int in range(column*32,column*32+32):
+				var origin: Vector2i = Vector2i(x,y)
+				if not space.static_reason(world,probe,floor_id,origin).is_empty(): continue
+				var point: Array = [x,y]
+				probe.location.cell = point
+				if _in_affected_area(world,order,probe,affected): continue
+				var rectangle: Rect2 = space.body_rectangle(probe)
+				if not space._dynamic_clear(world,actor.id,floor_id,rectangle) or not _movement_targets_clear(world,actor.id,floor_id,rectangle,view): continue
+				if space.room_use.intersects_any_room(world,floor_id,rectangle): continue
+				var route: Dictionary = space.route_cost(world,actor.id,floor_id,point)
+				if route.ok and route.get("status","")!="contention": return point
 	return []
 
-func _movement_targets_clear(world: WorldState, actor_id: String, floor_id: int, rectangle: Rect2) -> bool:
-	for movement: Dictionary in world.facts.moves.values():
-		if int(movement.target_floor)!=floor_id: continue
-		var members: Array = movement.get("members",[]).duplicate()
-		if not movement.actor_id in members: members.append(movement.actor_id)
-		for id: String in members:
-			if id==actor_id: continue
-			var offset: Array = [0,0] if id==movement.actor_id else movement.get("offsets",{}).get(id,[0,0])
-			var origin: Vector2 = Vector2(float(movement.target_cell[0])+float(offset[0]),float(movement.target_cell[1])+float(offset[1]))
-			if rectangle.intersects(space._actor_rect(world.facts.actors[id],origin),false): return false
-	return true
+func _movement_targets_clear(world: WorldState, actor_id: String, floor_id: int, rectangle: Rect2, view: Dictionary = {}) -> bool:
+	if not view.has("targets"):
+		view.targets = BodyIndex.new()
+		for id: String in world.facts.moves: _sync_movement_target(world,id,view)
+	return not (view.targets as BodyIndex).intersects(floor_id,rectangle,actor_id)
+
+func _sync_movement_target(world: WorldState, actor_id: String, view: Dictionary) -> void:
+	if not view.has("targets") or not world.facts.moves.has(actor_id): return
+	var movement: Dictionary = world.facts.moves[actor_id]
+	var members: Array = movement.get("members",[])
+	_update_movement_target(world,movement,actor_id,view.targets)
+	for id: String in members:
+		if id!=actor_id: _update_movement_target(world,movement,id,view.targets)
+
+func _update_movement_target(world: WorldState, movement: Dictionary, actor_id: String, index: BodyIndex) -> void:
+	var origin: Vector2 = ConvoyTrail.point(movement.target_cell)
+	index.update(actor_id,int(movement.target_floor),space._actor_rect(world.facts.actors[actor_id],origin))
 
 func _final_geometry(previous: WorldState, candidate: WorldState, builder: BuildService, floors: Array, affected: Array) -> String:
 	for room_id: String in candidate.ids("rooms"):
@@ -441,6 +523,7 @@ func validate(world: WorldState) -> String:
 	for id: Variant in orders:
 		var order: Variant = orders[id]
 		if not order is Dictionary or order.get("id")!=id or not order.get("state") in ["preparing","applied","cancelled"] or not order.get("room_ids") is Array or not order.get("member_ids") is Array or not order.get("commands") is Array: return "改建安排身份或目标无效"
+		if order.has("upgrade_level") and (not order.upgrade_level is int or order.upgrade_level<1 or order.upgrade_level>2 or not order.commands.is_empty() or not order.room_ids.is_empty() or order.member_ids.size()!=1): return "升级准备的设备或目标等级无效"
 		if order.state!="preparing": continue
 		for member: Variant in order.member_ids:
 			if not member is String or members.has(member): return "同一成员存在重复改建安排"

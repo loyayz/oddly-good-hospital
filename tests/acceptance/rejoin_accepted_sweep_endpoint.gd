@@ -3,21 +3,22 @@ class ObserveMovement extends HospitalMovement:
  var target:Array=[]
  var evidence:Dictionary={}
  func _move_step(world:WorldState,actor:Dictionary,journey:Dictionary,segment:Dictionary)->HospitalMovement.MotionResult:
+  var previous:Vector2=ConvoyTrail.point(actor.location.cell)
   var result:HospitalMovement.MotionResult=super._move_step(world,actor,journey,segment)
-  if actor.id=="a_sweeper" and evidence.is_empty() and result.actual_motion!=Vector2.ZERO:
+  if actor.id=="a_sweeper" and evidence.is_empty() and ConvoyTrail.point(actor.location.cell)!=previous:
    var other:Dictionary=world.facts.actors.z_walker
    var endpoint:Rect2=space._actor_rect(other,ConvoyTrail.point(target))
-   var historical:BodyIndex.Record=_accepted_sweeps.get("a_sweeper")
-   var projection:Dictionary=space._dynamic_route_query(world,other,1,[],{})
-   var quote:Dictionary={"ok":_local_path_clear(world,other,[{"kind":"floor","floor_id":1,"cell":target}])}
+   var historical:BodyIndex.Record=space._actor_index._sweeps.get("a_sweeper")
+   var quote:Dictionary={"ok":_local_path_clear(world,other,ConvoyTrail.point(target))}
    quote.erase("static_proof")
+   var start:Vector2=ConvoyTrail.point(other.location.cell)
    var actual_step:HospitalMovement.MotionResult=super._move_step(world,other,world.facts.moves.z_walker,{"kind":"floor","floor_id":1,"cell":target})
-   evidence={"real_accepted_sweep":historical!=null,"projection_bbox_hits":projection.index.intersects(1,endpoint,""),"current_body_clear":not space._actor_index.intersects(1,endpoint,"z_walker",["z_walker"]),"stationary_endpoint_narrow_clear":not BodySweep.intersects(endpoint,endpoint,historical.sweep_from,historical.sweep_to),"quote":quote,"actual_walker_step":str(actual_step.actual_motion),"actual_walker_blocked":actual_step.blocked,"blockers":actual_step.blocker_actor_ids}
+   evidence={"real_accepted_sweep":historical!=null,"sweep_bounds_hit":historical.sweep_bounds.intersects(endpoint,false),"current_body_clear":not space._actor_index.intersects(1,endpoint,"z_walker",["z_walker"]),"stationary_endpoint_narrow_clear":not BodySweep.intersects(endpoint,endpoint,historical.sweep_from,historical.sweep_to),"quote":quote,"actual_walker_step":str(ConvoyTrail.point(other.location.cell)-start),"actual_walker_blocked":actual_step!=null and actual_step.blocked,"blockers":actual_step.blocker_actor_ids if actual_step!=null else []}
   return result
 func run(content:HospitalContent)->Dictionary:
  var helper:RefCounted=load("res://tests/acceptance/space.gd").new();helper.content=content
  var sim:HospitalSimulation=helper._fixture()
- helper._add_actor(sim,"a_sweeper","S49",[40,74]);helper._add_actor(sim,"z_walker","S49",[35,80])
+ helper._add_actor(sim,"a_sweeper","core:S49",[40,74]);helper._add_actor(sim,"z_walker","core:S49",[35,80])
  var a:Dictionary=sim.world.facts.actors.a_sweeper;var b:Dictionary=sim.world.facts.actors.z_walker
  var found:bool=false;var target:Array=[];var input:Dictionary={}
  for binding:Dictionary in content.catalog.treatment_bindings:
@@ -47,6 +48,6 @@ func run(content:HospitalContent)->Dictionary:
  sim.space.advance(sim.world)
  var evidence:Dictionary=observed.evidence
  var checks:bool=not evidence.is_empty()
- if checks:checks=evidence.real_accepted_sweep and evidence.projection_bbox_hits and evidence.current_body_clear and evidence.stationary_endpoint_narrow_clear and evidence.quote.get("ok",false) and not evidence.actual_walker_blocked and sim.space.at(sim.world,"z_walker",1,target)
+ if checks:checks=evidence.real_accepted_sweep and evidence.sweep_bounds_hit and evidence.current_body_clear and evidence.stationary_endpoint_narrow_clear and evidence.quote.get("ok",false) and not evidence.actual_walker_blocked and sim.space.at(sim.world,"z_walker",1,target)
  var result:Dictionary={"ok":r1.is_empty() and r2.is_empty() and checks and sim.world.validate(content).is_empty(),"requests":[r1,r2],"input":input,"evidence":evidence,"validation":sim.world.validate(content),"scope":"Real advance-produced accepted sweep; mid-phase instrumentation, real walker _move_step. No handcrafted sweep records. Current-body endpoint occupancy is checked separately from historical sweep bbox."}
  sim.dispose();return result

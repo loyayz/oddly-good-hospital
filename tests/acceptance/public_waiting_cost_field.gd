@@ -51,22 +51,16 @@ class OriginalAreas extends HospitalPublicAreas:
 func _field_fixture(cross_floor: bool, fractional: bool = false, unreachable: bool = false, multiple: bool = false) -> Dictionary:
 	var x: Dictionary = _public_query_fixture()
 	var cell: Array = [38.35,90.35] if fractional else [38,90]
-	x.world.facts.actors[ACTOR] = {"id":ACTOR,"name":ACTOR,"species_id":"S49","location":{"kind":"floor","floor_id":2 if cross_floor else 1,"cell":cell,"height_m":0.0},"facing":0.0,"posture":"standing"}
+	x.root = Vector2i(roundi(cell[0]),roundi(cell[1]))
 	if cross_floor:
-		var plots: Array = HospitalSpace.floor_plots(x.world,1).duplicate(true)
-		x.world.facts.floors.completed_top_floor = {}
-		for plot: Array in plots: x.world.facts.floors.completed_top_floor[HospitalSpace.plot_key(plot)] = 2
-		x.world.facts.floors.height_intervals = [{"first":1,"last":2,"height_m":float(_content.balance.floors.clear_height_m)}]
-		x.world.facts.floors.overrides["2"] = {"plots":plots,"blocked":[],"doors":[],"paths":[]}
-		x.world.facts.connectors["lift"] = {"id":"lift","definition_id":"VC02","first_floor":1,"last_floor":2,"cell":[58,84],"footprint":[4,4],"rotation":0,"anchor":[59,88],"repair_cell":[57,85],"floor_id":1,"phase":"idle","riders":[],"remaining_ticks":0,"condition":100.0,"failed":false,"pending_failure":false,"use_receipts":{},"paid_cost":3200,"used":false}
-		LiftController.ensure(x.world.facts.connectors.lift)
-		if multiple:
-			var second: Dictionary = x.world.facts.connectors.lift.duplicate(true)
-			second.id = "second_lift"
-			second.cell = [48,82]
-			second.anchor = [49,86]
-			second.repair_cell = [47,83]
-			x.world.facts.connectors["second_lift"] = second
+		for plot: Array in HospitalSpace.floor_plots(x.world,1):
+			x.world.facts.floors.get_or_add("completed_top_floor",{})[HospitalSpace.plot_key(plot)] = 2
+		HospitalSpace.materialize_layout(x.world,2)
+		x.world.touch()
+		x.lift_id = ""
+		x.lift_layout_error = _build_lifts(x,multiple)
+		x.query_fixture_checks.legal_lift_layout = x.lift_layout_error.is_empty()
+	x.world.facts.actors[ACTOR] = {"id":ACTOR,"name":ACTOR,"species_id":"core:S49","location":{"kind":"floor","floor_id":2 if cross_floor else 1,"cell":cell,"height_m":0.0},"facing":0.0,"posture":"standing"}
 	if unreachable:
 		# A complete real barrier leaves the actor's body and public seat domain
 		# legal, while all same-floor paths between them are disconnected.
@@ -77,8 +71,21 @@ func _field_fixture(cross_floor: bool, fractional: bool = false, unreachable: bo
 	x.original.navigation = OriginalTravel.FullSolver.new(x.original)
 	x.original.public_areas = OriginalAreas.new(x.original)
 	x.area = x.actual.public_areas.for_facility(x.world,"west_chair")
-	x.root = Vector2i(59,88) if cross_floor else Vector2i(roundi(cell[0]),roundi(cell[1]))
 	return x
+
+func _build_lifts(x: Dictionary, multiple: bool) -> String:
+	var connectors: HospitalConnectors = HospitalConnectors.new(_content,x.space)
+	for cell: Array in ([[44,81],[54,85]] if multiple else [[44,81]]):
+		var built: CommandResult = connectors.execute(x.world,"connector_build",{"definition_id":"core:VC03","floor_id":1,"cell":cell})
+		if not built.accepted: return built.reason
+		var id: String = built.changed_ids[0]
+		var extended: CommandResult = connectors.execute(x.world,"connector_extend",{"connection_id":id,"floor_id":2})
+		if not extended.accepted: return extended.reason
+		if x.lift_id.is_empty():
+			x.lift_id = id
+			var anchor: Array = x.world.facts.connectors[id].anchor
+			x.root = Vector2i(int(anchor[0]),int(anchor[1]))
+	return ""
 
 func _field_begin(x: Dictionary) -> void:
 	x.actual.begin_dynamic_route_query(x.world)
@@ -89,12 +96,10 @@ func _field_end(x: Dictionary) -> void:
 	x.original.end_route_query()
 
 func _field_dispose(x: Dictionary) -> void:
-	x.a.dispose()
 	x.p.waiting_life = null
 	x.p.environment = null
 	x.e.waiting_life = null
 	x.l.environment = null
-	x.l.visitors = null
 	x.c.recruitment = null
 	x.clear()
 
@@ -138,17 +143,23 @@ func _compare_wait(x: Dictionary, budget: int = HospitalTransit.MAX_TICK) -> Dic
 func _warm_case(cross_floor: bool, fractional: bool = false, unreachable: bool = false, multiple: bool = false) -> Dictionary:
 	var x: Dictionary = _field_fixture(cross_floor,fractional,unreachable,multiple)
 	var validation: String = _query_fixture_validation(x)
-	var checks: Dictionary = {"legal_input":validation.is_empty()}
+	if not validation.is_empty():
+		var failure: Dictionary = {"ok":false,"validation":validation,"lift_layout_error":x.get("lift_layout_error","")}
+		_field_dispose(x)
+		return failure
+	var checks: Dictionary = {"legal_input":true}
 	_field_begin(x)
 	var warm: Dictionary = _warm(x)
 	checks.explicit_preparation_and_real_quote_results = warm.ok
 	var bounds: Dictionary = x.actual.public_areas._entry_landings(x.world,ACTOR,1)
 	var borrow: Dictionary = x.actual.navigation.ready_waiting_cost_field(x.world,ACTOR,1,bounds)
+	if cross_floor:
+		checks.complete_landing_quotes = not bounds.unknown and bounds.landings.size()==(2 if multiple else 1)
 	checks.expected_single_or_multiple_connector_guard = borrow.get("ready",false)==(not multiple)
 	var comparison: Dictionary = _compare_wait(x)
 	checks.whole_waiting_point_and_world_equal = comparison.ok
 	if multiple:
-		checks.multiple_connections_keep_complete_queries = comparison.warm_field_reads==0 and comparison.actual_complete_quote_calls>0
+		checks.multiple_connections_keep_complete_queries = not comparison.actual.is_empty() and comparison.warm_field_reads==0 and comparison.actual_complete_quote_calls>bounds.landings.size()
 	else:
 		checks.warm_loop_removes_complete_point_query_calls = comparison.warm_field_reads>0 and comparison.actual_complete_quote_calls<comparison.reference_complete_quote_calls
 		checks.borrow_contains_only_array_and_scalars = borrow.get("distances") is PackedInt32Array and borrow.get("prefix_ticks") is int and borrow.get("speed") is float and borrow.values().all(func(value: Variant)->bool:return value is PackedInt32Array or value is bool or value is int or value is float or value is String)
@@ -158,7 +169,7 @@ func _warm_case(cross_floor: bool, fractional: bool = false, unreachable: bool =
 			checks.exact_budget_and_stable_tie_preserved = exact.ok and exact.actual==comparison.actual and below.ok and below.actual.is_empty()
 		else:
 			checks.disconnected_area_is_still_unreachable = unreachable and comparison.actual.is_empty()
-	if cross_floor and not multiple:
+	if cross_floor and not multiple and checks.complete_landing_quotes:
 		var unknown: Dictionary = bounds.duplicate(true)
 		unknown.unknown = true
 		checks.unknown_landing_prefix_keeps_full_fallback = x.actual.navigation.ready_waiting_cost_field(x.world,ACTOR,1,unknown).is_empty()
@@ -174,6 +185,9 @@ func _warm_case(cross_floor: bool, fractional: bool = false, unreachable: bool =
 	x.actual._navigation._trim(0,x.actual.query_counts)
 	x.original._navigation._trim(0,x.original.query_counts)
 	checks.real_trim_removes_ready_field = x.actual._navigation.ready_structural_field(x.actual,x.world,1,x.world.facts.actors[ACTOR],x.root).is_empty() and x.actual._navigation._entries.is_empty() and int(x.actual.query_counts.get("cache_query_clears",0))>query_clears
+	# A new query also discards the previous scope's quoted landing results.
+	_field_end(x)
+	_field_begin(x)
 	var after_trim: Dictionary = _compare_wait(x)
 	checks.after_trim_uses_real_route_queries = after_trim.ok and after_trim.actual_complete_quote_calls+after_trim.actual_floor_leg_quote_calls>0
 	# Trimming removes the original field. Real quotes cannot rebuild it.
@@ -231,11 +245,46 @@ func _source_stub_failure() -> Dictionary:
 	_field_dispose(x)
 	return result
 
+func _bed_approach_cases() -> Dictionary:
+	var x: Dictionary = _field_fixture(true)
+	var world: WorldState = x.world
+	var space: HospitalSpace = x.actual
+	var actor: Dictionary = world.facts.actors[ACTOR]
+	actor.location.floor_id = 1
+	var target: Array = [38,90]
+	# Both sides of the barrier are owned floor. Only the north side has a lift.
+	for column: int in range(32,64): world.facts.floors.overrides["1"].blocked.append([column,92])
+	world.touch()
+	var checks: Dictionary = {}
+	checks.first = space.navigation.patient_reaches_bed(world,ACTOR,2,target)
+	var searches: int = int(space.query_counts.get("transport_requests",0))
+	actor.location.cell = [39.25,90]
+	checks.moved = space.navigation.patient_reaches_bed(world,ACTOR,2,target) and searches==int(space.query_counts.get("transport_requests",0))
+	actor.location.cell = [38,94]
+	checks.isolated = not space.navigation.patient_reaches_bed(world,ACTOR,2,target) and not x.original.travel_quote(world,ACTOR,2,target).ok
+	actor.location.cell = [38,90]
+	actor.facing = PI*0.5
+	searches = int(space.query_counts.get("transport_requests",0))
+	checks.rotation = space.navigation.patient_reaches_bed(world,ACTOR,2,target) and int(space.query_counts.get("transport_requests",0))>searches
+	world.facts.connectors[x.lift_id].failed = true
+	world.fact_record_changed("connectors",x.lift_id)
+	checks.failed_lift = not space.navigation.patient_reaches_bed(world,ACTOR,2,target)
+	world.facts.connectors[x.lift_id].failed = false
+	world.fact_record_changed("connectors",x.lift_id)
+	checks.repaired = space.navigation.patient_reaches_bed(world,ACTOR,2,target)
+	world.facts.floors.overrides["2"].blocked.append(target.duplicate())
+	world.touch()
+	checks.blocked_bed = not space.navigation.patient_reaches_bed(world,ACTOR,2,target)
+	checks.other_bed = space.navigation.patient_reaches_bed(world,ACTOR,2,[41,90])
+	_field_dispose(x)
+	return {"ok":not false in checks.values(),"checks":checks}
+
 func run_case(suite: RefCounted) -> Dictionary:
 	_content = suite.content
 	var cases: Array = [_warm_case(false),_warm_case(false,true),_warm_case(false,false,true),_warm_case(true),_warm_case(true,true),_warm_case(true,false,false,true)]
 	var lifecycle: Dictionary = _unprepared_and_changed()
 	var stub: Dictionary = _source_stub_failure()
+	cases.append(_bed_approach_cases())
 	var ok: bool = lifecycle.ok and stub.ok
 	for row: Dictionary in cases: ok = ok and row.ok
 	return {"ok":ok,"cases":cases,"warmup_source_and_geometry_lifetime":lifecycle,"fractional_source_failure":stub,"scope":"A resident structural field replaces only the task's repeated candidate time projection; actual safe_wait, complete current facility-domain order and immutable facts remain compared with complete-query controls."}

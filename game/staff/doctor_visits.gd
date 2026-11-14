@@ -12,10 +12,10 @@ func _init(database: HospitalContent, geometry: HospitalSpace, owner: RefCounted
 # One saved daily decision, with clinical history as the relationship source.
 # The social task never acquires a bed, nurse, clinical job or discharge gate.
 func consider(world: WorldState, staff_id: String) -> void:
-	if not _available(world,staff_id): return
 	var staff: Dictionary=world.facts.staff[staff_id]
 	var day: int=world.sim_tick/WorldState.TICKS_PER_DAY
 	if int(staff.social_visit_day)==day or world.sim_tick%ceili(float(content.balance.doctor_visits.scan_seconds)/WorldState.TICK_SECONDS)!=0: return
+	if not _available(world,staff_id): return
 	var candidates: Array=[]
 	for stay_id: String in world.ids("ward_stays"):
 		var stay: Dictionary=world.facts.ward_stays[stay_id]
@@ -35,7 +35,7 @@ func consider(world: WorldState, staff_id: String) -> void:
 	if point.is_empty(): return
 	var owner: RefCounted=_wellbeing.get_ref()
 	owner._begin(world,staff_id,"doctor_visit")
-	staff.life_task.merge({"phase":"visit_travel","stay_id":choice.stay_id,"visit_id":choice.visit_id,"floor_id":point.floor_id,"cell":point.cell,"public_purpose":"doctor_visit","remaining_ticks":ceili(float(content.balance.doctor_visits.interaction_seconds)/WorldState.TICK_SECONDS)},true)
+	staff.life_task.merge({"phase":"visit_travel","stay_id":choice.stay_id,"visit_id":choice.visit_id,"floor_id":point.floor_id,"cell":point.cell,"remaining_ticks":ceili(float(content.balance.doctor_visits.interaction_seconds)/WorldState.TICK_SECONDS)},true)
 	staff.life_reason="空闲时前往探望原患者"
 	dispatch(world,staff_id)
 
@@ -103,4 +103,5 @@ func _stop(world: WorldState, staff_id: String) -> void:
 	if not _wellbeing.get_ref()._cancel_life_move(world,staff_id,staff.life_task): return
 	staff.life_task={"phase":"idle"}
 	staff.block_new_work=bool(staff.rest_obligation) or int(staff.sleep_remaining_ticks)>0
+	world.fact_record_changed("staff_availability",staff_id)
 	staff.life_reason="探望结束，继续按当前班表活动"

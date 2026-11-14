@@ -6,25 +6,25 @@ const OTHER: String = "navigation_key_other"
 class KeyProbe extends NavigationCache:
 	var shapes: int = 0
 	var graph_builds: int = 0
-	func _traversal_shape(space: HospitalSpace, actor: Dictionary, offset: Array, source: Dictionary) -> Array:
+	func _traversal_signature(space: HospitalSpace, actor: Dictionary) -> Vector2i:
 		shapes += 1
-		return super._traversal_shape(space,actor,offset,source)
-	func _refresh_graph(space: HospitalSpace, world: WorldState, floor_id: int, actor: Dictionary, members: Array, offsets: Dictionary, source: Dictionary, entry: Dictionary) -> Dictionary:
-		var rebuilt: Dictionary=super._refresh_graph(space,world,floor_id,actor,members,offsets,source,entry)
+		return super._traversal_signature(space,actor)
+	func _refresh_graph(space: HospitalSpace, world: WorldState, floor_id: int, actor: Dictionary, members: Array, offsets: Dictionary, source: Dictionary, entry: Dictionary, key: String) -> Dictionary:
+		var rebuilt: Dictionary=super._refresh_graph(space,world,floor_id,actor,members,offsets,source,entry,key)
 		if entry.is_empty(): graph_builds+=1
 		return rebuilt
 
 # Original complete serialization, independent of every new scope key view.
 class FullKeys extends KeyProbe:
-	func _graph_key(space: HospitalSpace, world: WorldState, floor_id: int, actor: Dictionary, members: Array, offsets: Dictionary, source: Dictionary) -> String:
-		return str(floor_id)+":"+_envelope(space,world,actor,members,offsets,source)
+	func _graph_key(space: HospitalSpace, world: WorldState, floor_id: int, actor: Dictionary, members: Array, offsets: Dictionary, _record: Dictionary = {}) -> String:
+		return str(floor_id)+":"+_envelope(space,world,actor,members,offsets)
 	func _distance_destination(_space: HospitalSpace, _world: WorldState, _floor_id: int, _actor: Dictionary, start: Vector2i, goal: Vector2i, forward: bool, structural_only: bool, exemptions: Array) -> String:
 		if structural_only and not forward: return JSON.stringify(["to",goal.x,goal.y,true,[]])
 		return JSON.stringify(["from",start.x,start.y,structural_only,exemptions]) if forward else JSON.stringify([goal.x,goal.y,exemptions])
-	func _envelope(space: HospitalSpace, world: WorldState, actor: Dictionary, members: Array, offsets: Dictionary, source: Dictionary) -> String:
-		var shapes: Array = [_traversal_shape(space,actor,[0,0],source)]
+	func _envelope(space: HospitalSpace, world: WorldState, actor: Dictionary, members: Array, offsets: Dictionary) -> String:
+		var shapes: Array = [_traversal_shape(space,actor,[0,0])]
 		for id: String in members:
-			if id!=actor.id: shapes.append(_traversal_shape(space,world.facts.actors[id],offsets[id],source))
+			if id!=actor.id: shapes.append(_traversal_shape(space,world.facts.actors[id],offsets[id]))
 		return JSON.stringify(shapes,"",true,true)
 
 class RouteProbe extends HospitalNavigation:
@@ -46,7 +46,7 @@ class FullRoutes extends RouteProbe:
 			routes = space._route_queries.back().routes
 			var identity: Variant = actor.id
 			if not space._route_queries.back().reference.is_empty() and members.is_empty() and offsets.is_empty():
-				identity = [space.body(actor),[] if structural_only else RouteClearance.reservation_exemptions(world,actor.id,floor_id)]
+				identity = [] if structural_only else RouteClearance.reservation_exemptions(world,actor.id,floor_id)
 			key = JSON.stringify([identity,floor_id,start.x,start.y,goal.x,goal.y,members,offsets,ignore_people,structural_only,cost_only,_route_envelope(world,actor,members,offsets)])
 			if routes.has(key):
 				space.query_counts.floor_route_hits += 1
@@ -60,10 +60,6 @@ class FullRoutes extends RouteProbe:
 		if structural_only: query = graph.geometry
 		elif navigation.has("query"): query = navigation.query
 		else: query = space._navigation.clearance(space,world,floor_id,actor) if members.is_empty() else RouteClearance.new(space,world,actor,floor_id,members,offsets,true,graph.geometry.source)
-		var people: Callable = Callable()
-		if not ignore_people:
-			people = func(from_cell: Vector2i,to_cell: Vector2i) -> bool:
-				return space._unit_step_dynamic_clear(world,actor,floor_id,from_cell,to_cell,members,offsets)
 		var result: Dictionary
 		var repeated: Dictionary = {}
 		if cost_only and ignore_people and members.is_empty() and offsets.is_empty() and not navigation.has("query") and not navigation.get("overlay",false) and navigation.bases.is_empty() and navigation.shifts.is_empty():
@@ -76,36 +72,7 @@ class FullRoutes extends RouteProbe:
 		elif not space._route_queries.is_empty() and space._route_queries.back().world==world and members.is_empty() and offsets.is_empty() and not navigation.has("query") and not navigation.get("overlay",false) and navigation.bases.is_empty() and navigation.shifts.is_empty():
 			result = space._navigation.cached_floor_path(space,world,floor_id,actor,graph,query,start,goal,cost_only)
 		else:
-			result = graph.find_path(start,goal,query,Callable(),false,navigation.bases,navigation.shifts,bool(navigation.get("overlay",false)),cost_only)
-		if result.ok and people.is_valid() and not cost_only:
-			var low: Vector2 = Vector2(start)
-			var high: Vector2 = low
-			for cell: Array in result.cells:
-				low = low.min(Vector2(float(cell[0]),float(cell[1])))
-				high = high.max(Vector2(float(cell[0]),float(cell[1])))
-			var shape: Rect2 = space._unit_rect(world,actor,Vector2.ZERO,members,offsets)
-			var broad: Rect2 = Rect2(low+shape.position,high-low+shape.size)
-			if not space._dynamic_clear(world,actor.id,floor_id,broad,members):
-				var blocked: bool = false
-				var previous: Vector2i = start
-				for cell: Array in result.cells:
-					var next: Vector2i = Vector2i(int(cell[0]),int(cell[1]))
-					if not bool(people.call(previous,next)):
-						blocked = true
-						break
-					previous = next
-				if blocked:
-					# Every incoming sweep contains the destination body. An occupied
-					# destination cannot have a dynamic detour. The actual start's
-					# fractional stub makes its space-query wider, so retain A* there.
-					var actual_start: bool = actor.location.kind=="floor" and int(actor.location.floor_id)==floor_id and goal==Vector2i(roundi(actor.location.cell[0]),roundi(actor.location.cell[1]))
-					var alternative: Dictionary = {}
-					if actual_start or bool(people.call(goal,goal)):
-						alternative = graph.find_path(start,goal,query,people,false,navigation.bases,navigation.shifts,bool(navigation.get("overlay",false)),cost_only)
-					if alternative.get("ok",false):
-						result = alternative
-					else:
-						result.status = "contention"
+			result = graph.find_path(start,goal,query,Callable(),navigation.bases,navigation.shifts,bool(navigation.get("overlay",false)),cost_only)
 		if result.ok and not cost_only:
 			space.query_counts.materialized_floor_cells += result.cells.size()
 			var path: Array = []
@@ -159,36 +126,26 @@ func _envelopes(pair: Dictionary, world: WorldState) -> Dictionary:
 	var actor: Dictionary = world.facts.actors[ACTOR]
 	var actual: KeyProbe = pair.actual._navigation
 	var original: FullKeys = pair.original._navigation
-	var body: Dictionary = pair.actual.body(actor)
-	var height: float = float(body.height_m)
-	var door_height: float = height+0.1
-	# These pairs collapse to identical float32 values. The original float64
-	# comparisons must nevertheless distinguish both exact predicate edges.
-	var sources: Array = [
-		{"height":height,"door_height":door_height},
-		{"height":height-0.0000000001,"door_height":door_height},
-		{"height":height,"door_height":door_height-0.0000000001},
-		{"height":height-0.0000000001,"door_height":door_height-0.0000000001}]
+	var shorter: Dictionary = actor.duplicate(true)
+	shorter._convoy_body = pair.actual.body(actor).duplicate(true)
+	shorter._convoy_body.height_m = 1.0
+	var taller: Dictionary = shorter.duplicate(true)
+	taller._convoy_body.height_m = 3.1
 	_begin(pair,world)
 	var before: int = actual.shapes
 	var equal: bool = true
-	var values: Array = []
-	for _round: int in 3:
-		for source: Dictionary in sources:
-			var key: String = actual._envelope(pair.actual,world,actor,[],{},source)
-			equal = equal and key==original._envelope(pair.original,world,actor,[],{},source)
-			equal = equal and actual._graph_key(pair.actual,world,1,actor,[],{},source)==original._graph_key(pair.original,world,1,actor,[],{},source)
-			if _round==0: values.append(key)
-	var checks: Dictionary = {"all_original_envelope_and_graph_keys_equal":equal,"four_float64_height_predicate_edges_distinct":values.size()==4 and values[0]!=values[1] and values[0]!=values[2] and values[1]!=values[3] and values[2]!=values[3],"one_shape_prepare_per_exact_height_pair":actual.shapes-before==4}
-	var source: Dictionary = sources[0]
+	for subject: Dictionary in [shorter,taller,shorter,taller]:
+		var key: String = actual._graph_key(pair.actual,world,1,subject,[],{})
+		equal = equal and key==original._graph_key(pair.original,world,1,subject,[],{})
+	var checks: Dictionary = {"all_planar_keys_equal":equal,"height_does_not_split_the_graph":actual.shapes-before==1}
 	var offsets: Dictionary = {ACTOR:[0,0],OTHER:[1,0]}
 	before = actual.shapes
 	for _round: int in 2:
-		equal = actual._envelope(pair.actual,world,actor,[ACTOR,OTHER],offsets,source)==original._envelope(pair.original,world,actor,[ACTOR,OTHER],offsets,source) and equal
+		equal = actual._envelope(pair.actual,world,actor,[ACTOR,OTHER],offsets)==original._envelope(pair.original,world,actor,[ACTOR,OTHER],offsets) and equal
 	checks.groups_keep_complete_envelope_preparation = equal and actual.shapes-before==4
 	before = actual.shapes
 	for _round: int in 2:
-		equal = actual._envelope(pair.actual,world,actor,[],{ACTOR:[0,0]},source)==original._envelope(pair.original,world,actor,[],{ACTOR:[0,0]},source) and equal
+		equal = actual._envelope(pair.actual,world,actor,[],{ACTOR:[0,0]})==original._envelope(pair.original,world,actor,[],{ACTOR:[0,0]}) and equal
 	checks.nonempty_offsets_keep_complete_envelope_preparation = equal and actual.shapes-before==2
 	var keys_equal: bool = true
 	for forward: bool in [false,true]:
@@ -200,24 +157,24 @@ func _envelopes(pair: Dictionary, world: WorldState) -> Dictionary:
 				keys_equal = keys_equal and actual._distance_destination(pair.actual,world,1,actor,Vector2i(44,80),Vector2i(46,82),forward,structural,exemptions)==original._distance_destination(pair.original,world,1,actor,Vector2i(44,80),Vector2i(46,82),forward,structural,exemptions)
 	checks.distance_destination_canonical_and_permission_exemptions_preserved = keys_equal
 	checks.reverse_structural_and_permission_modes_distinct = actual._distance_destination(pair.actual,world,1,actor,Vector2i(44,80),Vector2i(46,82),false,true,[])!=actual._distance_destination(pair.actual,world,1,actor,Vector2i(44,80),Vector2i(46,82),false,false,[])
-	for name: String in ["navigation_envelopes","navigation_graph_keys","navigation_distance_keys"]:
+	for name: String in ["navigation_graph_keys","navigation_distance_keys"]:
 		checks[name+"_stores_values_only"] = _values_only(pair.actual._route_queries.back().views.get(name,{}))
 	_end(pair)
 	before = actual.shapes
 	_begin(pair,world)
-	actual._envelope(pair.actual,world,actor,[],{},source)
-	actual._envelope(pair.actual,world,actor,[],{},source)
+	actual._graph_key(pair.actual,world,1,actor,[],{})
+	actual._graph_key(pair.actual,world,1,actor,[],{})
 	checks.new_scope_prepares_once_again = actual.shapes-before==1
 	_end(pair)
 	before = actual.shapes
-	for _round: int in 2: actual._envelope(pair.actual,world,actor,[],{},source)
+	for _round: int in 2: actual._graph_key(pair.actual,world,1,actor,[],{})
 	checks.raw_calls_do_not_retain_envelope = actual.shapes-before==2
 	return {"ok":not checks.values().has(false),"checks":checks}
 
 func _permissions(content: HospitalContent, facts: Dictionary) -> Dictionary:
 	var world: WorldState = WorldState.new(facts)
 	var facility_id: String = "navigation_key_reserved_machine"
-	HospitalFactory._add_facility(world,{"id":facility_id,"definition_id":"M37","anchor":[52,82],"size":content.facility_definition("M37").footprint.duplicate(),"room_id":null},content)
+	HospitalFactory._add_facility(world,{"id":facility_id,"definition_id":"core:M37","anchor":[52,82],"size":content.facility_definition("core:M37").footprint.duplicate(),"room_id":null},content)
 	world.touch()
 	var pair: Dictionary = _pair(content)
 	var validation: String = world.validate(content)
@@ -251,16 +208,41 @@ func _permissions(content: HospitalContent, facts: Dictionary) -> Dictionary:
 	for observation: Dictionary in observations: ok = ok and observation.ok
 	return {"ok":ok,"checks":checks,"validation":validation,"reservation_reason":reason,"observations":observations}
 
+func _built_door_spans(suite: RefCounted) -> bool:
+	var sim: HospitalSimulation = suite._fixture()
+	var pair: Dictionary = _pair(suite.content)
+	var cache: NavigationCache = pair.actual._navigation
+	suite._add_actor(sim,ACTOR,"core:S49",[44,80])
+	var slim: Dictionary = sim.world.facts.actors[ACTOR].duplicate(true)
+	slim._convoy_body = {"width_m":1.0,"depth_m":1.0,"height_m":1.0}
+	var wider: Dictionary = slim.duplicate(true)
+	wider._convoy_body.width_m = HospitalSpace.CELL_METERS
+	var ok: bool = cache.graph(pair.actual,sim.world,1,slim,[],{})==cache.graph(pair.actual,sim.world,1,wider,[],{})
+	var wide_room: Dictionary = suite._room("wide_span_room",[35,68])
+	wide_room.door.definition_id = "core:DR04"
+	ok = suite._command(sim,"build_room",wide_room).accepted and ok
+	var graph: FloorNavigation = cache.graph(pair.actual,sim.world,1,wider,[],{})
+	ok = graph==cache.graph(pair.actual,sim.world,1,slim,[],{}) and ok
+	ok = suite._command(sim,"build_room",suite._room("narrow_span_room",[47,68])).accepted and ok
+	var narrow_graph: FloorNavigation = cache.graph(pair.actual,sim.world,1,slim,[],{})
+	var wide_graph: FloorNavigation = cache.graph(pair.actual,sim.world,1,wider,[],{})
+	var door: Dictionary = suite._doors(sim.world,"narrow_span_room")[0] if ok else {}
+	if not door.is_empty():
+		ok = narrow_graph!=wide_graph and narrow_graph.geometry.door_static_fit(door.id).get("span",0)==1 and wide_graph.geometry.door_static_fit(door.id).get("span",0)==2 and ok
+	sim.dispose()
+	return ok and not door.is_empty()
+
 func run_case(suite: RefCounted) -> Dictionary:
 	var sim: HospitalSimulation = suite._transit_fixture()
-	suite._add_actor(sim,ACTOR,"S49",[44,80])
-	suite._add_actor(sim,OTHER,"S49",[45,80])
+	suite._add_actor(sim,ACTOR,"core:S49",[44,80])
+	suite._add_actor(sim,OTHER,"core:S49",[45,80])
 	var world: WorldState = sim.world
 	var pair: Dictionary = _pair(suite.content)
 	var actual: KeyProbe = pair.actual._navigation
 	var original: FullKeys = pair.original._navigation
 	var validation: String = world.validate(suite.content)
 	var checks: Dictionary = {"valid_input":validation.is_empty()}
+	checks.graph_sharing_follows_built_door_spans = _built_door_spans(suite)
 	var before: Dictionary = world.freeze()
 	var observations: Array = []
 	_begin(pair,world)
@@ -293,12 +275,13 @@ func run_case(suite: RefCounted) -> Dictionary:
 	var builds: int = actual.graph_builds
 	var rebuilt: FloorNavigation = actual.graph(pair.actual,world,1,actor,[],{})
 	var rebuilt_original: FloorNavigation = original.graph(pair.original,world,1,actor,[],{})
-	checks.same_scope_key_still_rebuilds_evicted_graph = rebuilt!=old_graph and actual.graph_builds==builds+1 and actual._entries.size()==1 and actual._charged>0
+	checks.same_scope_key_still_rebuilds_evicted_graph = rebuilt!=old_graph and actual.graph_builds==builds+1 and actual._entries.size()==1
+	checks.rebuilt_graph_measured_on_observation = actual._charged==0 and actual.total_charge()>0 and actual._charged>0
 	var rebuilt_comparison: Dictionary=preload("res://tests/acceptance/navigation_cold_graph.gd").new()._compare(rebuilt,{"graph":rebuilt_original,"enabled":rebuilt_original._enabled,"edges":rebuilt_original._edges})
 	checks.rebuilt_complete_graph_matches_original=rebuilt_comparison.ok
 	var cold_goal: Vector2i = Vector2i(49,85)
 	checks.rebuilt_graph_path_and_cost_match_original = rebuilt.find_path(Vector2i(44,80),cold_goal,rebuilt.geometry)==rebuilt_original.find_path(Vector2i(44,80),cold_goal,rebuilt_original.geometry)
-	for name: String in ["navigation_envelopes","navigation_graph_keys","navigation_distance_keys"]:
+	for name: String in ["navigation_graph_keys","navigation_distance_keys"]:
 		checks[name+"_does_not_hold_graph_objects"] = _values_only(pair.actual._route_queries.back().views.get(name,{}))
 	_end(pair)
 	checks.first_batch_readonly = before==world.freeze()

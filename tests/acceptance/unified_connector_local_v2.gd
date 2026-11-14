@@ -7,7 +7,7 @@ func run(content:HospitalContent)->Dictionary:
  return {"ok":ok,"cases":rows,"scope":"Ownership cases are direct local-selection calls; route/boarding cases use actual movement ticks."}
 func _ownership(suite:RefCounted)->Dictionary:
  var sim:HospitalSimulation=suite._transit_fixture()
- suite._add_actor(sim,"actor","S49",[44,80])
+ suite._add_actor(sim,"actor","core:S49",[44,80])
  var actor:Dictionary=sim.world.facts.actors.actor
  var floor_point:Dictionary={"kind":"floor","floor_id":1,"cell":[46,80]}
  var variants:Dictionary={"empty":{"path":[],"cursor":0},"pending":{"path":[floor_point],"cursor":0,"route_pending":true},"support_exit":{"path":[{"kind":"support_exit","floor_id":1,"cell":[46,80]}],"cursor":0},"other_floor":{"path":[{"kind":"floor","floor_id":2,"cell":[46,80]}],"cursor":0},"exhausted":{"path":[floor_point],"cursor":1}}
@@ -21,7 +21,7 @@ func _ownership(suite:RefCounted)->Dictionary:
  sim.dispose();return {"case":"nonfloor_ownership_entry","ok":all_ok,"rows":rows}
 func _future_connector(suite:RefCounted)->Dictionary:
  var sim:HospitalSimulation=suite._transit_fixture()
- suite._add_actor(sim,"actor","S49",[44,80])
+ suite._add_actor(sim,"actor","core:S49",[44,80])
  var request:String=sim.space.request_move(sim.world,"actor",2,[46,84])
  suite._movement_tick(sim)
  var move:Dictionary=sim.world.facts.moves.get("actor",{})
@@ -51,9 +51,9 @@ func _unavailable(suite:RefCounted)->Dictionary:
  var id:String=suite._connection(sim)
  # Explicit legal failed-elevator input, before a movement request is made.
  sim.world.facts.connectors[id].failed=true;sim.world.touch()
- suite._add_actor(sim,"actor","S49",[32,78])
+ suite._add_actor(sim,"actor","core:S49",[32,78])
  var initial_validation:String=sim.world.validate(suite.content)
- var quote:Dictionary=HospitalTransit.quote(sim.space,sim.world,sim.world.facts.connectors[id],"actor",1,2,0)
+ var allowed:bool=sim.space.navigation._can_ride(sim.world.facts.connectors[id],1,2)
  var request:String=sim.space.request_move(sim.world,"actor",2,[44,84])
  var initial:Dictionary=sim.world.facts.moves.get("actor",{}).duplicate(true)
  var sequence:int=int(initial.get("request_sequence",-1));var original:Dictionary=sim.world.facts.actors.actor.location.duplicate(true)
@@ -68,5 +68,5 @@ func _unavailable(suite:RefCounted)->Dictionary:
   if not validation.is_empty():errors.append(validation)
  var no_spin:bool=int(sim.space.query_counts.route_dispatches)-start_dispatch<=1
  var restored:Dictionary=load("res://tests/acceptance/unified_local_behavior.gd").new()._restore_boundary(suite,sim,"actor",["actor"])
- var result:Dictionary={"case":"failed_lift_no_upward_travel","ok":initial_validation.is_empty() and not quote.get("ok",false) and stable and safe and no_spin and errors.is_empty() and restored.get("ok",false),"request":request,"initial_validation":initial_validation,"quote":quote,"stable":stable,"no_movement":safe,"no_per_tick_dispatch":no_spin,"restore":restored,"errors":errors}
+ var result:Dictionary={"case":"failed_lift_no_upward_travel","ok":initial_validation.is_empty() and not allowed and stable and safe and no_spin and errors.is_empty() and restored.get("ok",false),"request":request,"initial_validation":initial_validation,"upward_allowed":allowed,"stable":stable,"no_movement":safe,"no_per_tick_dispatch":no_spin,"restore":restored,"errors":errors}
  sim.dispose();return result

@@ -6,12 +6,12 @@ const OTHER: String = "permission_other"
 const PEER: String = "permission_peer"
 
 func run_case(sim: HospitalSimulation, content: HospitalContent) -> Dictionary:
-	var built: CommandResult = sim.apply(GameCommand.new("permissions_second",sim.world.hospital_id,sim.world.revision,"build_facility",BusinessPayload.new({"id":"permissions_second","definition_id":"M37","floor_id":1,"cell":[46,76]})))
+	var built: CommandResult = sim.apply(GameCommand.new("permissions_second",sim.world.hospital_id,sim.world.revision,"build_facility",BusinessPayload.new({"id":"permissions_second","definition_id":"core:M37","floor_id":1,"cell":[46,76]})))
 	if not built.accepted: return {"ok":false,"build":built.to_record()}
 	var reserved: String = sim.space.reserve_facility(sim.world,"permissions_second",OTHER,OTHER)
 	if not reserved.is_empty(): return {"ok":false,"reservation":reserved}
 	var world: WorldState = WorldState.new(sim.world.freeze())
-	world.facts.actors[PEER].species_id = "S53"
+	world.facts.actors[PEER].species_id = "core:S53"
 	world.touch()
 	var validation: String = world.validate(content)
 	var space: HospitalSpace = HospitalSpace.new(content)
@@ -125,6 +125,7 @@ func _point_checks(source: Dictionary, content: HospitalContent) -> Dictionary:
 				for direction: Vector2i in [Vector2i.LEFT,Vector2i.RIGHT,Vector2i.UP,Vector2i.DOWN]:
 					if independent.reason(target+direction).is_empty(): free_neighbours += 1
 				identities_equal = identities_equal and space.movement._narrow(world,subject,target,courtesy)==(free_neighbours<=2)
+				identities_equal = identities_equal and space.static_reason(world,subject,1,target)==expected
 				identities_equal = identities_equal and space.static_reason(world,subject,1,target,members,offsets)==expected
 				space.begin_route_query(world)
 				identities_equal = identities_equal and space.static_reason(world,subject,1,target,members,offsets)==expected
@@ -152,7 +153,7 @@ func _point_checks(source: Dictionary, content: HospitalContent) -> Dictionary:
 	patient_region[0] -= 1
 	var boundary: Vector2i = Vector2i(63,86)
 	var other_world: WorldState = WorldState.new(source.duplicate(true))
-	other_world.facts.actors[PEER].species_id = "S53"
+	other_world.facts.actors[PEER].species_id = "core:S53"
 	other_world.facts.floors.overrides["1"].blocked.append([40,90])
 	other_world.touch()
 	var other_actor: Dictionary = other_world.facts.actors[PEER]
@@ -236,21 +237,27 @@ func _actor_scope(source: Dictionary, content: HospitalContent) -> Dictionary:
 	var isolated: bool = space._actor_index._records[PEER]!=outside and _bodies_cold_equal(space,private_world,content)
 	space.end_route_query()
 	space._ensure_actor_index(world)
-	var forced_before: BodyIndex.Record = space._actor_index._records[PEER]
-	space.begin_dynamic_route_query(world,true)
-	var forced: bool = space._actor_index._records[PEER]!=forced_before and _bodies_cold_equal(space,world,content)
+	var forced_visits: int = int(space.query_counts.actor_index_actor_visits)
+	var forced_builds: int = int(space.query_counts.actor_index_builds)
+	space._indexed_revision = -1
+	space.begin_dynamic_route_query(world)
+	var forced: bool = int(space.query_counts.actor_index_actor_visits)-forced_visits==world.facts.actors.size() and int(space.query_counts.actor_index_builds)==forced_builds+1 and _bodies_cold_equal(space,world,content)
 	space.end_route_query()
 	space.end_route_query()
 	# Explicit refresh remains a force operation even below a dynamic parent.
-	space.begin_dynamic_route_query(world,true)
-	var dynamic_before: BodyIndex.Record = space._actor_index._records[PEER]
-	space.begin_dynamic_route_query(world,true)
-	var dynamic_forced: bool = space.in_dynamic_route_query(world) and space._actor_index._records[PEER]!=dynamic_before and _bodies_cold_equal(space,world,content)
+	space._indexed_revision = -1
+	space.begin_dynamic_route_query(world)
+	var dynamic_visits: int = int(space.query_counts.actor_index_actor_visits)
+	var dynamic_builds: int = int(space.query_counts.actor_index_builds)
+	space._indexed_revision = -1
+	space.begin_dynamic_route_query(world)
+	var dynamic_forced: bool = space.in_dynamic_route_query(world) and int(space.query_counts.actor_index_actor_visits)-dynamic_visits==world.facts.actors.size() and int(space.query_counts.actor_index_builds)==dynamic_builds+1 and _bodies_cold_equal(space,world,content)
 	space.end_route_query()
 	space.end_route_query()
 	# The fresh owner exists before its first body query. A reservation-only
 	# projection can be that first query without rebuilding the same bodies.
-	space.begin_dynamic_route_query(world,true)
+	space._indexed_revision = -1
+	space.begin_dynamic_route_query(world)
 	var first_projection_record: BodyIndex.Record = space._actor_index._records[PEER]
 	var first_projection_builds: int = int(space.query_counts.actor_index_builds)
 	space.begin_route_query(projected,{},false)
@@ -265,7 +272,7 @@ func _actor_scope(source: Dictionary, content: HospitalContent) -> Dictionary:
 	world.facts.actors[PEER].location.cell[0] += 0.25
 	space.sync_actor(world,PEER)
 	var synchronized: BodyIndex.Record = space._actor_index._records[PEER]
-	space.begin_dynamic_route_query(world,false)
+	space.begin_dynamic_route_query(world)
 	var incremental: bool = space._actor_index._records[PEER]==synchronized and _bodies_cold_equal(space,world,content)
 	space.begin_route_query(private_world,{},false)
 	space._ensure_actor_index(private_world)
@@ -294,7 +301,8 @@ func _actor_departure_projection(source: Dictionary, content: HospitalContent) -
 	var projected_before: Dictionary = projected.freeze()
 	var space: HospitalSpace = HospitalSpace.new(content)
 	var cold: HospitalSpace = HospitalSpace.new(content)
-	space.begin_dynamic_route_query(world,true)
+	space._indexed_revision = -1
+	space.begin_dynamic_route_query(world)
 	var original: BodyIndex.Record = space._actor_index._records[OWNER]
 	var builds: int = int(space.query_counts.actor_index_builds)
 	space.begin_actor_exclusion_query(world,projected,[OWNER,STAFF])
@@ -306,7 +314,8 @@ func _actor_departure_projection(source: Dictionary, content: HospitalContent) -
 	var borrowed: bool = space._indexed_world==world and int(space.query_counts.actor_index_builds)==builds and space._actor_index._records[OWNER]==original
 	var readonly: bool = world.freeze()==before and projected.freeze()==projected_before
 	# Explicit force bypasses the borrowed source, even under this projection.
-	space.begin_dynamic_route_query(projected,true)
+	space._indexed_revision = -1
+	space.begin_dynamic_route_query(projected)
 	var forced: bool = int(space.query_counts.actor_index_builds)==builds+1 and space._indexed_world==projected and space._actor_exclusion_scope(projected).is_empty() and _bodies_cold_equal(space,projected,content)
 	space.end_route_query()
 	cold.end_route_query()
@@ -317,7 +326,8 @@ func _actor_departure_projection(source: Dictionary, content: HospitalContent) -
 	var invalidations: Array = []
 	for changed: String in ["source","projected"]:
 		projected = _departed_world(world,[OWNER,STAFF])
-		space.begin_dynamic_route_query(world,true)
+		space._indexed_revision = -1
+		space.begin_dynamic_route_query(world)
 		space.begin_actor_exclusion_query(world,projected,[OWNER,STAFF])
 		builds = int(space.query_counts.actor_index_builds)
 		if changed=="source": world.touch(false)
@@ -328,14 +338,14 @@ func _actor_departure_projection(source: Dictionary, content: HospitalContent) -
 		equal = equal and fresh
 		space.end_route_query()
 		space.end_route_query()
-	# An unscoped calculation refreshes current raw source input first; no
-	# notification or revision change is needed to establish this new scope.
+	# A declared source-body change is synchronized before a new projection.
 	space._ensure_actor_index(world)
 	world.facts.actors[OTHER].location.cell[0] += 0.25
+	space.sync_actor(world,OTHER)
 	projected = _departed_world(world,[OWNER])
 	builds = int(space.query_counts.actor_index_builds)
 	space.begin_actor_exclusion_query(world,projected,[OWNER])
-	var raw_fresh: bool = int(space.query_counts.actor_index_builds)==builds+1 and _bodies_cold_equal(space,world,content)
+	var raw_fresh: bool = int(space.query_counts.actor_index_builds)==builds and _bodies_cold_equal(space,world,content)
 	cold = HospitalSpace.new(content)
 	cold.begin_route_query(projected,{},false)
 	equal = equal and _departure_queries_equal(space,cold,world,projected)

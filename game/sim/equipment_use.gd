@@ -9,7 +9,7 @@ static func query(world: WorldState, equipment_id: String, clinical_uses: Varian
 	var connector: Dictionary = world.facts.connectors.get(equipment_id,{})
 	if not connector.is_empty():
 		occupied = occupied or connector.phase!="idle" or not connector.riders.is_empty()
-	if world.facts.facilities.get(equipment_id,{}).get("definition_id","")=="FUR05":
+	if world.facts.facilities.get(equipment_id,{}).get("definition_id","")=="core:FUR05":
 		occupied = occupied or HospitalClinicalDevelopment.desk_taken(world,equipment_id)
 	return {"placed":not world.facts.inventory.get("build_items",{}).has(equipment_id) and (world.facts.facilities.has(equipment_id) or not connector.is_empty()),
 		"occupied":occupied,"critical_commitment":bool(use.critical_commitment)}

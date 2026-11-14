@@ -9,7 +9,7 @@ func run_case(database: HospitalContent) -> Dictionary:
 	content=database
 	var rows: Array=[]
 	for turns: int in 4:
-		for species: String in ["S13","S28"]: rows.append(_patient_geometry(turns,species))
+		for species: String in ["core:S13","core:S28"]: rows.append(_patient_geometry(turns,species))
 	rows.append(_adjacent_and_restore())
 	rows.append(_refusals())
 	rows.append(_legacy_work())
@@ -21,11 +21,10 @@ func _species_binding(species: String) -> String:
 		if binding.species_id==species: return str(binding.id)
 	return ""
 
-func _post_input(turns: int = 0, species: String = "S13") -> Dictionary:
+func _post_input(turns: int = 0, species: String = "core:S13") -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.desk=_command(x,"build_facility",{"id":"guide","definition_id":"SE01","cell":[47,83],"rotation":turns}).accepted
+	x.checks.desk=_command(x,"build_facility",{"id":"guide","definition_id":"core:SE01","cell":[47,83],"rotation":turns}).accepted
 	_staff(x,"nurse","nurse",[55,90])
-	x.world.facts.staff.nurse.base_prepared=true
 	var binding: String=_species_binding(species)
 	x.checks.actual_species_binding=not binding.is_empty()
 	if binding.is_empty(): return x
@@ -37,7 +36,7 @@ func _post_input(turns: int = 0, species: String = "S13") -> Dictionary:
 func _patient_geometry(turns: int, species: String) -> Dictionary:
 	var x: Dictionary=_post_input(turns,species)
 	if not x.checks.values().all(func(v:Variant)->bool:return v==true): return _finish(x,{"turns":turns,"species":species})
-	var k: int=1 if species=="S13" else 2
+	var k: int=1 if species=="core:S13" else 2
 	var expected: Array=PATIENT_ONE[turns] if k==1 else PATIENT_TWO[turns]
 	x.checks.initial_posts=_geometry_boundary(x,{x.head.actor_id:expected,"nurse":BASE_POSTS[turns]})
 	var space: HospitalSpace=x.sim.space
@@ -63,7 +62,7 @@ func _patient_geometry(turns: int, species: String) -> Dictionary:
 
 func _adjacent_and_restore() -> Dictionary:
 	var x: Dictionary=_post_input()
-	x.peer=_patient(x,"peer",[55,90],"gp","B_S13_D09_M09")
+	x.peer=_patient(x,"peer",[55,90],"gp","core:B_S13_D09_M09")
 	x.world.facts.actors[x.peer.actor_id].facing=-PI*0.5
 	# A positive 0.0000167-cell gap avoids claiming that rounded engine values
 	# form an exact mathematical zero-gap boundary. No body is compressed.
@@ -86,8 +85,8 @@ func _adjacent_and_restore() -> Dictionary:
 		var facts: Dictionary=x.world.freeze();facts.adaptations.guide.regions[1]=region
 		malformed.append(not WorldState.new(facts).validate(content).is_empty())
 	var nurse_bad: Dictionary=x.world.freeze();nurse_bad.adaptations.guide.regions[3][2]=0.5
-	var other_bad: Dictionary=x.world.freeze();other_bad.facilities.guide.definition_id="FUR09"
-	var door_bad: Dictionary=x.world.freeze();door_bad.adaptations.guide.kind="door";door_bad.adaptations.guide.span=1;door_bad.adaptations.guide.clear_height_m=2.0;door_bad.adaptations.guide.clear_width_m=1.5;door_bad.adaptations.guide.regions=[[47.5,84,1,1]]
+	var other_bad: Dictionary=x.world.freeze();other_bad.facilities.guide.definition_id="core:FUR09"
+	var door_bad: Dictionary=x.world.freeze();door_bad.adaptations.guide.kind="door";door_bad.adaptations.guide.span=1;door_bad.adaptations.guide.clear_width_m=1.5;door_bad.adaptations.guide.regions=[[47.5,84,1,1]]
 	x.checks.continuous_validation_is_narrow=malformed.all(func(v:bool)->bool:return v) and not WorldState.new(nurse_bad).validate(content).is_empty() and not WorldState.new(other_bad).validate(content).is_empty() and not WorldState.new(door_bad).validate(content).is_empty()
 	return _finish(x,{"kind":"adjacent_and_stream","gap_cells":peer.position.x-head.end.x,"quote":quote,"reserve_reason":result,"restore":restored})
 
@@ -95,21 +94,20 @@ func _refusals() -> Dictionary:
 	var rows: Array=[]
 	for mode: String in ["body","blocked","wall","door","facility","reservation"]:
 		var x: Dictionary=_post_input()
-		x.peer=_patient(x,"peer",[55,90],"gp","B_S13_D09_M09")
+		x.peer=_patient(x,"peer",[55,90],"gp","core:B_S13_D09_M09")
 		x.checks.head_not_already_at_rejected_post=_geometry_boundary(x,{x.head.actor_id:[35,90],x.peer.actor_id:[55,90],"nurse":[47,82]})
 		if mode=="body":
 			x.checks.body_boundary=_geometry_boundary(x,{x.peer.actor_id:[47.5,84]})
 		elif mode=="blocked": x.world.facts.floors.overrides["1"].blocked.append([48,84]);x.world.touch()
 		elif mode in ["wall","door"]:
 			x.checks.wall=_command(x,"build_wall",{"edges":[{"axis":"y","line":48,"low":84,"high":86}]}).accepted
-			if mode=="door": x.checks.door=_command(x,"build_door",{"id":"boundary_door","definition_id":"DR01","cell":[48,84],"edge":"east"}).accepted
-		elif mode=="facility": x.checks.obstacle=_facility(x,"obstacle","FUR09",[48,84])
+			if mode=="door": x.checks.door=_command(x,"build_door",{"id":"boundary_door","definition_id":"core:DR01","cell":[48,84],"edge":"east"}).accepted
+		elif mode=="facility": x.checks.obstacle=_facility(x,"obstacle","core:FUR09",[48,84])
 		else:
 			# A neighboring real desk's integer nurse post is exclusive even when
 			# this small nurse's physical body does not overlap the first patient.
-			x.checks.neighbor=_facility(x,"neighbor","SE01",[48,85])
-			_staff(x,"guard","nurse",[59,90]);x.world.facts.actors.guard.species_id="S34"
-			x.world.facts.staff.guard.base_prepared=true
+			x.checks.neighbor=_facility(x,"neighbor","core:SE01",[48,85])
+			_staff(x,"guard","nurse",[59,90]);x.world.facts.actors.guard.species_id="core:S34"
 			x.checks.neighbor_posts=_geometry_boundary(x,{x.peer.actor_id:[48.5,86],"guard":[48,84]})
 			x.checks.actual_bodies_do_not_explain_reservation=not x.sim.space._actor_rect(x.world.facts.actors[x.head.actor_id],Vector2(47.5,84)).intersects(x.sim.space.body_rectangle(x.world.facts.actors.guard),false)
 			x.checks.neighbor_reserved=x.sim.space.reserve_facility(x.world,"neighbor",x.peer.actor_id,x.peer.actor_id,["guard"]).is_empty()
@@ -123,7 +121,7 @@ func _refusals() -> Dictionary:
 
 func _legacy_work() -> Dictionary:
 	var x: Dictionary=_post_input()
-	x.checks.gp=_room(x,"gp","gp",[34,66]) and _facility(x,"diagnosis","FUR02",[38,69],"gp")
+	x.checks.gp=_room(x,"gp","core:gp",[34,66]) and _facility(x,"diagnosis","core:FUR02",[38,69],"gp")
 	_staff(x,"doctor","doctor",[59,90],"gp")
 	x.checks.original_legacy_positions=_geometry_boundary(x,{x.head.actor_id:[47,84],"nurse":[47,82]})
 	var quote: Dictionary=x.sim.space.facility_geometry_quote(x.world,"guide",x.head.actor_id,["nurse"])
@@ -133,11 +131,10 @@ func _legacy_work() -> Dictionary:
 	quote.erase("ok");quote.patient_cell=[47,84];quote.regions[1]=[47,84,1,1];quote.owner_id="floor_guide:head"
 	x.world.facts.adaptations["guide"]=quote
 	x.world.facts.staff.nurse.active_job_id="floor_desk:guide"
-	x.world.facts.floor_guidance.desks["guide"]={"id":"guide","nurse_id":"nurse","reason":"","queue":["head"],"queue_revision":1}
+	x.world.facts.floor_guidance.desks["guide"]={"id":"guide","nurse_id":"nurse","reason":"","queue":["head"]}
 	x.world.facts.floor_guidance.next_arrival=1
 	var ticket: Dictionary=x.world.facts.tickets[x.head.ticket_id]
-	x.world.facts.floor_guidance.visits["head"]={"visit_id":"head","request_key":x.sim.services.floor_guidance._key(ticket),"ticket_id":ticket.id,"phase":"working","target_id":"","target_room_id":"","desk_id":"guide","guide_floor":1,"initial_done":false,"receipts":[],"guided_target":"","arrived_seq":-1,"reason":"","next_recheck":0,"nurse_id":"nurse","queue_seq":1,"queue_desk_id":"guide","queue_cell":[47,84],"queue_attending":true,"queue_arrived_tick":0,"remaining_ticks":60,"started_tick":0}
-	x.world.facts.floor_guidance.visits.head.queue_bank_key=x.sim.services.floor_guidance._queue_bank_key(x.world,"guide")
+	x.world.facts.floor_guidance.visits["head"]={"visit_id":"head","request_key":x.sim.services.floor_guidance._key(ticket),"ticket_id":ticket.id,"phase":"working","target_id":"","target_room_id":"","desk_id":"guide","guide_floor":1,"initial_done":false,"receipts":[],"arrived_seq":-1,"reason":"","nurse_id":"nurse","queue_seq":1,"queue_desk_id":"guide","queue_cell":[47,84],"queue_attending":true,"remaining_ticks":60,"started_tick":0}
 	x.world.touch();x.sim.services.maintenance.ensure(x.world)
 	x.checks.legacy_input_valid=x.world.validate(content).is_empty() and x.sim.services.floor_guidance.validate(x.world).is_empty()
 	if not x.checks.legacy_input_valid: return _finish(x,{"kind":"legacy","guidance_validation":x.sim.services.floor_guidance.validate(x.world)})
@@ -162,11 +159,10 @@ func _legacy_work() -> Dictionary:
 
 func _two_real_patients(cold: bool) -> Dictionary:
 	var x: Dictionary=_base()
-	x.checks.layout=_facility(x,"guide","SE01",[47,83]) and _room(x,"gp","gp",[34,66]) and _facility(x,"diagnosis","FUR02",[38,69],"gp")
+	x.checks.layout=_facility(x,"guide","core:SE01",[47,83]) and _room(x,"gp","core:gp",[34,66]) and _facility(x,"diagnosis","core:FUR02",[38,69],"gp")
 	_staff(x,"nurse","nurse",[55,90]);_staff(x,"doctor","doctor",[59,90],"gp")
-	x.world.facts.staff.nurse.base_prepared=true
-	var first: Dictionary=_patient(x,"first",[47.5,87],"gp","B_S13_D09_M09")
-	var second: Dictionary=_patient(x,"second",[52,90],"gp","B_S13_D09_M09")
+	var first: Dictionary=_patient(x,"first",[47.5,87],"gp","core:B_S13_D09_M09")
+	var second: Dictionary=_patient(x,"second",[52,90],"gp","core:B_S13_D09_M09")
 	x.sim.services.maintenance.ensure(x.world)
 	var ids: Array=[first.id,second.id]
 	var tickets: Dictionary={first.id:first.ticket_id,second.id:second.ticket_id}

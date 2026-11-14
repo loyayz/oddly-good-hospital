@@ -22,7 +22,7 @@ func travel(turns:int,species:String,definition:String,stem:String)->Dictionary:
   if not v.is_empty():errors.append(v);break
   for line:Array in c.get("landing_queues",{}).values():
    for e:Dictionary in line:
-    var point:Array=e.cell
+    var point:Array=s.world.facts.actors[e.actor_id].location.cell
     if not point in entries:entries.append(point.duplicate())
   var a:Dictionary=s.world.facts.actors.rider
   boarded=boarded or a.location.kind=="transit"
@@ -35,7 +35,7 @@ func travel(turns:int,species:String,definition:String,stem:String)->Dictionary:
 func run()->void:
  suite.content=HospitalContent.new();var args:=OS.get_cmdline_user_args();var stem:String=args[0] if not args.is_empty() else "";var rows:Array=[]
  for turns:int in [1,2,3]:
-  for item:Array in [["S49","VC02"],["S11","VC02"],["S53","VC03"]]:
+  for item:Array in [["core:S49","core:VC03"],["core:S11","core:VC03"],["core:S53","core:VC03"]]:
    rows.append(travel(turns,item[0],item[1],stem+"-r%d-%s"%[turns,item[0]] if not stem.is_empty() else ""))
  var report:Dictionary={"ok":rows.all(func(r:Dictionary)->bool:return r.ok),"rows":rows,"scope":"90/180/270 degree doors with 1/2/3-cell bodies; actual empty-floor lawful journeys, not congestion or capacity proof"}
  if not stem.is_empty():FileAccess.open(stem+".json",FileAccess.WRITE).store_string(JSON.stringify(report,"\t"))

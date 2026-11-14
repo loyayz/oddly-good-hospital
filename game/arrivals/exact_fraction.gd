@@ -30,11 +30,6 @@ static func make(numerator: Variant = 0, denominator: Variant = 1) -> Dictionary
 	if d=="1": return {"n":n,"d":d}
 	return PlatformArrivalMath.fraction(0,{"n":n,"d":d},{"n":"0","d":"1"})
 
-static func from_value(value: Variant) -> Dictionary:
-	if value is Dictionary: return make(value.get("n",value.get("numerator","0")),value.get("d",value.get("denominator","1")))
-	if value is float and value!=floor(value): return make(roundi(value*1000000.0),1000000)
-	return make(value)
-
 static func valid(value: Variant, nonnegative: bool = true) -> bool:
 	return value is Dictionary and valid_integer(value.get("n"),not nonnegative) and valid_integer(value.get("d")) and value.d!="0" and gcd(absolute(value.n),value.d)=="1"
 
@@ -75,9 +70,6 @@ static func floor_value(a: Dictionary) -> int:
 static func ceil_value(a: Dictionary) -> int:
 	return -floor_value(negate(a))
 
-static func to_float(a: Dictionary) -> float:
-	return float(a.n)/float(a.d)
-
 static func absolute(value: String) -> String:
 	return value.substr(1) if value.begins_with("-") else value
 
@@ -92,9 +84,6 @@ static func add_integer(a: String, b: String) -> String:
 
 static func multiply_integer(a: String, b: String) -> String:
 	return PlatformArrivalMath.integer(1,a,b).value
-
-static func divide_integer(a: String, b: String) -> String:
-	return PlatformArrivalMath.integer(2,a,b).value
 
 static func divmod(a: String, b: String) -> Array:
 	assert(b!="0" and not a.begins_with("-") and not b.begins_with("-"))

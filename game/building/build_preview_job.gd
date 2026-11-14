@@ -4,7 +4,9 @@ extends RefCounted
 var service: BuildService
 var draft: Dictionary
 var kind: String
-var dependency_key: String
+var dependency_key: Dictionary
+var _checked_revision: int = -1
+var _prepared_revision: int = -1
 var complete: bool = false
 var result: Dictionary = {"ok":false,"ready":false,"reason":"正在分片检查当前草案"}
 var units_checked: int = 0
@@ -19,7 +21,6 @@ var _seen: Dictionary = {}
 var _queue: Array[Vector2i] = []
 var _low: Vector2i = Vector2i(96,96)
 var _high: Vector2i = Vector2i(-1,-1)
-var _minimum: Array = []
 var _shape: Dictionary = {}
 var _plan: Dictionary = {}
 var _candidate: WorldState
@@ -45,85 +46,45 @@ func _init(building: BuildService, world: WorldState, request: Dictionary, basis
 	draft = request.duplicate(true)
 	kind = str(draft.get("kind","build_room"))
 	if basis.is_empty(): basis = dependency_basis(world)
-	# A new job may follow direct writes without world.touch(). Force source
-	# recapture before the existing cache can compare and reuse exact geometry.
-	for floor_key: String in basis.floors:
-		_previous_checker._navigation.invalidate(world,int(floor_key))
 	dependency_key = dependencies(world,basis)
+	_checked_revision = world.safety_revision
 
 func dependency_basis(world: WorldState) -> Dictionary:
-	var floors: Array = [int(draft.get("floor_id",1))]
-	var target_id: String = str(draft.get("target_id",""))
-	var target_door: Dictionary = service._door(world,target_id)
-	var original: Dictionary = world.facts.rooms.get(target_id,world.facts.facilities.get(target_id,target_door.get("door",{})))
-	if not target_door.is_empty() and not int(target_door.floor_id) in floors:
-		floors.append(int(target_door.floor_id))
-	if original.has("floor_id") and not int(original.floor_id) in floors:
-		floors.append(int(original.floor_id))
-	# An upper-floor escape can depend on each actual connected floor, never empty levels.
-	var cross_floor: bool = false
-	for actor: Dictionary in world.facts.actors.values():
-		if actor.location.kind=="floor" and int(actor.location.floor_id) in floors and int(actor.location.floor_id)!=1:
-			cross_floor = true
-	if cross_floor:
-		for floor_key: String in world.facts.floors.overrides:
-			if not int(floor_key) in floors:
-				floors.append(int(floor_key))
-	var values: Dictionary = {"hospital_id":world.hospital_id,"content":service.content.content_fingerprint,"floors":{},"rooms":{},"facilities":{},"actors":{},"adaptations":{},"connectors":{},"moves":{},"dirt":{},"target":service._target_basis(world,kind,draft),"busy":service._busy(world,target_id),"target_used":service._used(original),"upgrade_paid":original.get("completed_upgrade_paid_cost",0)}
-	for floor_id: int in floors:
-		var layout: Dictionary = HospitalSpace.floor_layout(world,floor_id)
-		values.floors[str(floor_id)] = {"plots":layout.get("plots",[]),"blocked":layout.get("blocked",[]),"wall_edges":layout.get("wall_edges",[]),"doors":[]}
-		for door: Dictionary in layout.get("doors",[]):
-			values.floors[str(floor_id)].doors.append(_fields(door,["id","definition_id","cell","span","axis","room_id","interior_side"]))
-	for room: Dictionary in world.facts.rooms.values():
-		if int(room.floor_id) in floors:
-			values.rooms[room.id] = _fields(room,["id","kind","floor_id","origin","size","cells","wall_edges"])
-	for facility: Dictionary in world.facts.facilities.values():
-		if int(facility.floor_id) in floors:
-			values.facilities[facility.id] = _fields(facility,["id","definition_id","floor_id","cell","footprint","rotation","room_id"])
-			if facility.get("room_id","")==target_id:
-				values.facilities[facility.id].busy = service._busy(world,facility.id)
-	for actor: Dictionary in world.facts.actors.values():
-		if actor.location.kind=="floor" and int(actor.location.floor_id) in floors:
-			values.actors[actor.id] = _fields(actor,["id","species_id","body_binding_id","location","posture","facing","support_facility_id"])
-			if world.facts.moves.has(actor.id):
-				values.moves[actor.id] = _fields(world.facts.moves[actor.id],["target_floor","target_cell","members","offsets"])
-	for key: String in world.facts.adaptations:
-		if int(world.facts.adaptations[key].floor_id) in floors:
-			values.adaptations[key] = world.facts.adaptations[key]
-	for connector: Dictionary in world.facts.connectors.values():
-		for floor_id: int in floors:
-			if HospitalTransit.has_stop(connector,floor_id):
-				values.connectors[connector.id] = connector
-	values.dirt = {"environment":{},"dirt_patches":{},"dirt":{}}
-	for patch: Dictionary in world.facts.get("environment",{}).get("dirt",{}).values():
-		if int(patch.get("floor_id",1)) in floors:
-			values.dirt.environment[patch.id] = _fields(patch,["id","floor_id","cell","bin_id"])
-	for collection: String in ["dirt_patches","dirt"]:
-		for patch_id: String in world.facts.get(collection,{}):
-			var patch: Dictionary = world.facts[collection][patch_id]
-			if int(patch.get("floor_id",1)) in floors:
-				values.dirt[collection][patch_id] = _fields(patch,["id","floor_id","cell"])
-	if kind=="build_undo":
-		values.history = world.facts.get("build_history",[])
-		values.settlements = service._settlement_marker(world)
-	return values
+	var id: String = str(draft.get("target_id",""))
+	var original: Dictionary = world.facts.facilities.get(id,world.facts.rooms.get(id,{}))
+	return {"world":world.get_instance_id(),"geometry":world.geometry_revision,"content":service.content.content_fingerprint,"busy":service._busy(world,id),"used":service._used(original),"upgrade_paid":original.get("completed_upgrade_paid_cost",0)}
 
-func dependencies(world: WorldState, basis: Dictionary = {}) -> String:
+func dependencies(world: WorldState, basis: Dictionary = {}) -> Dictionary:
 	var values: Dictionary = dependency_basis(world) if basis.is_empty() else basis.duplicate()
 	if not _plan.is_empty() and _plan.get("ok",false):
 		values.solvent = HospitalLedger.balance(world)+int(_plan.refund)-int(_plan.price)>=0
 	elif not _plan.is_empty():
 		values.retry_cash = HospitalLedger.balance(world)
-	return JSON.stringify(values,"",true,true).sha256_text()
+	return values
+
+func refresh_safety(world: WorldState) -> void:
+	_checked_revision = world.safety_revision
+	if _candidate==null: return
+	# Keep the completed shape and layout proof; current bodies, reservations,
+	# goals and balances are checked again without collecting a second world.
+	_candidate.facts.sim_tick = world.sim_tick
+	_candidate.facts.world_revision = world.revision
+	complete = false
+	result = {"ok":false,"ready":false,"reason":"正在检查当前安全边界"}
+	_room_checks.clear()
+	_facility_checks.clear()
+	_public_checks.clear()
+	_actor_checks.clear()
+	_occupancy_views.clear()
+	_ignored_ids.clear()
+	_cursor = 0
+	_phase = "prepare_changes"
 
 func inherit_completed_shape(previous: BuildPreviewJob) -> void:
 	# Only completed, pure shape proofs transfer on a dependency restart.
 	# The new job still rereads research, money, occupancy and full safety.
 	if kind!="build_room" or draft!=previous.draft or not previous._shape.get("ok",false): return
-	var definition: Dictionary = service._room_type(str(draft.get("room_type_id",draft.get("room_type",draft.get("type","gp")))))
-	if definition.is_empty() or definition.min_inner_size!=previous._minimum: return
-	_minimum = previous._minimum.duplicate()
+	if service._room_type(str(draft.room_type_id)).is_empty(): return
 	_shape = previous._shape
 	_phase = "prepare"
 
@@ -155,11 +116,13 @@ func _step(world: WorldState) -> void:
 			if not error.is_empty():
 				_fail(error)
 				return
-			var definition: Dictionary = service._room_type(str(draft.get("room_type_id",draft.get("room_type",draft.get("type","gp")))))
+			if not draft.get("room_type_id") is String:
+				_fail("房间用途必须明确填写")
+				return
+			var definition: Dictionary = service._room_type(str(draft.room_type_id))
 			if definition.is_empty():
 				_fail("未知房型")
 				return
-			_minimum = definition.min_inner_size
 			if draft.has("cells"):
 				if not draft.cells is Array or draft.cells.is_empty() or draft.cells.size()>9216:
 					_fail("房间需要1至9216个实际内格")
@@ -173,7 +136,6 @@ func _step(world: WorldState) -> void:
 				if _low.x<0 or _low.y<0 or _high.x>=96 or _high.y>=96:
 					_fail("房间内格超出本层96×96范围")
 					return
-				if not _minimum_rectangle(_high-_low+Vector2i.ONE): return
 				# An integer origin/positive size already proves every generated
 				# row is unique, connected and hole-free. Materialize in bounded
 				# rows without per-cell hashing or a second flood of the same box.
@@ -191,10 +153,9 @@ func _step(world: WorldState) -> void:
 			var total: int = draft.cells.size() if draft.has("cells") else int(draft.size[0])*int(draft.size[1])
 			if _cursor>=total:
 				# Collection already proved unique in-bounds cells. Filling the
-				# bounding rectangle proves continuity, no holes and the minimum.
+				# bounding rectangle proves continuity and the absence of holes.
 				var dimensions: Vector2i = _high-_low+Vector2i.ONE
 				if _actual.size()==dimensions.x*dimensions.y:
-					if not _minimum_rectangle(dimensions): return
 					_actual.sort_custom(func(a: Array,b: Array) -> bool: return a[1]<b[1] or (a[1]==b[1] and a[0]<b[0]))
 					_finish_rectangle()
 					return
@@ -236,24 +197,16 @@ func _step(world: WorldState) -> void:
 		"holes":
 			var width: int = _high.x-_low.x+1
 			if _cursor>=width*(_high.y-_low.y+1):
-				_cursor = 0
-				_phase = "minimum"
+				_actual.sort_custom(func(a: Array,b: Array) -> bool: return a[1]<b[1] or (a[1]==b[1] and a[0]<b[0]))
+				_shape = {"ok":true,"cells":_actual,"origin":[_low.x,_low.y],"size":[width,_high.y-_low.y+1],"wall_edges":BuildGeometry.walls(_occupied)}
+				_phase = "prepare"
 				return
 			var point: Vector2i = Vector2i(_low.x+_cursor%width,_low.y+_cursor/width)
 			_cursor += 1
 			if not _occupied.has(point) and not _seen.has(point):
 				_fail("房间不能包含内部孔洞")
-		"minimum":
-			if _cursor>=_actual.size():
-				_fail("房型需要至少%d×%d的完整内接矩形" % [int(_minimum[0]),int(_minimum[1])])
-				return
-			var point: Vector2i = Vector2i(int(_actual[_cursor][0]),int(_actual[_cursor][1]))
-			_cursor += 1
-			if BuildGeometry._rectangle_inside(_occupied,point,Vector2i(int(_minimum[0]),int(_minimum[1]))) or BuildGeometry._rectangle_inside(_occupied,point,Vector2i(int(_minimum[1]),int(_minimum[0]))):
-				_actual.sort_custom(func(a: Array,b: Array) -> bool: return a[1]<b[1] or (a[1]==b[1] and a[0]<b[0]))
-				_shape = {"ok":true,"cells":_actual,"origin":[_low.x,_low.y],"size":[_high.x-_low.x+1,_high.y-_low.y+1],"wall_edges":BuildGeometry.walls(_occupied)}
-				_phase = "prepare"
 		"prepare":
+			_prepared_revision = world.revision
 			_plan = service.prepare_preview(world,kind,draft,_shape)
 			if not _plan.ok:
 				_finish(_plan,world)
@@ -360,9 +313,6 @@ func _step(world: WorldState) -> void:
 			var door_error: String=service.door_connections_error(_candidate,floor_id)
 			if not door_error.is_empty():
 				_fail(door_error)
-				return
-			var guidance: Dictionary=service.guidance_floor_error(_candidate,floor_id)
-			if not guidance.ok: _finish(guidance,world)
 		"actor_safety":
 			if _cursor>=_actor_checks.size():
 				_finish(_plan,world)
@@ -372,11 +322,6 @@ func _step(world: WorldState) -> void:
 			var safety: Dictionary = service.actor_safety(_source,_candidate,_candidate.facts.actors[id],_safety_checker,_previous_checker)
 			if not safety.ok:
 				_finish(safety,world)
-
-func _minimum_rectangle(dimensions: Vector2i) -> bool:
-	if dimensions.x>=int(_minimum[0]) and dimensions.y>=int(_minimum[1]) or dimensions.x>=int(_minimum[1]) and dimensions.y>=int(_minimum[0]): return true
-	_fail("房型需要至少%d×%d的完整内接矩形" % [int(_minimum[0]),int(_minimum[1])])
-	return false
 
 func _finish_rectangle() -> void:
 	var dimensions: Array = [_high.x-_low.x+1,_high.y-_low.y+1]
@@ -394,6 +339,9 @@ func _flood_unit(filled: bool, low: Vector2i, high: Vector2i) -> void:
 		_queue.append(next)
 
 func _finish(value: Dictionary, world: WorldState) -> void:
+	# A sliced visual proof may span steps; only a plan made entirely at the
+	# current immutable boundary can transfer its owned facts to a command.
+	if _prepared_revision==world.revision: world.remember_layout_plan(kind,draft,value)
 	result = value.duplicate()
 	result.erase("candidate")
 	result.ready = bool(result.ok)
@@ -408,10 +356,3 @@ func _fail(reason: String) -> void:
 	result = BuildGeometry.failure(reason)
 	result.ready = false
 	complete = true
-
-func _fields(record: Dictionary, names: Array) -> Dictionary:
-	var selected: Dictionary = {}
-	for name: String in names:
-		if record.has(name):
-			selected[name] = record[name]
-	return selected

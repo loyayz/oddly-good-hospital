@@ -10,10 +10,10 @@ func run() -> void:
 	var reference: RefCounted = load("res://tests/acceptance/operations_repeated_work.gd").new()
 	var f: Dictionary = suite._new("Dirt respects live reserved work regions")
 	suite._staff(f,"large_user","cleaner",[36,92])
-	f.w.facts.actors.large_user.species_id = "S53"
+	f.w.facts.actors.large_user.species_id = "core:S53"
 	f.w.touch()
 	f.s.space.sync_actor(f.w,"large_user")
-	var placed: bool = suite._place(f,"chair","FUR05",[44,80]) and suite._place(f,"screen","FUR23",[50,80])
+	var placed: bool = suite._place(f,"chair","core:FUR05",[44,80]) and suite._place(f,"screen","core:FUR23",[50,80])
 	var e: HospitalEnvironment = f.s.services.environment
 	var checks: Dictionary = {"legal_initial_world":f.w.validate(content).is_empty(),"formal_placement":placed,"unreserved_point_legal":e._ground_spawn_legal(f.w,1,[44,82])}
 	var initial_index: BodyIndex = f.s.space.reservation_view(f.w).index
@@ -40,9 +40,9 @@ func run() -> void:
 			checked += 1
 	checks.complete_independent_region_oracle = complete and checked==81 and f.w.freeze()==before
 	candidates.sort_custom(func(a: Dictionary,b: Dictionary)->bool:return a.distance<b.distance if a.distance!=b.distance else (a.cell[0]<b.cell[0] if a.cell[0]!=b.cell[0] else a.cell[1]<b.cell[1]))
-	var patch: String = e.spawn_dirt(f.w,"CL01","reserved_source","reserved_source:1",1,[44,82])
+	var patch: String = e.spawn_dirt(f.w,"core:CL01","reserved_source","reserved_source:1",1,[44,82])
 	checks.actual_spawn_uses_nearest_legal_cell = not patch.is_empty() and not candidates.is_empty() and f.w.facts.environment.dirt[patch].cell==candidates[0].cell and f.w.facts.environment.dirt[patch].cell!=[44,82]
-	var duplicate: String = e.spawn_dirt(f.w,"CL01","reserved_source","reserved_source:1",1,[44,82])
+	var duplicate: String = e.spawn_dirt(f.w,"core:CL01","reserved_source","reserved_source:1",1,[44,82])
 	checks.original_source_idempotency = duplicate==patch and f.w.facts.environment.dirt.size()==1
 	var reservation_after: Dictionary = f.w.facts.adaptations.chair.duplicate(true)
 	checks.spawn_does_not_release_or_edit_reservation = reservation_after==before.adaptations.chair

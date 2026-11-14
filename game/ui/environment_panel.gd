@@ -12,6 +12,18 @@ func build_controls() -> void:
 	var service: Variant = simulation.services.environment
 	var floor_input: SpinBox = number("观察楼层",1,999,floor_id)
 	floor_input.value_changed.connect(func(value: float) -> void: floor_id=int(value); _cells.clear(); heatmap_requested.emit([]); rebuild())
+	var cleaners: Array = []
+	for id: String in simulation.world.staff_ids("cleaner"):
+		var staff: Dictionary = simulation.world.facts.staff[id]
+		if not staff.get("departed",false):
+			cleaners.append({"id":id,"name":simulation.world.facts.actors[id].name})
+	if not cleaners.is_empty():
+		var cleaner: OptionButton = choice("保洁员",cleaners)
+		report(func() -> String:
+			var staff: Dictionary = simulation.world.facts.staff.get(selected(cleaner),{})
+			if staff.is_empty() or staff.get("departed",false): return "该保洁员已离职"
+			return "当前负责 %d 层" % HospitalEnvironment.cleaning_floor(staff))
+		action("改派到本层",func() -> void: send("assign_cleaning_floor",{"staff_id":selected(cleaner),"floor_id":floor_id}),not HospitalSpace.floor_plots(simulation.world,floor_id).is_empty())
 	var dirt: Array = []
 	for item: Dictionary in simulation.world.facts.get("environment",{}).get("dirt",{}).values():
 		if int(item.floor_id)==floor_id: dirt.append(item)
@@ -55,7 +67,7 @@ func build_controls() -> void:
 	var payload: Callable = func() -> Dictionary: return {"floor_id":floor_id,"material_id":selected(material),"units":_cells.duplicate(true),"allow_waiting":true}
 	action("查看装修报价",func() -> void:
 		var quote: Dictionary = service.renovation_quote(simulation.world,payload.call())
-		quote_label.text="材料 ¥%s / 格 · 共 ¥%s · 工时 %s秒\n%s\n%s" % [quote.get("unit_price",0),quote.get("cost",0),quote.get("work_seconds",0),quote.get("reason",""),payment_summary(int(quote.get("cost",0)))])
+		quote_label.text="材料 ¥%s / 格 · 共 ¥%s · 工时 %s\n%s\n%s" % [quote.get("unit_price",0),quote.get("cost",0),hospital_duration(float(quote.get("work_seconds",0))/WorldState.TICK_SECONDS),quote.get("reason",""),payment_summary(int(quote.get("cost",0)))])
 	action("确认所选格装修",func() -> void: send("renovation_order",payload.call()))
 	var orders: Array = []
 	for order: Dictionary in simulation.world.facts.get("environment",{}).get("orders",{}).values():

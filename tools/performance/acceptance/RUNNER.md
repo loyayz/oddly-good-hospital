@@ -8,7 +8,7 @@
 
 ```ini
 [application]
-run/main_scene="C:/absolute/tools/performance/acceptance/launch.tscn"
+run/main_scene="C:/absolute/perf-work/tools/acceptance/launch.tscn"
 config/use_custom_user_dir=true
 config/custom_user_dir_name="OddlyGoodHospital Formal RUN_ID"
 ```

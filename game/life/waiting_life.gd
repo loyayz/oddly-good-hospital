@@ -1,102 +1,143 @@
 class_name HospitalWaitingLife
 extends RefCounted
 
-const PUBLIC_SEAT_DEFINITIONS: Array[String] = ["FUR06","FUR09","FUR10","FUR11","FUR12","FUR13","FUR14","FUR15","FUR16","FUR49","FUR50","FUR51","FUR52","AE01"]
+const PhysicalQueue = preload("res://game/building/physical_queue.gd")
+const EMPTY_MAP: Dictionary = {}
 
-const WAITING_ROOM_KINDS: Array[String] = ["waiting","waiting_area","public","lobby","garden",""]
+const PUBLIC_SEAT_DEFINITIONS: Array[String] = ["core:FUR06","core:FUR09","core:FUR10","core:FUR11","core:FUR12","core:FUR13","core:FUR14","core:FUR15","core:FUR16","core:FUR49","core:FUR50","core:FUR51","core:FUR52","core:AE01"]
+
+const WAITING_ROOM_KINDS: Array[String] = [""]
+const PREFERENCE_SAMPLES: Dictionary = {"core:light":"light","core:shade":"shade","core:moist":"moist","core:dry":"dry","core:cool":"cool","core:quiet":"quiet"}
 
 var content: HospitalContent
 var space: HospitalSpace
-var floor_guidance: HospitalFloorGuidance
+var floor_guidance: HospitalVisitQueues
 var environment: RefCounted
-var visitors: HospitalVisitors
 var toilets: HospitalToiletQueue
 
 func _init(database: HospitalContent, geometry: HospitalSpace) -> void:
 	content = database
 	space = geometry
 	toilets=HospitalToiletQueue.new(geometry)
+	space.facility_vacated.connect(_record_vacated_seat)
 
 func ensure(world: WorldState) -> void:
 	if not world.facts.has("waiting_life"):
-		world.facts.waiting_life = {"seats":{},"needs":{},"clocks":{}}
+		world.facts.waiting_life = {"seats":{},"needs":{}}
 	toilets.ensure(world)
-	for visit_id: String in world.active_visit_ids():
-		if world.facts.waiting_life.clocks.has(visit_id): continue
-		var visit: Dictionary = world.facts.visits[visit_id]
-		if _admitted(world,visit_id): continue
-		world.facts.waiting_life.clocks[visit_id] = {"sequence":0,"next_purpose":"toilet",
-			"next_need_tick":int(visit.get("arrival_tick",world.sim_tick))+_ticks(content.balance.amenity_flow.first_need_seconds)}
+
+func need_check_step(world: WorldState) -> bool:
+	return world.sim_tick%_ticks(content.balance.patient_behavior.scan_seconds)==0
+
+func roll_need(world: WorldState) -> String:
+	var chance: int = int(content.balance.amenity_flow.need_probability_bp)
+	var roll: int = world.draw("amenity",20000)
+	if roll>=chance*2: return ""
+	return "toilet" if roll<chance else "water"
 
 func dispatch(world: WorldState) -> void:
-	ensure(world)
-	toilets.observe(world)
 	space.public_areas.begin_wait_observation(world)
 	_dispatch_waiting(world)
 	space.public_areas.end_wait_observation()
 
 func _dispatch_waiting(world: WorldState) -> void:
-	ensure(world)
-	var first_scan: bool = true
-	var need_scan: Dictionary = {"refreshed":false}
+	var toilet_rooms_by_body: Dictionary = {}
+	var scan_due: bool = need_check_step(world)
+	# Clinical dispatch owns admissions. This pass only reads their published status.
+	var admitted_visits: Dictionary = {}
+	for stay: Dictionary in world.facts.ward_stays.values():
+		admitted_visits.get_or_add(stay.visit_id,stay.has("admitted_tick"))
+	var visits: Dictionary = world.facts.visits
+	var seats: Dictionary = world.facts.waiting_life.seats
+	var needs: Dictionary = world.facts.waiting_life.needs
+	var tickets: Dictionary = world.facts.tickets
+	var actors: Dictionary = world.facts.actors
+	var moves: Dictionary = world.facts.moves
+	var guidance_visits: Dictionary = floor_guidance.visit_states(world) if floor_guidance!=null else EMPTY_MAP
 	for visit_id: String in world.active_visit_ids():
-		var visit: Dictionary = world.facts.visits[visit_id]
+		var visit: Dictionary = visits[visit_id]
 		# Actual admission hands the patient to the ward owner. The admission
 		# gate has already finished ordinary life work and released its chair.
 		# A merely admitting patient still uses the normal called-ticket gate.
-		if _admitted(world,visit_id):
-			_release_seat(world,visit_id)
+		if admitted_visits.get(visit_id,false):
+			if seats.has(visit_id): _release_seat(world,visit_id)
 			continue
-		if world.facts.waiting_life.needs.has(visit_id):
-			_dispatch_need(world,visit,world.facts.waiting_life.needs[visit_id],need_scan)
+		var need: Variant = needs.get(visit_id)
+		if need!=null:
+			_dispatch_need(world,visit,need,toilet_rooms_by_body)
 			continue
+		var ticket: Dictionary = _unpaused_waiting_ticket(tickets,visit)
+		if ticket.is_empty():
+			if seats.has(visit_id): _release_seat(world,visit_id)
+			continue
+		var actor: Dictionary = actors[visit.actor_id]
 		# A real ride temporarily removes floor presence, not the existing
 		# waiting request. Resume the same target after landing; never select
 		# a new automatic destination or alter the in-flight move here.
-		if world.facts.actors[visit.actor_id].location.kind=="transit" and _waiting_ticket(world,visit): continue
-		if not _waiting(world,visit):
+		if actor.location.kind=="transit": continue
+		if actor.location.kind!="floor":
 			_release_seat(world,visit_id)
 			continue
 		# Required safety relocation has its own ownership, including when no
 		# optional seat intent exists. Revalidate before a pending clinical call.
-		if _dispatch_safety_wait(world,visit): continue
-		var ticket: Dictionary = world.facts.tickets[visit.ticket_id]
+		var movement: Dictionary = moves.get(visit.actor_id,EMPTY_MAP)
+		if movement.get("waiting_safety_visit","")==visit_id:
+			if _dispatch_safety_wait(world,visit,movement): continue
+			movement = {}
 		if ticket.get("service_assigned",false) and int(ticket.get("called_tick",-1))>=0:
 			continue
-		if world.sim_tick>=int(world.facts.waiting_life.clocks[visit_id].next_need_tick) and not world.facts.moves.has(visit.actor_id) and (floor_guidance==null or not floor_guidance.working(world,visit_id)):
-			_begin_need(world,visit,need_scan)
+		var guidance: Dictionary = guidance_visits.get(visit_id,EMPTY_MAP)
+		var guidance_phase: String = guidance.get("phase","")
+		if scan_due and movement.is_empty() and guidance_phase!="working":
+			var purpose: String = roll_need(world)
+			if not purpose.is_empty():
+				_begin_need(world,visit,purpose,toilet_rooms_by_body)
+				continue
+		if not guidance.is_empty() and guidance_phase!="ready":
+			if scan_due and guidance_phase=="wait_desk":
+				place_desk_waiter(world,visit)
 			continue
-		if floor_guidance!=null and not floor_guidance.waiting_allowed(world,visit_id): continue
-		if floor_guidance!=null and not floor_guidance.target(world,visit_id).is_empty():
-			_dispatch_clinic_wait(world,visit)
+		var target: String = guidance.get("target_id","")
+		if not target.is_empty():
+			if not ticket.get("service_assigned",false) and int(ticket.get("called_tick",-1))<0:
+				_dispatch_clinic_wait(world,visit,actor,movement,target)
 			continue
-		var seat: Dictionary = world.facts.waiting_life.seats.get(visit_id,{})
+		var seat: Dictionary = seats.get(visit_id,EMPTY_MAP)
 		if not seat.is_empty():
 			_dispatch_public_seat(world,visit,seat)
 			continue
-		if world.sim_tick%_ticks(content.balance.patient_behavior.scan_seconds)==0 and not world.facts.moves.has(visit.actor_id):
+		if movement.is_empty():
 			# Refresh before the first actual scan, including raw/upstream body
 			# changes. Later scans reuse bodies; claims/releases synchronize them.
 			# Close every query before committing an intent or facility use.
-			space.begin_dynamic_route_query(world,first_scan)
+			space.begin_dynamic_route_query(world)
 			var area: Dictionary = space.public_areas.select(world,visit.actor_id,PUBLIC_SEAT_DEFINITIONS,WAITING_ROOM_KINDS,"seat",[],9223372036854775807,{},true)
 			space.end_route_query()
-			first_scan = false
 			if not area.is_empty():
 				var intent: Dictionary = {"id":"seat_"+visit.id,"actor_id":visit.actor_id,"ticket_id":visit.ticket_id,"facility_id":"","public_purpose":"seat","mode":"auto","area":area.area,"phase":"area_travel","continuous_ticks":0,"arrived_tick":-1,"area_travel_ticks":int(area.travel_ticks),"started_tick":world.sim_tick,"floor_id":area.floor_id,"cell":area.cell}
 				world.facts.waiting_life.seats[visit.id] = intent
 				space.public_areas.changed(world)
 				_dispatch_public_seat(world,visit,intent,area)
 			else:
+				seats[visit.id] = _standing_intent(world,visit)
 				visit.waiting_reason = "附近没有可用候诊位"
-				_wait_safely(world,visit,{"area":{}})
+				_wait_safely(world,visit,{})
 
 func advance(world: WorldState) -> void:
+	var vacancies: Dictionary = world.facts.get("waiting_life",{}).get("vacated_seats",{})
+	if not vacancies.is_empty():
+		world.facts.waiting_life.erase("vacated_seats")
+		var chairs: Array = vacancies.keys()
+		chairs.sort()
+		for id: String in chairs: _offer_vacated_seat(world,id)
 	for visit_id: String in world.facts.get("waiting_life",{}).get("seats",{}).keys():
 		var seat: Dictionary = world.facts.waiting_life.seats[visit_id]
+		if seat.phase!="seated":
+			if int(seat.continuous_ticks)!=0: seat.continuous_ticks = 0
+			continue
 		var visit: Dictionary = world.facts.visits[visit_id]
 		var actor: Dictionary = world.facts.actors[visit.actor_id]
-		if seat.phase!="seated" or not _waiting(world,visit) or actor.get("posture","")!="seated" or actor.get("support_facility_id","")!=seat.facility_id or world.facts.moves.has(actor.id):
+		if not _waiting(world,visit) or actor.get("posture","")!="seated" or actor.get("support_facility_id","")!=seat.facility_id or world.facts.moves.has(actor.id):
 			seat.continuous_ticks = 0
 			continue
 		var variant: Dictionary = _chair(world.facts.facilities[seat.facility_id].definition_id)
@@ -115,8 +156,6 @@ func advance(world: WorldState) -> void:
 				_complete_need(world,world.facts.visits[visit_id],need)
 
 func dispatch_staff_need(world: WorldState, staff_id: String) -> void:
-	ensure(world)
-	toilets.observe(world)
 	var staff: Dictionary=world.facts.staff[staff_id]
 	var need: Dictionary=staff.life_task
 	var resident: Dictionary={"id":staff_id,"actor_id":staff_id,"waiting_reason":"","personality_id":""}
@@ -135,8 +174,6 @@ func advance_staff_need(world: WorldState, staff_id: String) -> void:
 	_complete_need(world,{"id":staff_id,"actor_id":staff_id},need)
 
 func dispatch_actor_need(world: WorldState, actor_id: String, need: Dictionary) -> void:
-	ensure(world)
-	toilets.observe(world)
 	var resident: Dictionary={"id":actor_id,"actor_id":actor_id,"waiting_reason":"","personality_id":""}
 	space.public_areas.begin_wait_observation(world)
 	if not need.phase in ["using","fallback","returning"]:
@@ -177,7 +214,6 @@ func finish_actor_need(world: WorldState, actor_id: String, need: Dictionary) ->
 # service owns its safe eight-second segment and return path; the original ticket
 # remains in place throughout. Optional seat travel can be cancelled at safe ground.
 func call_patient(world: WorldState, visit_id: String) -> bool:
-	ensure(world)
 	if world.facts.waiting_life.needs.has(visit_id):
 		return false
 	var visit: Dictionary = world.facts.visits[visit_id]
@@ -227,6 +263,8 @@ func execute(world: WorldState, kind: String, payload: Dictionary) -> CommandRes
 		return _result(world,true,"applied","",[visit_id,facility_id])
 	if kind=="waiting_release_seat":
 		_release_seat(world,visit_id)
+		if floor_guidance!=null and floor_guidance.waiting_allowed(world,visit_id) and not floor_guidance.target(world,visit_id).is_empty():
+			world.facts.waiting_life.seats[visit_id] = _standing_intent(world,visit)
 		return _result(world,true,"applied","",[visit_id])
 	return _result(world,false,"unknown_command","未知候诊生活操作")
 
@@ -251,10 +289,11 @@ func seat_candidates(world: WorldState, visit_id: String) -> Array:
 
 func _seat_candidates_in_query(world: WorldState, visit: Dictionary, facility_ids: Array, intent: Dictionary) -> Array:
 	var candidates: Array = []
+	var floor_id: int = int(world.facts.actors[visit.actor_id].location.floor_id)
 	for facility_id: String in facility_ids:
-		if not world.facts.facilities.has(facility_id) or not _public_seat(world,world.facts.facilities[facility_id]): continue
-		var candidate: Dictionary = space.facility_layout(world,facility_id)
-		if not _clinic_wait_allows(world,visit,int(candidate.floor_id),candidate.patient_cell,facility_id): continue
+		var facility: Variant = world.facts.facilities.get(facility_id)
+		if facility==null or int(facility.floor_id)!=floor_id or not _public_seat(world,facility): continue
+		if not _clinic_seat_allows(world,visit,facility_id): continue
 		var quote: Dictionary = _facility_quote(world,visit,facility_id)
 		if quote.ok:
 			quote.travel_ticks += int(intent.get("area_travel_ticks",0))
@@ -272,9 +311,8 @@ func _seat_candidates_in_query(world: WorldState, visit: Dictionary, facility_id
 	for candidate: Dictionary in candidates:
 		highest = maxf(highest,float(candidate.observation.value))
 	candidates = candidates.filter(func(item: Dictionary) -> bool: return float(item.observation.value)>=highest-float(content.balance.seat_choice.environment_tolerance))
-	var actor_index: Dictionary = {}
 	var scored: Array = []
-	for item: Dictionary in candidates: scored.append(_score_seat(world,visit,item.facility_id,item.quote,item.observation,actor_index))
+	for item: Dictionary in candidates: scored.append(_score_seat(world,visit,item.facility_id,item.quote,item.observation))
 	candidates = scored
 	candidates.sort_custom(func(a: Dictionary,b: Dictionary) -> bool:
 		if a.score!=b.score: return a.score>b.score
@@ -283,83 +321,122 @@ func _seat_candidates_in_query(world: WorldState, visit: Dictionary, facility_id
 		return a.facility_id<b.facility_id)
 	return candidates
 
-func _clinic_wait_allows(world: WorldState, visit: Dictionary, floor_id: int, cell: Array, chair_id: String = "") -> bool:
+func _clinic_seat_allows(world: WorldState, visit: Dictionary, chair_id: String) -> bool:
 	var actor: Dictionary = world.facts.actors[visit.actor_id]
-	if actor.location.kind!="floor" or int(actor.location.floor_id)!=floor_id: return false
-	if floor_guidance==null or floor_guidance.target(world,visit.id).is_empty(): return true
-	if not floor_guidance.waiting_allowed(world,visit.id): return false
-	if not chair_id.is_empty(): return floor_guidance.scope.allows_seat(world,visit.actor_id,floor_guidance.target(world,visit.id),chair_id)
-	return floor_guidance.scope.allows(world,visit.actor_id,floor_guidance.target(world,visit.id),floor_id,cell)
+	if actor.location.kind!="floor" or int(actor.location.floor_id)!=int(world.facts.facilities[chair_id].floor_id): return false
+	var guidance: Dictionary = floor_guidance.state(world,visit.id) if floor_guidance!=null else {}
+	var target: String = guidance.get("target_id","")
+	if target.is_empty(): return true
+	return guidance.get("phase","")=="ready" and floor_guidance.scope.allows_seat(world,visit.actor_id,target,chair_id)
 
-func _dispatch_clinic_wait(world: WorldState, visit: Dictionary) -> void:
-	var target: String = floor_guidance.target(world,visit.id)
+func _dispatch_clinic_wait(world: WorldState, visit: Dictionary, actor: Dictionary, movement: Dictionary, target: String) -> void:
 	var actor_id: String = visit.actor_id
 	var intent: Dictionary = world.facts.waiting_life.seats.get(visit.id,{})
-	if intent.is_empty():
-		intent = {"id":"seat_"+visit.id,"actor_id":actor_id,"ticket_id":visit.ticket_id,"facility_id":"","public_purpose":"seat","mode":"auto","area":{},"phase":"local_wait","continuous_ticks":0,"arrived_tick":world.sim_tick,"area_travel_ticks":0,"started_tick":world.sim_tick}
+	var arriving: bool = intent.is_empty()
+	if arriving:
+		if not movement.is_empty(): return
+		intent = _standing_intent(world,visit)
 		world.facts.waiting_life.seats[visit.id] = intent
-	var movement: Dictionary = world.facts.moves.get(actor_id,{})
+	elif intent.mode=="auto" and intent.phase=="local_wait":
+		# A physical vacancy offers the next automatic seat to standing patients.
+		return
 	if not movement.is_empty():
 		if movement.get("waiting_seat_id","")!=intent.id: return
-		if space.movement_failure(world,actor_id).is_empty(): return
-		var valid: bool = _clinic_wait_allows(world,visit,int(movement.target_floor),movement.target_cell,str(intent.get("facility_id","")))
-		if not str(intent.get("facility_id","")).is_empty(): valid = valid and not _occupied(world,str(intent.facility_id),actor_id)
-		else: valid = valid and space.public_areas.safe_wait(world,actor_id,int(movement.target_floor),movement.target_cell)
-		if valid and space.movement_failure(world,actor_id).is_empty(): return
+		var id: String = str(intent.facility_id)
+		var lost: bool = intent.mode=="auto" and (not world.facts.facilities.has(id) or _occupied(world,id,actor_id))
+		if not lost and space.movement_failure(world,actor_id).is_empty(): return
 		if movement.has("detour") or movement.has("convoy") or not space.cancel_ground_move(world,actor_id): return
 		intent.facility_id = ""
-		intent.phase = "local_wait"
 	var current: Dictionary = world.facts.facilities.get(str(intent.get("facility_id","")),{})
 	if intent.mode=="manual" and not world.facts.facilities.has(str(intent.get("manual_facility_id",""))):
 		_release_seat(world,visit.id)
 		return
 	if not current.is_empty():
-		var layout: Dictionary = space.facility_layout(world,str(current.id))
-		if _clinic_wait_allows(world,visit,int(layout.floor_id),layout.patient_cell,str(current.id)) and not current.failed and not HospitalRemodel.blocked(world,str(current.id)):
-			if intent.phase=="seated": return
-			if _claim_seat(world,visit,intent,str(current.id)): return
+		if not current.failed and not HospitalRemodel.blocked(world,str(current.id)):
+			if intent.phase=="seated" and actor.get("posture","")=="seated" and actor.get("support_facility_id","")==current.id: return
+			if _clinic_seat_allows(world,visit,str(current.id)) and _claim_seat(world,visit,intent,str(current.id)): return
 		_release_seat(world,visit.id)
 		world.facts.waiting_life.seats[visit.id] = intent
 		intent.facility_id = ""
-		intent.phase = "local_wait"
 	var choices: Array = []
 	if intent.mode=="manual":
 		var id: String = str(intent.manual_facility_id)
 		if not _occupied(world,id,actor_id):
 			var quote: Dictionary = _manual_seat_quote(world,visit,id)
 			if quote.get("ok",false): quote.facility_id = id; choices.append(quote)
-	elif world.sim_tick%_ticks(content.balance.patient_behavior.scan_seconds)==0:
+	elif arriving:
 		choices = seat_candidates(world,visit.id)
 	for choice: Dictionary in choices:
-		intent.facility_id = choice.facility_id
-		intent.area = space.public_areas.for_facility(world,str(choice.facility_id))
-		intent.phase = "local_travel"
-		if space.at(world,actor_id,int(choice.floor_id),choice.patient_cell) and _claim_seat(world,visit,intent,str(choice.facility_id)): return
-		if _request_seat_move(world,intent,actor_id,int(choice.floor_id),choice.patient_cell).is_empty(): return
-		intent.facility_id = ""
-	# The guided clinic branch has no broad public-area search. Courtesy still
-	# follows free chairs, at the normal scan cadence, within the current scope.
-	if visitors!=null and world.sim_tick%_ticks(content.balance.patient_behavior.scan_seconds)==0:
-		for id: String in visitors.seated_facilities(world):
-			if intent.mode=="manual" and id!=str(intent.manual_facility_id): continue
-			if not _manual_seat_quote(world,visit,id).get("ok",false): continue
-			if visitors.yield_seat(world,id,visit.id):
-				# This identifies the courtesy area, not a chair claim or priority.
-				intent.area = space.public_areas.for_facility(world,id)
-				break
-	var actor: Dictionary = world.facts.actors[actor_id]
+		if _approach_clinic_seat(world,visit,intent,str(choice.facility_id),choice): return
+	var already_waiting: bool = intent.phase=="manual_wait"
+	intent.facility_id = ""
+	if intent.mode=="auto": intent.area = {}
 	intent.phase = "manual_wait" if intent.mode=="manual" else "local_wait"
-	if _clinic_wait_allows(world,visit,int(actor.location.floor_id),actor.location.cell) and space.public_areas.safe_wait(world,actor_id,int(actor.location.floor_id),actor.location.cell): return
+	if not already_waiting: _stand_near_clinic(world,visit,target)
+
+func _standing_intent(world: WorldState, visit: Dictionary) -> Dictionary:
+	return {"id":"seat_"+visit.id,"actor_id":visit.actor_id,"ticket_id":visit.ticket_id,"facility_id":"","public_purpose":"seat","mode":"auto","area":{},"phase":"local_wait","continuous_ticks":0,"arrived_tick":world.sim_tick,"area_travel_ticks":0,"started_tick":world.sim_tick}
+
+func _approach_clinic_seat(world: WorldState, visit: Dictionary, intent: Dictionary, id: String, quote: Dictionary) -> bool:
+	var floor_id: int = int(quote.floor_id)
+	if space.at(world,visit.actor_id,floor_id,quote.patient_cell):
+		if not _claim_seat(world,visit,intent,id): return false
+	else:
+		if not _request_seat_move(world,intent,visit.actor_id,floor_id,quote.patient_cell).is_empty(): return false
+		intent.facility_id = id
+		intent.phase = "local_travel"
+	intent.area = space.public_areas.for_facility(world,id)
+	return true
+
+func _record_vacated_seat(world: WorldState, id: String) -> void:
+	if world.facts.has("waiting_life") and world.facts.facilities[id].definition_id in PUBLIC_SEAT_DEFINITIONS:
+		world.facts.waiting_life.get_or_add("vacated_seats",{})[id] = true
+
+func _offer_vacated_seat(world: WorldState, id: String) -> void:
+	if not _seat_target_valid(world,id) or _occupied(world,id,""): return
+	var facility: Dictionary = world.facts.facilities[id]
+	var floor_id: int = int(facility.floor_id)
+	var vicinity: Rect2 = BuildGeometry.rectangle(facility).grow(HospitalClinicWaitingScope.ADJACENT_CELLS)
+	space._ensure_actor_index(world)
+	var eligible: Array[Dictionary] = []
+	for actor_id: String in space._actor_index.candidates(floor_id,vicinity):
+		if world.facts.moves.has(actor_id) or world.facts.actors[actor_id].get("posture","")!="standing": continue
+		var visit: Dictionary = world.active_visit_for_actor(actor_id)
+		if visit.is_empty(): continue
+		var intent: Dictionary = world.facts.waiting_life.seats.get(visit.id,{})
+		if intent.get("mode","")!="auto" or intent.get("phase","")!="local_wait": continue
+		var ticket: Dictionary = _unpaused_waiting_ticket(world.facts.tickets,visit)
+		if ticket.is_empty() or ticket.get("service_assigned",false) or int(ticket.get("called_tick",-1))>=0: continue
+		if _admitted(world,visit.id) or world.facts.waiting_life.needs.has(visit.id): continue
+		var guidance: Dictionary = floor_guidance.state(world,visit.id) if floor_guidance!=null else {}
+		if not guidance.is_empty() and guidance.phase!="ready": continue
+		var quote: Dictionary
+		if not str(guidance.get("target_id","")).is_empty():
+			var target: Dictionary = world.facts.facilities.get(guidance.target_id,{})
+			if target.get("floor_id",-1)!=floor_id or not floor_guidance.scope.covers_chair(world,str(target.get("room_id","")),facility): continue
+			quote = space.facility_geometry_quote(world,id,actor_id)
+		else:
+			quote = _seat_target_quote(world,visit,id)
+		if quote.ok: eligible.append({"visit":visit,"intent":intent,"quote":quote})
+	if eligible.is_empty(): return
+	var chosen: Dictionary = eligible[world.draw("community_activity",eligible.size())] if eligible.size()>1 else eligible[0]
+	_approach_clinic_seat(world,chosen.visit,chosen.intent,id,chosen.quote)
+
+func _stand_near_clinic(world: WorldState, visit: Dictionary, target: String) -> void:
+	var actor_id: String = visit.actor_id
+	var actor: Dictionary = world.facts.actors[actor_id]
+	var floor_id: int = int(actor.location.floor_id)
+	var cell: Array = actor.location.cell
+	if floor_guidance.scope.allows(world,actor_id,target,floor_id,cell) and space.public_areas.safe_wait(world,actor_id,floor_id,cell): return
 	var point: Dictionary = floor_guidance.scope.point(world,actor_id,target)
 	if point.is_empty():
 		visit.waiting_reason = "诊室附近暂无安全空位，保留就医待办"
 		return
-	intent.facility_id = ""
-	_request_seat_move(world,intent,actor_id,int(point.floor_id),point.cell)
+	_move_to_safe_wait(world,visit,point)
 
 func _manual_seat_quote(world: WorldState, visit: Dictionary, facility_id: String) -> Dictionary:
 	var target_facility: Dictionary = world.facts.facilities.get(facility_id,{})
-	if not target_facility.is_empty() and not _clinic_wait_allows(world,visit,int(target_facility.floor_id),space.facility_layout(world,facility_id).patient_cell,facility_id): return {"ok":false,"reason":"只能选择护士指定诊室附近的同层候诊座位"}
+	if not target_facility.is_empty() and not _clinic_seat_allows(world,visit,facility_id): return {"ok":false,"reason":"只能选择护士指定诊室附近的同层候诊座位"}
 	if not world.facts.facilities.has(facility_id) or not _public_seat(world,world.facts.facilities[facility_id]): return {"ok":false,"reason":"目标不是实际公共候诊座位"}
 	if not _occupied(world,facility_id,visit.actor_id): return _seat_target_quote(world,visit,facility_id)
 	# A manual target may be busy. Only its eventual former public user is
@@ -376,11 +453,11 @@ func _manual_seat_quote(world: WorldState, visit: Dictionary, facility_id: Strin
 	if not user_id.is_empty():
 		departing.append(user_id)
 		var actor: Dictionary = world.facts.actors[user_id].duplicate(true)
-		candidate.facts.actors[user_id] = actor
+		candidate.put("actors",user_id,actor)
 		actor.location = {"kind":"outside"}
 		actor.erase("support_facility_id")
 	candidate.facts.staff_life.reservations.erase(facility_id)
-	candidate.facts.adaptations.erase(facility_id)
+	candidate.erase("adaptations",facility_id)
 	space.prepare_projection(world,candidate,[facility_id])
 	# This preview only removes its declared former users. Retain the source
 	# body index while all other dynamic checks read the actual candidate facts.
@@ -412,18 +489,13 @@ func _dispatch_public_seat(world: WorldState, visit: Dictionary, intent: Diction
 	# not a current path into the other person's occupied body/adapter.
 	if selected_entry.get("manual_target",false) and _occupied(world,str(intent.get("manual_facility_id","")),actor_id): selected_entry = {}
 	var room_kinds: Array = WAITING_ROOM_KINDS
-	var waiting_for_area: bool = intent.mode=="auto" and intent.phase=="local_wait" and intent.area.is_empty()
+	if intent.mode=="auto" and intent.phase=="local_wait":
+		if underway.is_empty(): _wait_safely(world,visit,intent.area)
+		return
 	# Crossing the region boundary permits choosing furniture. It does not
 	# permit standing in a doorway: keep the ingress unless a real new route
 	# is accepted, or the current position is already safe to stop.
 	if intent.mode=="auto" and intent.phase=="area_travel" and space.public_areas.owns_arrival(world,actor_id,intent.area,"waiting_seat_id",intent.id):
-		for choice: Dictionary in seat_candidates(world,visit.id):
-			if not _request_seat_move(world,intent,actor_id,int(choice.floor_id),choice.patient_cell).is_empty(): continue
-			intent.facility_id = choice.facility_id
-			intent.phase = "local_travel"
-			intent.arrived_tick = world.sim_tick
-			space.public_areas.changed(world)
-			return
 		if not space.public_areas.try_finish_arrival(world,actor_id,intent.area,"waiting_seat_id",intent.id): return
 	if world.facts.moves.has(actor_id):
 		var movement: Dictionary = world.facts.moves[actor_id]
@@ -449,13 +521,10 @@ func _dispatch_public_seat(world: WorldState, visit: Dictionary, intent: Diction
 		intent.facility_id = ""
 		intent.phase = "local_wait"
 		space.public_areas.changed(world)
+		if intent.mode=="auto":
+			_wait_safely(world,visit,intent.area)
+			return
 	if world.facts.actors[actor_id].location.kind!="floor": return
-	# An empty automatic area is still optional standing wait. Keep the original
-	# intent, but retry a failed regional search only on the normal behavior scan.
-	# Capture this state before cancellation so a newly invalid trip checks once now.
-	if waiting_for_area and world.sim_tick%_ticks(content.balance.patient_behavior.scan_seconds)!=0:
-		_wait_safely(world,visit,intent)
-		return
 	var area: Dictionary = space.public_areas.region(world,intent.area)
 	if intent.mode=="manual" and (not world.facts.facilities.has(intent.manual_facility_id) or not _public_seat(world,world.facts.facilities[intent.manual_facility_id]) or world.facts.facilities[intent.manual_facility_id].get("failed",false) or HospitalRemodel.blocked(world,intent.manual_facility_id)):
 		visit.waiting_reason = "指定设施已不可用"
@@ -473,7 +542,7 @@ func _dispatch_public_seat(world: WorldState, visit: Dictionary, intent: Diction
 			intent.phase = "local_wait"
 			visit.waiting_reason = "附近没有可用候诊位"
 			space.public_areas.changed(world)
-			_wait_safely(world,visit,intent)
+			_wait_safely(world,visit,intent.area)
 			return
 		intent.area = selected.area
 		selected_entry = selected
@@ -504,13 +573,15 @@ func _dispatch_public_seat(world: WorldState, visit: Dictionary, intent: Diction
 			if space.at(world,actor_id,int(layout.floor_id),layout.patient_cell) and _claim_seat(world,visit,intent,target): return
 		intent.facility_id = ""
 		space.public_areas.changed(world)
-	# Seats are optional. An unsuccessful search waits for the ordinary behavior
-	# scan, without keeping a failed-seat proof or an area-arrival queue. A real
-	# arrival and an explicit manual request can search immediately.
+		if intent.mode=="auto":
+			intent.phase = "local_wait"
+			_wait_safely(world,visit,intent.area)
+			return
+	# An explicit manual request continues to wait for its specified chair.
 	var waiting: bool = intent.phase in ["local_wait","manual_wait"] and not just_arrived
 	intent.phase = "manual_wait" if intent.mode=="manual" else "local_wait"
 	if waiting and selected_entry.is_empty() and world.sim_tick%_ticks(content.balance.patient_behavior.scan_seconds)!=0:
-		_wait_safely(world,visit,intent)
+		_wait_safely(world,visit,intent.area)
 		return
 	var choices: Array = []
 	if intent.mode=="manual":
@@ -530,13 +601,7 @@ func _dispatch_public_seat(world: WorldState, visit: Dictionary, intent: Diction
 		if _claim_seat(world,visit,intent,choice.facility_id): return
 	intent.facility_id = ""
 	visit.waiting_reason = "等待指定设施" if intent.mode=="manual" else "本区等待候诊位"
-	if visitors!=null:
-		var targets: Array = [intent.manual_facility_id] if intent.mode=="manual" else space.public_areas.facilities(world,intent.area,PUBLIC_SEAT_DEFINITIONS)
-		for id: String in visitors.seated_facilities(world):
-			if not id in targets: continue
-			if not _manual_seat_quote(world,visit,id).get("ok",false): continue
-			if visitors.yield_seat(world,id,visit.id): break
-	_wait_safely(world,visit,intent)
+	_wait_safely(world,visit,intent.area)
 
 func _claim_seat(world: WorldState, visit: Dictionary, intent: Dictionary, facility_id: String) -> bool:
 	var facility: Dictionary = world.facts.facilities.get(facility_id,{})
@@ -553,25 +618,31 @@ func _claim_seat(world: WorldState, visit: Dictionary, intent: Dictionary, facil
 	space.public_areas.changed(world)
 	return true
 
-func _dispatch_safety_wait(world: WorldState, visit: Dictionary) -> bool:
-	var movement: Dictionary = world.facts.moves.get(visit.actor_id,{})
-	if movement.get("waiting_safety_visit","")!=visit.id: return false
+func _dispatch_safety_wait(world: WorldState, visit: Dictionary, movement: Dictionary) -> bool:
 	if space.public_areas.safe_wait(world,visit.actor_id,int(movement.target_floor),movement.target_cell) and space.movement_failure(world,visit.actor_id).is_empty(): return true
 	if movement.has("detour") or movement.has("convoy") or movement.get("members",[]).size()>1 or not space.cancel_ground_move(world,visit.actor_id): return true
-	_wait_safely(world,visit,world.facts.waiting_life.seats.get(visit.id,{"area":{}}))
+	var target: String = floor_guidance.target(world,visit.id) if floor_guidance!=null and floor_guidance.waiting_allowed(world,visit.id) else ""
+	if target.is_empty(): _wait_safely(world,visit,world.facts.waiting_life.seats.get(visit.id,{}).get("area",{}))
+	else: _stand_near_clinic(world,visit,target)
 	return world.facts.moves.has(visit.actor_id)
 
-func _wait_safely(world: WorldState, visit: Dictionary, intent: Dictionary, fallback: Callable = Callable()) -> void:
+func place_desk_waiter(world: WorldState, visit: Dictionary) -> void:
+	if world.facts.moves.has(visit.actor_id): return
+	_move_to_safe_wait(world,visit,space.public_areas.nearby_waiting_point(world,visit.actor_id,true))
+
+func _wait_safely(world: WorldState, visit: Dictionary, area: Dictionary) -> void:
 	var actor_id: String = str(visit.actor_id)
 	var actor: Dictionary = world.facts.actors[actor_id]
 	if space.public_areas.safe_wait(world,actor_id,int(actor.location.floor_id),actor.location.cell): return
 	var current: Dictionary = space.public_areas.current_area(world,actor_id)
 	var local: bool = space.public_areas.area_valid(world,current,WAITING_ROOM_KINDS)
-	var point: Dictionary = space.public_areas.waiting_point(world,actor_id,current if local else intent.area)
-	# A crowded local neighborhood is pending, not proof against this region.
+	var point: Dictionary = space.public_areas.waiting_point(world,actor_id,current if local else area)
 	if point.is_empty() and not local: point = space.public_areas.select(world,actor_id,[],WAITING_ROOM_KINDS,"waiting",[],9223372036854775807,{},true)
-	if point.is_empty() and fallback.is_valid(): point=fallback.call()
+	_move_to_safe_wait(world,visit,point)
+
+func _move_to_safe_wait(world: WorldState, visit: Dictionary, point: Dictionary) -> void:
 	if point.is_empty(): return
+	var actor_id: String = str(visit.actor_id)
 	space.request_move(world,actor_id,int(point.floor_id),point.cell)
 	var movement: Dictionary = world.facts.moves.get(actor_id,{})
 	if not movement.is_empty() and int(movement.target_floor)==int(point.floor_id) and movement.target_cell==point.cell: movement.waiting_safety_visit = visit.id
@@ -614,33 +685,21 @@ func patient_summary(world: WorldState, visit_id: String, low_motion: bool = fal
 		summary.reason = "附近没有可用候诊位" if _waiting(world,visit) else ""
 	return summary
 
-# The anger sampler only asks whether the existing summary has any positive
-# personality reason. Keep that contract distinct from species preferences and
-# leave the public summary, complete scores and live neighbor rules unchanged.
-func has_positive_seat_reason(world: WorldState, visit_id: String) -> bool:
-	var state: Dictionary = world.facts.get("waiting_life",{})
-	var visit: Dictionary = world.facts.visits.get(visit_id,{})
-	var seat: Dictionary = state.get("seats",{}).get(visit_id,{})
-	if visit.is_empty() or not state.get("needs",{}).get(visit_id,{}).is_empty() or seat.get("phase","")!="seated": return false
-	var facility_id: String = str(seat.get("facility_id",""))
-	if not world.facts.facilities.has(facility_id): return false
-	space.begin_route_query(world,{},space.nominal_query(world))
-	var result: bool = _positive_seat_reason_in_query(world,visit,facility_id)
-	space.end_route_query()
-	return result
-
-func _positive_seat_reason_in_query(world: WorldState, visit: Dictionary, facility_id: String) -> bool:
-	var facility: Dictionary = world.facts.facilities[facility_id]
-	if not _public_seat(world,facility): return false
-	var quote: Dictionary = _facility_quote(world,visit,facility_id)
-	if not quote.ok: return false
-	var observation: Dictionary = _environment(world,visit.actor_id,int(facility.floor_id),quote.patient_cell)
+func has_positive_seat_reason(world: WorldState, visit_id: String, observation: Dictionary) -> bool:
+	if not is_seated(world,visit_id) or not world.facts.waiting_life.needs.get(visit_id,{}).is_empty(): return false
+	var visit: Dictionary = world.facts.visits[visit_id]
+	var actor: Dictionary = world.facts.actors[visit.actor_id]
+	var facility_id: String = str(actor.support_facility_id)
+	var facility: Dictionary = world.facts.facilities.get(facility_id,{})
+	if facility.is_empty() or bool(facility.get("failed",false)) or HospitalRemodel.blocked(world,facility_id) or not _public_seat(world,facility): return false
 	var weights: Dictionary = content.definition("patient_personalities",visit.personality_id).seating.weights
 	var conditions: Dictionary = _seat_observation_conditions(visit,facility,observation)
 	for criterion: String in conditions:
 		if conditions[criterion] and int(weights.get(criterion,0))>0: return true
 	if int(weights.get("less_crowded",0))<=0 and int(weights.get("friendly_neighbor",0))<=0: return false
-	conditions = _conditions(world,visit,facility,quote.patient_cell,observation)
+	space.begin_route_query(world,{},space.nominal_query(world))
+	conditions = _conditions(world,visit,facility,actor.location.cell,observation)
+	space.end_route_query()
 	return (int(weights.get("less_crowded",0))>0 and conditions.less_crowded) or (int(weights.get("friendly_neighbor",0))>0 and conditions.friendly_neighbor)
 
 # A walking target or a standing search is not a usable chair.
@@ -713,17 +772,19 @@ func _availability_projection(world: WorldState, facility_id: String, user_id: S
 	facts.adaptations = world.facts.adaptations.duplicate()
 	var candidate: WorldState = WorldState.new(facts)
 	candidate.facts.actors[user_id].location = {"kind":"outside"}
-	candidate.facts.adaptations.erase(facility_id)
+	candidate.erase("adaptations",facility_id)
 	space.prepare_projection(world,candidate,[facility_id],[source_floor,int(world.facts.facilities[facility_id].floor_id)])
 	return {"world":candidate}
 
 func validate(world: WorldState) -> String:
 	var state: Variant = world.facts.get("waiting_life")
 	if not state is Dictionary or not world.facts.get("visits") is Dictionary or not world.facts.get("facilities") is Dictionary or not world.facts.get("tickets") is Dictionary: return "缺少候诊生活事实"
-	for collection: String in ["seats","needs","clocks"]:
+	for collection: String in ["seats","needs"]:
 		if not state.get(collection) is Dictionary: return "候诊生活集合无效："+collection
 	var toilet_error: String=toilets.validate(world)
 	if not toilet_error.is_empty(): return toilet_error
+	var queue_error: String=space.public_areas.validate_queues(world)
+	if not queue_error.is_empty(): return queue_error
 	var occupied: Dictionary = {}
 	for visit_id: Variant in state.seats:
 		var seat: Variant = state.seats[visit_id]
@@ -746,39 +807,39 @@ func validate(world: WorldState) -> String:
 		if not str(need.get("facility_id","")).is_empty() and (need.phase in ["using","returning"]):
 			if not world.facts.facilities.has(need.facility_id) or not world.facts.facilities[need.facility_id] is Dictionary or occupied.has(need.facility_id): return "生活设施引用或互斥无效"
 			occupied[need.facility_id] = true
-	for visit_id: Variant in state.clocks:
-		var clock: Variant = state.clocks[visit_id]
-		if not visit_id is String or not world.facts.visits.has(visit_id) or not clock is Dictionary or not _natural(clock.get("sequence")) or not _natural(clock.get("next_need_tick")) or not clock.get("next_purpose") is String or not clock.get("next_purpose") in ["toilet","water"]: return "生活需求时钟无效"
 	return ""
 
 func _admitted(world: WorldState, visit_id: String) -> bool:
-	for stay: Dictionary in world.facts.ward_stays.values():
-		if stay.get("visit_id","")==visit_id and stay.has("admitted_tick"): return true
-	return false
+	return world.ward_stay_for_visit(visit_id).has("admitted_tick")
 
 func _waiting_ticket(world: WorldState, visit: Dictionary) -> bool:
-	return str(visit.get("phase","")).begins_with("wait_") and not _admitted(world,str(visit.id)) and world.facts.tickets.has(visit.get("ticket_id","")) and world.facts.tickets[visit.ticket_id].get("pause_reasons",{}).is_empty()
+	return not _unpaused_waiting_ticket(world.facts.tickets,visit).is_empty() and not _admitted(world,str(visit.id))
+
+func _unpaused_waiting_ticket(tickets: Dictionary, visit: Dictionary) -> Dictionary:
+	if not str(visit.get("phase","")).begins_with("wait_"): return EMPTY_MAP
+	var ticket: Dictionary = tickets.get(visit.get("ticket_id",""),EMPTY_MAP)
+	return ticket if ticket.get("pause_reasons",EMPTY_MAP).is_empty() else EMPTY_MAP
 
 func _waiting(world: WorldState, visit: Dictionary) -> bool:
 	return _waiting_ticket(world,visit) and world.facts.actors[visit.actor_id].location.kind=="floor"
 
-func _seat_quote(world: WorldState, visit: Dictionary, facility_id: String, actor_index: Variant = null) -> Dictionary:
+func _seat_quote(world: WorldState, visit: Dictionary, facility_id: String) -> Dictionary:
 	space.begin_route_query(world,{},space.nominal_query(world))
-	var result: Dictionary = _seat_quote_in_query(world,visit,facility_id,actor_index)
+	var result: Dictionary = _seat_quote_in_query(world,visit,facility_id)
 	space.end_route_query()
 	return result
 
-func _seat_quote_in_query(world: WorldState, visit: Dictionary, facility_id: String, actor_index: Variant = null) -> Dictionary:
+func _seat_quote_in_query(world: WorldState, visit: Dictionary, facility_id: String) -> Dictionary:
 	if not world.facts.facilities.has(facility_id) or not _public_seat(world,world.facts.facilities[facility_id]): return {"ok":false,"reason":"目标不是实际公共候诊座位"}
 	var quote: Dictionary = _facility_quote(world,visit,facility_id)
 	if not quote.ok: return quote
 	var facility: Dictionary = world.facts.facilities[facility_id]
 	var observation: Dictionary = _environment(world,visit.actor_id,int(facility.floor_id),quote.patient_cell)
-	return _score_seat(world,visit,facility_id,quote,observation,actor_index)
+	return _score_seat(world,visit,facility_id,quote,observation)
 
-func _score_seat(world: WorldState, visit: Dictionary, facility_id: String, quote: Dictionary, observation: Dictionary, actor_index: Variant = null) -> Dictionary:
+func _score_seat(world: WorldState, visit: Dictionary, facility_id: String, quote: Dictionary, observation: Dictionary) -> Dictionary:
 	var facility: Dictionary = world.facts.facilities[facility_id]
-	var conditions: Dictionary = _conditions(world,visit,facility,quote.patient_cell,observation,actor_index)
+	var conditions: Dictionary = _conditions(world,visit,facility,quote.patient_cell,observation)
 	var personality: Dictionary = content.definition("patient_personalities",visit.personality_id)
 	var score: int = 0
 	var reasons: Array = []
@@ -809,14 +870,23 @@ func _facility_quote_in_query(world: WorldState, visit: Dictionary, facility_id:
 	if not route.ok or not route.has("travel_ticks"): return {"ok":false,"reason":route.get("reason","无法估计实际设施路程")}
 	return {"ok":true,"travel_ticks":int(route.travel_ticks),"patient_cell":layout.patient_cell.duplicate(),"floor_id":int(layout.floor_id)}
 
-func _using_facilities(world: WorldState) -> Dictionary:
-	var result: Dictionary = {}
+func _amenity_intents(world: WorldState) -> Array:
+	if not space.public_areas._wait_observations.is_empty() and space.public_areas._wait_observations.back()==world:
+		var intents: Array = []
+		for queue: Array in space.public_areas._decision_view(world).queues.values():
+			for intent: Dictionary in queue:
+				if intent.get("public_purpose","") in ["toilet","water"]: intents.append(intent)
+		return intents
 	var needs: Array=world.facts.get("waiting_life",{}).get("needs",{}).values()
 	for staff: Dictionary in world.facts.staff.values():
 		if staff.get("life_task",{}).get("kind","")=="amenity": needs.append(staff.life_task)
 	for stay: Dictionary in world.facts.get("visitors",{}).get("stays",{}).values():
 		if not stay.get("life_task",{}).is_empty(): needs.append(stay.life_task)
-	for need: Dictionary in needs:
+	return needs
+
+func _using_facilities(world: WorldState) -> Dictionary:
+	var result: Dictionary = {}
+	for need: Dictionary in _amenity_intents(world):
 		var id: String = str(need.get("facility_id",""))
 		if id.is_empty() or need.phase!="using": continue
 		if not result.has(id): result[id] = []
@@ -854,50 +924,39 @@ func _occupied_now(world: WorldState, facility_id: String, actor_id: String) -> 
 		# Actual arrival owns the existing facility envelope through safe exit.
 		# Walking intents and stale seated/returning labels never own a chair.
 		return world.facts.get("staff_life",{}).get("reservations",{}).has(facility_id) or not space.facility_reservation_reason(world,facility_id,actor_id).is_empty()
-	for session: Dictionary in world.facts.sessions.values():
-		if session.facility_id==facility_id: return true
+	if not space.public_areas._wait_observations.is_empty() and space.public_areas._wait_observations.back()==world:
+		if world.facts.get("staff_life",{}).get("reservations",{}).has(facility_id): return true
+		for owner: String in space.public_areas._decision_view(world).users.get(facility_id,[]):
+			if owner!=actor_id: return true
+		return false
+	if floor_guidance!=null and floor_guidance.clinic!=null:
+		if floor_guidance.clinic._clinical_owners(world,"sessions").facilities.has(facility_id): return true
+	else:
+		for session: Dictionary in world.facts.sessions.values():
+			if session.facility_id==facility_id: return true
 	if world.facts.get("staff_life",{}).get("reservations",{}).has(facility_id): return true
 	if facility_id.is_empty(): return false
-	for actor: Dictionary in world.facts.actors.values():
-		if str(actor.get("support_facility_id",""))==facility_id and str(actor.id)!=actor_id: return true
+	for id: String in world.support_actor_ids(facility_id):
+		if id!=actor_id: return true
 	for seat: Dictionary in world.facts.get("waiting_life",{}).get("seats",{}).values():
 		if seat.phase=="seated" and str(seat.facility_id)==facility_id and str(seat.actor_id)!=actor_id: return true
-	for need: Dictionary in world.facts.get("waiting_life",{}).get("needs",{}).values():
-		if need.phase in ["using","returning"] and str(need.get("facility_id",""))==facility_id and str(world.facts.visits[need.visit_id].actor_id)!=actor_id: return true
-	for staff: Dictionary in world.facts.staff.values():
-		var task: Dictionary=staff.get("life_task",{})
-		if staff.id!=actor_id and task.get("kind","")=="amenity" and task.phase in ["using","returning"] and task.get("facility_id","")==facility_id: return true
-	for stay: Dictionary in world.facts.get("visitors",{}).get("stays",{}).values():
-		var task: Dictionary=stay.get("life_task",{})
-		if stay.actor_id!=actor_id and task.get("phase","") in ["using","returning"] and task.get("facility_id","")==facility_id: return true
+	for need: Dictionary in _amenity_intents(world):
+		if need.phase in ["using","returning"] and str(need.get("facility_id",""))==facility_id and str(need.get("actor_id",world.facts.visits.get(str(need.get("visit_id","")),{}).get("actor_id","")))!=actor_id: return true
 	return false
 
 func _occupied(world: WorldState, facility_id: String, actor_id: String) -> bool:
-	if world.facts.facilities.get(facility_id,{}).get("definition_id","") in PUBLIC_SEAT_DEFINITIONS or space._route_queries.is_empty() or space._route_queries.back().world!=world:
+	if world.facts.facilities.get(facility_id,{}).get("definition_id","") in PUBLIC_SEAT_DEFINITIONS or not space.public_areas._wait_observations.is_empty() and space.public_areas._wait_observations.back()==world or space._route_queries.is_empty() or space._route_queries.back().world!=world:
 		return _occupied_now(world,facility_id,actor_id)
 	var view: Dictionary = space.read_view(world,"waiting_occupancy",_occupancy_view.bind(world))
 	var owners: Dictionary = view.owners.get(facility_id,{})
 	return view.blocked.has(facility_id) or not owners.is_empty() and (owners.size()>1 or not owners.has(actor_id))
 
-func _public_rooms(world: WorldState) -> Dictionary:
-	var result: Dictionary = {"rooms":{},"seats":{}}
-	for room: Dictionary in world.facts.rooms.values():
-		var floor_id: int = int(room.floor_id)
-		if not result.rooms.has(floor_id): result.rooms[floor_id] = []
-		result.rooms[floor_id].append({"rect":Rect2(float(room.origin[0]),float(room.origin[1]),float(room.size[0]),float(room.size[1])),"public":str(room.get("kind",room.get("definition_id",""))) in ["waiting","waiting_area","public","lobby","garden"]})
-	return result
-
 func _public_seat(world: WorldState, facility: Dictionary) -> bool:
 	if not facility.definition_id in PUBLIC_SEAT_DEFINITIONS: return false
-	var view: Dictionary = space.read_view(world,"waiting_public_rooms",_public_rooms.bind(world))
-	if view.seats.has(facility.id): return bool(view.seats[facility.id])
-	for room: Dictionary in view.rooms.get(int(facility.floor_id),[]):
-		if room.rect.has_point(Vector2(float(facility.cell[0]),float(facility.cell[1]))):
-			view.seats[facility.id] = bool(room.public)
-			return bool(room.public)
-	var available: bool = space.owned(world,int(facility.floor_id),Vector2i(int(facility.cell[0]),int(facility.cell[1])))
-	view.seats[facility.id] = available
-	return available
+	var point: Vector2i = Vector2i(int(facility.cell[0]),int(facility.cell[1]))
+	var floor_id: int = int(facility.floor_id)
+	# A unit cell intersects an integer-bounded room exactly when its anchor is inside.
+	return not space.room_use.room_bounds_intersect(world,floor_id,Rect2(Vector2(point),Vector2.ONE)) and space.owned(world,floor_id,point)
 
 # Departure is atomic with ticket removal. Physical facility envelopes remain
 # owned by their bodies until actual departure, not by the optional seat intent.
@@ -907,6 +966,7 @@ func release_for_departure(world: WorldState, visit_id: String) -> void:
 	if needs.has(visit_id):
 		var need: Dictionary = needs[visit_id]
 		toilets.leave(world,world.facts.visits[visit_id].actor_id)
+		space.public_areas.leave_queue(world,need)
 		var ticket: Dictionary = world.facts.tickets.get(need.ticket_id,{})
 		if not ticket.is_empty(): ticket.get("pause_reasons",{}).erase("need_service")
 		needs.erase(visit_id)
@@ -916,30 +976,28 @@ func _release_seat(world: WorldState, visit_id: String) -> void:
 	var seats: Dictionary = world.facts.get("waiting_life",{}).get("seats",{})
 	if not seats.has(visit_id): return
 	var actor: Dictionary = world.facts.actors[world.facts.visits[visit_id].actor_id]
-	if actor.get("support_facility_id","")==seats[visit_id].facility_id:
+	var facility_id: String = seats[visit_id].facility_id
+	if not facility_id.is_empty() and actor.get("support_facility_id","")==facility_id:
 		actor.posture = "standing"
 		actor.erase("support_facility_id")
 		space.sync_actor(world,actor.id)
 	seats.erase(visit_id)
 	space.public_areas.changed(world)
 
-func _begin_need(world: WorldState, visit: Dictionary, need_scan: Dictionary = {}) -> void:
+func _begin_need(world: WorldState, visit: Dictionary, purpose: String, toilet_rooms_by_body: Variant = null) -> void:
 	if floor_guidance!=null: floor_guidance.pause_for_need(world,visit)
-	var clock: Dictionary = world.facts.waiting_life.clocks[visit.id]
-	clock.sequence += 1
 	_release_seat(world,visit.id)
-	var need: Dictionary = {"id":visit.id+":life:"+str(clock.sequence),"visit_id":visit.id,"ticket_id":visit.ticket_id,"purpose":clock.next_purpose,
+	var need: Dictionary = {"id":visit.id+":life:"+str(world.sim_tick),"visit_id":visit.id,"ticket_id":visit.ticket_id,"purpose":purpose,
 		"started_tick":world.sim_tick,"queued_ticks":0,"phase":"seek","facility_id":"","remaining_ticks":0,
-		"return_to":{},"return_area":{},"scene_id":"","public_purpose":clock.next_purpose,"actor_id":visit.actor_id,"mode":"auto","area":{},"arrived_tick":-1}
+		"return_to":{},"return_area":{},"scene_id":"","public_purpose":purpose,"actor_id":visit.actor_id,"mode":"auto","area":{},"arrived_tick":-1}
 	var ticket: Dictionary = world.facts.tickets[visit.ticket_id]
 	if not ticket.has("pause_reasons"): ticket.pause_reasons = {}
 	ticket.pause_reasons.need_service = need.id
 	world.facts.waiting_life.needs[visit.id] = need
-	toilets.register(need)
 	space.public_areas.changed(world)
-	_dispatch_need(world,visit,need,need_scan)
+	_dispatch_need(world,visit,need,toilet_rooms_by_body)
 
-func _dispatch_need(world: WorldState, visit: Dictionary, need: Dictionary, need_scan: Dictionary = {}) -> void:
+func _dispatch_need(world: WorldState, visit: Dictionary, need: Dictionary, toilet_rooms_by_body: Variant = null) -> void:
 	if need.phase in ["using","fallback"]: return
 	if need.phase=="fallback_travel":
 		if world.facts.moves.has(visit.actor_id):
@@ -953,8 +1011,8 @@ func _dispatch_need(world: WorldState, visit: Dictionary, need: Dictionary, need
 		_start_fallback(world,visit,need)
 		return
 	if need.phase!="returning":
-		if need.purpose=="toilet": _dispatch_toilet_need(world,visit,need)
-		else: _dispatch_public_need(world,visit,need,need_scan)
+		if need.purpose=="toilet": _dispatch_toilet_need(world,visit,need,toilet_rooms_by_body)
+		else: _dispatch_public_need(world,visit,need)
 		return
 	var actor: Dictionary = world.facts.actors[visit.actor_id]
 	if not str(need.facility_id).is_empty() and not space.overlaps_facility(world,actor.id,need.facility_id):
@@ -964,8 +1022,14 @@ func _dispatch_need(world: WorldState, visit: Dictionary, need: Dictionary, need
 	if world.facts.moves.has(actor.id):
 		var movement: Dictionary = world.facts.moves[actor.id]
 		if movement.get("waiting_need_id","")!=need.id or movement.has("detour") or movement.has("convoy") or movement.get("members",[actor.id])!=[actor.id]: return
-		# Finish the recorded return leg. A furniture area is not ownership of
-		# public ground, and its absence must not cancel a real exit each step.
+		if (floor_guidance!=null and movement.has("local_move") and not movement.local_move.get("retreat",false)
+				and movement.local_move.has("rejoin")
+				and ConvoyTrail.point(movement.local_move.rejoin.cell)==ConvoyTrail.point(movement.target_cell)
+				and not movement.has("lift_boarding_call") and not space.lift_landings.queued(actor.id)
+				and need.facility_id.is_empty() and int(movement.target_floor)==int(actor.location.floor_id)):
+			if _stalled_at_waiting_point(world,visit,actor,movement) and space.cancel_ground_move(world,actor.id):
+				_finish_patient_return(world,visit,need)
+				return
 		if space.movement_failure(world,actor.id).is_empty(): return
 		if not space.cancel_ground_move(world,actor.id): return
 	# Re-select current legal standing space, not a departure coordinate or chair.
@@ -989,12 +1053,37 @@ func _dispatch_need(world: WorldState, visit: Dictionary, need: Dictionary, need
 		visit.waiting_reason = _request_need_move(world,need,actor.id,int(selected.floor_id),selected.cell)
 		return
 	if not space.public_areas.safe_wait(world,actor.id,int(actor.location.floor_id),actor.location.cell): return
+	_finish_patient_return(world,visit,need)
+
+func _stalled_at_waiting_point(world: WorldState, visit: Dictionary, actor: Dictionary, movement: Dictionary) -> bool:
+	var floor_id: int = int(actor.location.floor_id)
+	var cell: Array = actor.location.cell
+	var point := ConvoyTrail.point(cell)
+	var attempt: Dictionary = movement.get("blocked_waiting_return",{})
+	var same_leg: bool = attempt.get("cursor")==movement.cursor
+	if same_leg:
+		if attempt.tick==world.sim_tick: return false
+		var revisited: bool = point.is_equal_approx(ConvoyTrail.point(attempt.first)) or point.is_equal_approx(ConvoyTrail.point(attempt.last))
+		attempt.tick = world.sim_tick
+		attempt.last = cell
+		if not revisited: return false
+	if space.public_areas.safe_wait(world,actor.id,floor_id,movement.target_cell):
+		movement.erase("blocked_waiting_return")
+		return false
+	if not floor_guidance.reached_return_scope(world,visit,floor_id,movement.target_cell,cell): return false
+	if same_leg: return true
+	# Remember the first safe spot and the most recent position on this route leg.
+	# A stopped walker or a walker circling back has made no forward progress.
+	movement.blocked_waiting_return = {"cursor":movement.cursor,"tick":world.sim_tick,"first":cell,"last":cell}
+	return false
+
+func _finish_patient_return(world: WorldState, visit: Dictionary, need: Dictionary) -> void:
 	world.facts.tickets[need.ticket_id].pause_reasons.erase("need_service")
 	world.facts.waiting_life.needs.erase(visit.id)
 	toilets.leave(world,visit.actor_id)
 	space.public_areas.changed(world)
 
-func _dispatch_toilet_need(world: WorldState, visit: Dictionary, need: Dictionary) -> void:
+func _dispatch_toilet_need(world: WorldState, visit: Dictionary, need: Dictionary, toilet_rooms_by_body: Variant = null) -> void:
 	var actor: Dictionary=world.facts.actors[visit.actor_id]
 	var deadline: int=int(need.started_tick)+_ticks(content.balance.amenity_flow.seek_seconds)
 	var movement: Dictionary=world.facts.moves.get(actor.id,{})
@@ -1005,7 +1094,12 @@ func _dispatch_toilet_need(world: WorldState, visit: Dictionary, need: Dictionar
 			need.queued_ticks = 0
 			return
 		if not space.cancel_ground_move(world,actor.id): return
-		if failed: _leave_toilet_choice(world,need)
+		if failed:
+			if need.phase=="local_travel":
+				_record_failed_need_target(need,movement)
+				need.facility_id=""; need.phase="local_wait"
+			else:
+				_leave_toilet_choice(world,need)
 	if actor.location.kind!="floor": return
 	var service: Dictionary=_amenity("toilet")
 	var target: String=str(need.get("facility_id",""))
@@ -1016,15 +1110,12 @@ func _dispatch_toilet_need(world: WorldState, visit: Dictionary, need: Dictionar
 		_start_fallback(world,visit,need)
 		return
 	var room_id: String=str(need.get("toilet_room_id",""))
-	if not room_id.is_empty() and not space.room_use.reason(world,room_id).is_empty():
+	if not room_id.is_empty() and (int(world.facts.rooms.get(room_id,{}).get("floor_id",0))!=int(actor.location.floor_id) or not space.room_use.reason(world,room_id).is_empty()):
 		_leave_toilet_choice(world,need); room_id=""
 	if room_id.is_empty():
-		room_id=toilets.choose(world,actor.id,need.get("tried_toilets",[]))
+		room_id=toilets.choose(world,actor.id,need.get("tried_toilets",[]),toilet_rooms_by_body)
 		if room_id.is_empty():
 			toilets.leave(world,actor.id)
-			if not world.facts.staff.has(visit.actor_id) and need.get("owner_kind","")!="visitor":
-				var clock: Dictionary=world.facts.waiting_life.clocks[visit.id]
-				clock.next_need_tick=world.sim_tick+_ticks(content.balance.amenity_flow.cooldown_seconds)
 			need.phase="returning"; need.facility_id=""; need.remaining_ticks=0
 			visit.waiting_reason="没有其他可用卫生间，本次尝试结束"
 			if not world.facts.staff.has(visit.actor_id) and need.get("owner_kind","")!="visitor": _dispatch_need(world,visit,need)
@@ -1034,27 +1125,30 @@ func _dispatch_toilet_need(world: WorldState, visit: Dictionary, need: Dictionar
 	var queue: Array=toilets.members(world,room_id)
 	var joined: bool=actor.id in queue
 	if not joined or need.phase!="local_travel":
-		var point: Dictionary=toilets.point(world,room_id,actor.id)
-		if point.is_empty():
-			if not joined: _leave_toilet_choice(world,need)
+		var layout: Dictionary=toilets.layout(world,room_id)
+		if layout.is_empty():
+			visit.waiting_reason="等待队尾有实际站立空间"
 			return
-		if not space.at(world,actor.id,int(point.floor_id),point.cell):
-			need.phase="area_travel" if not joined else "local_wait"
-			if _request_need_move(world,need,actor.id,int(point.floor_id),point.cell).is_empty(): need.queued_ticks = 0
-			return
+		var points: Callable=func() -> Dictionary: return {actor.id:toilets.point(world,room_id,actor.id,layout)}
+		var walk: Callable = func(id: String,floor_id: int,cell: Array) -> void:
+			need.phase="local_wait" if joined else "area_travel"
+			if _request_need_move(world,need,id,floor_id,cell).is_empty(): need.queued_ticks=0
+		if not PhysicalQueue.advance(space,world,layout,queue,actor.id,[actor.id],need,points,walk): return
 		if not joined:
-			toilets.join(world,room_id,actor.id)
 			need.arrived_tick=world.sim_tick
 			need.phase="local_wait"
 			space.public_areas.changed(world)
-	for id: String in space.room_use.facilities(world,room_id,["FUR07","AE03"]):
-		if not toilets.turn(world,room_id,actor.id,id): continue
-		var quote: Dictionary=_facility_quote(world,visit,id)
-		if not quote.ok: continue
+	if not PhysicalQueue.is_head(queue,actor.id):
+		need.queued_ticks+=1
+		visit.waiting_reason="卫生间门外排队，保留原需求期限"
+		return
+	for id: String in space.room_use.facilities(world,room_id,["core:FUR07","core:AE03"]):
+		var post: Dictionary=_need_post(world,visit.actor_id,id,need.get("failed_targets",[]))
+		if post.is_empty(): continue
 		need.facility_id=id; need.phase="local_travel"
-		if space.at(world,actor.id,int(quote.floor_id),quote.patient_cell):
+		if space.at(world,actor.id,int(post.floor_id),post.patient_cell):
 			if _claim_need(world,visit,need,id,service): return
-		elif _request_need_move(world,need,actor.id,int(quote.floor_id),quote.patient_cell).is_empty():
+		elif _request_need_move(world,need,actor.id,int(post.floor_id),post.patient_cell).is_empty():
 			need.queued_ticks = 0
 			return
 	need.facility_id=""; need.phase="local_wait"
@@ -1063,42 +1157,35 @@ func _dispatch_toilet_need(world: WorldState, visit: Dictionary, need: Dictionar
 
 func _leave_toilet_choice(world: WorldState, need: Dictionary) -> void:
 	toilets.leave(world,need.actor_id)
+	need.erase("queue_area")
 	var previous: String=str(need.get("toilet_room_id",""))
 	var tried: Array=need.get_or_add("tried_toilets",[])
 	if not previous.is_empty() and not previous in tried: tried.append(previous)
 	need.toilet_room_id=""; need.facility_id=""; need.phase="seek"; need.arrived_tick=-1
 	space.public_areas.changed(world)
 
-func _dispatch_public_need(world: WorldState, visit: Dictionary, need: Dictionary, need_scan: Dictionary = {}) -> void:
+func _dispatch_public_need(world: WorldState, visit: Dictionary, need: Dictionary) -> void:
 	var actor: Dictionary = world.facts.actors[visit.actor_id]
 	var deadline: int = int(need.started_tick)+_ticks(content.balance.amenity_flow.seek_seconds)
 	var service: Dictionary = _amenity(need.purpose)
 	var definitions: Array = [str(service.ordinary_facility_id),str(service.universal_facility_id)]
 	var movement: Dictionary = world.facts.moves.get(actor.id,{})
 	if not movement.is_empty() and (movement.get("waiting_need_id","")!=need.id or movement.has("detour") or movement.has("convoy") or movement.get("members",[actor.id])!=[actor.id]): return
-	if not movement.is_empty() and world.sim_tick<deadline and space.movement_failure(world,actor.id).is_empty():
+	var failed: bool = not movement.is_empty() and not space.movement_failure(world,actor.id).is_empty()
+	if not movement.is_empty() and world.sim_tick<deadline and not failed:
 		need.queued_ticks=0
 		return
 	var valid_area: bool = not space.public_areas.region(world,need.area).is_empty()
 	var target_facility: Dictionary = world.facts.facilities.get(str(need.get("facility_id","")),{})
 	var invalid_target: bool = not str(need.get("facility_id","")).is_empty() and (target_facility.is_empty() or target_facility.get("failed",false) or HospitalRemodel.blocked(world,str(need.facility_id)))
-	if world.facts.moves.has(actor.id) and (world.sim_tick>=deadline or not valid_area or invalid_target or not space.movement_failure(world,actor.id).is_empty()):
+	if not movement.is_empty() and (world.sim_tick>=deadline or not valid_area or invalid_target or failed):
 		if not space.cancel_ground_move(world,actor.id): return
 		if world.sim_tick<deadline:
+			if failed: _record_failed_need_target(need,movement)
 			if need.phase=="area_travel" or not valid_area: need.area = {}; need.arrived_tick = -1
 			need.facility_id = ""
 			need.phase = "local_wait"
 			space.public_areas.changed(world)
-	if world.sim_tick<deadline and need.phase=="area_travel" and space.public_areas.owns_arrival(world,actor.id,need.area,"waiting_need_id",need.id):
-		for choice: Dictionary in _public_need_choices(world,visit,need,definitions,deadline,need_scan):
-			if not _request_need_move(world,need,actor.id,int(choice.floor_id),choice.patient_cell).is_empty(): continue
-			need.facility_id = choice.facility_id
-			need.phase = "local_travel"
-			need.arrived_tick = world.sim_tick
-			space.public_areas.join(world,need)
-			space.public_areas.changed(world)
-			return
-		space.public_areas.try_finish_arrival(world,actor.id,need.area,"waiting_need_id",need.id)
 	if actor.location.kind!="floor" or world.facts.moves.has(actor.id):
 		need.queued_ticks = 0
 		return
@@ -1106,39 +1193,26 @@ func _dispatch_public_need(world: WorldState, visit: Dictionary, need: Dictionar
 	if world.sim_tick>deadline or (world.sim_tick==deadline and not space.public_areas.contains(world,need.area,actor.id)):
 		_start_fallback(world,visit,need)
 		return
-	var selected_entry: Dictionary = {}
-	if space.public_areas.region(world,need.area).is_empty() or space.public_areas.facilities(world,need.area,definitions).is_empty() or (space.public_areas.contains(world,need.area,actor.id) and not space.public_areas.compatible_geometry(world,need.area,definitions,[actor.id])):
+	var failed_targets: Array = need.get("failed_targets",[])
+	var fixtures: Array = space.public_areas.facilities(world,need.area,definitions)
+	if not failed_targets.is_empty():
+		fixtures = fixtures.filter(func(id: String)->bool:
+			var layout: Dictionary = space.facility_layout(world,id)
+			return not [int(layout.floor_id),layout.patient_cell] in failed_targets)
+	if int(need.area.get("floor_id",0))!=int(actor.location.floor_id) or fixtures.is_empty() or (space.public_areas.contains(world,need.area,actor.id) and not space.public_areas.compatible_geometry(world,need.area,definitions,[actor.id])):
 		if world.sim_tick==deadline:
 			_start_fallback(world,visit,need)
 			return
-		var room_kinds: Array = ["","rest","toilet"]
-		# Refresh raw bodies once in this dispatch; all later posture/movement
-		# changes use the existing synchronization contract. Each selection owns
-		# a fresh read-only scope, closed before changing an intent or reservation.
-		space.begin_dynamic_route_query(world,not bool(need_scan.get("refreshed",false)))
-		var selected: Dictionary = space.public_areas.select(world,actor.id,definitions,room_kinds,need.purpose)
-		space.end_route_query()
-		if not need_scan.is_empty(): need_scan.refreshed = true
-		# Region travel and service-queue estimates retain the original seek
-		# budget gate. A late retry does not grant another 45 seconds.
-		if selected.is_empty() or int(selected.start_ticks)>deadline-world.sim_tick:
+		var room_kinds: Array = ["","core:rest","core:toilet"]
+		var selected: Dictionary = space.public_areas.select(world,actor.id,definitions,room_kinds,need.purpose,[],HospitalTransit.MAX_TICK,{},true,[],failed_targets)
+		if selected.is_empty():
 			_start_fallback(world,visit,need)
 			return
 		need.area = selected.area
-		selected_entry = selected
+		fixtures = space.public_areas.facilities(world,need.area,definitions)
 		need.arrived_tick = -1
-		need.erase("joined_seq")
+		space.public_areas.leave_queue(world,need)
 		need.phase = "area_travel"
-		space.public_areas.changed(world)
-	if not space.public_areas.contains(world,need.area,actor.id):
-		need.queued_ticks = 0
-		var point: Dictionary = selected_entry if not selected_entry.is_empty() else space.public_areas.arrival_point(world,actor.id,need.area)
-		if not point.is_empty(): visit.waiting_reason = _request_need_move(world,need,actor.id,int(point.floor_id),point.cell)
-		elif world.sim_tick==deadline: _start_fallback(world,visit,need)
-		return
-	if int(need.arrived_tick)<0:
-		need.arrived_tick = world.sim_tick
-		space.public_areas.join(world,need)
 		space.public_areas.changed(world)
 	if need.phase=="local_travel" and not str(need.get("facility_id","")).is_empty():
 		var target: String = str(need.facility_id)
@@ -1148,63 +1222,65 @@ func _dispatch_public_need(world: WorldState, visit: Dictionary, need: Dictionar
 		need.facility_id = ""
 		space.public_areas.changed(world)
 	need.phase = "local_wait"
-	if world.sim_tick<deadline and not space.public_areas.should_recheck(world,need,definitions):
-		_wait_need(world,visit,need)
-		return
-	var choices: Array = _public_need_choices(world,visit,need,definitions,deadline,need_scan)
-	for choice: Dictionary in choices:
-		need.facility_id = choice.facility_id
-		if not space.at(world,actor.id,int(choice.floor_id),choice.patient_cell):
-			need.queued_ticks = 0
-			need.phase = "local_travel"
-			visit.waiting_reason = _request_need_move(world,need,actor.id,int(choice.floor_id),choice.patient_cell)
-			return
-		if _claim_need(world,visit,need,choice.facility_id,service): return
+	var walk: Callable = func(id: String,floor_id: int,cell: Array) -> void:
+		if world.sim_tick<deadline: _request_need_move(world,need,id,floor_id,cell)
+	if space.public_areas.wait_in_queue(world,need,fixtures,walk):
+		if int(need.arrived_tick)<0: need.arrived_tick=world.sim_tick
+		var facility_id: String=need.queue_facility_id
+		if space.public_areas.is_service_head(world,need,facility_id) and (world.sim_tick==deadline or space.public_areas.should_recheck(world,need,definitions)):
+			var post: Dictionary=_need_post(world,actor.id,facility_id,failed_targets)
+			if not post.is_empty():
+				if space.at(world,actor.id,int(post.floor_id),post.patient_cell):
+					if _claim_need(world,visit,need,facility_id,service): return
+				elif world.sim_tick<deadline and _request_need_move(world,need,actor.id,int(post.floor_id),post.patient_cell).is_empty():
+					need.facility_id=facility_id
+					need.queued_ticks=0
+					need.phase="local_travel"
+					space.public_areas.changed(world)
+					return
+			space.public_areas.remember_wait(world,need,definitions)
 	need.facility_id = ""
 	if world.sim_tick==deadline:
 		_start_fallback(world,visit,need)
 		return
-	space.public_areas.remember_wait(world,need,definitions)
-	_wait_need(world,visit,need)
+	if need.has("queue_facility_id"):
+		need.queued_ticks=0 if world.facts.moves.has(actor.id) else int(need.queued_ticks)+1
+		visit.waiting_reason = "等待饮水队伍前进"
+	else:
+		_wait_need(world,visit,need)
 
 func _request_need_move(world: WorldState, need: Dictionary, actor_id: String, floor_id: int, cell: Array) -> String:
 	var current: Dictionary = world.facts.moves.get(actor_id,{})
 	if current.get("waiting_need_id","")==need.id and int(current.target_floor)==floor_id and current.target_cell==cell: return ""
-	var reason: String = space.request_move(world,actor_id,floor_id,cell)
+	var local: bool = need.purpose=="water" and need.phase in ["area_travel","local_wait","local_travel"]
+	var reason: String = space.request_floor_move(world,actor_id,floor_id,cell) if local else space.request_move(world,actor_id,floor_id,cell)
 	var movement: Dictionary = world.facts.moves.get(actor_id,{})
 	if reason.is_empty() and not movement.is_empty() and int(movement.target_floor)==floor_id and movement.target_cell==cell: movement.waiting_need_id = need.id
 	return reason
 
-func _public_need_choices(world: WorldState, visit: Dictionary, need: Dictionary, definitions: Array, deadline: int, need_scan: Dictionary = {}) -> Array:
-	var actor: Dictionary = world.facts.actors[visit.actor_id]
-	var choices: Array = []
-	# Local facility choices share the dispatch's existing first refresh with
-	# region selection. Each query still closes before movement or reservation;
-	# independent callers retain a fresh raw-body read through the empty default.
-	space.begin_dynamic_route_query(world,not bool(need_scan.get("refreshed",false)))
-	if not need_scan.is_empty(): need_scan.refreshed = true
-	for id: String in space.public_areas.facilities(world,need.area,definitions):
-		if not space.public_areas.turn(world,need,id): continue
-		if world.sim_tick==deadline:
-			var layout: Dictionary = space.facility_layout(world,id)
-			if not space.at(world,actor.id,int(layout.floor_id),layout.patient_cell): continue
-		var quote: Dictionary = _facility_quote(world,visit,id)
-		if quote.ok and world.sim_tick+int(quote.travel_ticks)<=deadline:
-			quote.facility_id = id
-			choices.append(quote)
-	space.end_route_query()
-	choices.sort_custom(func(a: Dictionary,b: Dictionary)->bool: return a.travel_ticks<b.travel_ticks if a.travel_ticks!=b.travel_ticks else a.facility_id<b.facility_id)
-	return choices
+func _record_failed_need_target(need: Dictionary, movement: Dictionary) -> void:
+	var targets: Array = need.get_or_add("failed_targets",[])
+	var target: Array = [int(movement.target_floor),movement.target_cell.duplicate()]
+	if not target in targets: targets.append(target)
+
+func _need_post(world: WorldState, actor_id: String, facility_id: String, failed_targets: Array) -> Dictionary:
+	if HospitalRemodel.blocked(world,facility_id) or _occupied(world,facility_id,actor_id): return {}
+	if not space.facility_geometry_quote(world,facility_id,actor_id).ok: return {}
+	var layout: Dictionary = space.facility_layout(world,facility_id)
+	var floor_id: int = int(layout.floor_id)
+	if [floor_id,layout.patient_cell] in failed_targets: return {}
+	return {"floor_id":floor_id,"patient_cell":layout.patient_cell}
 
 func _claim_need(world: WorldState, visit: Dictionary, need: Dictionary, facility_id: String, service: Dictionary) -> bool:
 	if _occupied(world,facility_id,visit.actor_id) or HospitalRemodel.blocked(world,facility_id) or world.facts.facilities.get(facility_id,{}).get("failed",true): return false
 	if need.purpose=="toilet":
-		if not toilets.turn(world,str(need.get("toilet_room_id","")),visit.actor_id,facility_id): return false
-	elif not space.public_areas.turn(world,need,facility_id): return false
+		if not PhysicalQueue.is_head(toilets.members(world,str(need.get("toilet_room_id",""))),visit.actor_id): return false
+	elif not space.public_areas.is_service_head(world,need,facility_id): return false
 	if not space.reserve_facility(world,facility_id,visit.actor_id,visit.actor_id).is_empty(): return false
 	need.facility_id = facility_id
 	need.phase = "using"
 	if need.purpose=="toilet": toilets.leave(world,visit.actor_id)
+	else: space.public_areas.leave_queue(world,need)
 	need.queued_ticks = 0
 	need.remaining_ticks = _ticks(service.ordinary_seconds)
 	need.use_started_tick=world.sim_tick
@@ -1234,6 +1310,7 @@ func _try_finish_fallback_travel(world: WorldState, actor_id: String, need_id: S
 
 func _start_fallback(world: WorldState, visit: Dictionary, need: Dictionary) -> void:
 	if need.purpose=="toilet": toilets.leave(world,visit.actor_id)
+	else: space.public_areas.leave_queue(world,need)
 	if world.facts.moves.has(visit.actor_id) or world.facts.actors[visit.actor_id].location.kind!="floor": return
 	if world.facts.staff.has(visit.actor_id) or need.get("owner_kind","")=="visitor":
 		need.phase="returning"
@@ -1257,11 +1334,12 @@ func _start_fallback(world: WorldState, visit: Dictionary, need: Dictionary) -> 
 			if space.public_areas.should_recheck(world,safety,[],[],{"safe_fallback":true}):
 				point = space.public_areas.waiting_point(world,actor.id,local)
 				if point.is_empty(): space.public_areas.remember_wait(world,safety,[],[],{"safe_fallback":true})
-		# A local vacancy proof cannot stand for the rest of the public floor.
 		if point.is_empty():
-			point = space.public_areas.floor_waiting_point(world,actor.id)
+			point = space.public_areas.nearby_waiting_point(world,actor.id)
 		if not point.is_empty():
 			visit.waiting_reason = _request_need_move(world,need,actor.id,int(point.floor_id),point.cell)
+		else:
+			visit.waiting_reason = "附近暂无安全位置，等待通路空出"
 		return
 	need.facility_id = ""
 	need.phase = "fallback"
@@ -1282,60 +1360,37 @@ func _complete_need(world: WorldState, visit: Dictionary, need: Dictionary) -> v
 		visit.anger = minf(100.0,float(visit.anger)+float(content.balance.amenity_flow.fallback_anger))
 	elif environment!=null:
 		environment.record_use(world,str(need.purpose)+"_completed",need.facility_id,need.id)
-	var clock: Dictionary = world.facts.waiting_life.clocks[visit.id]
-	clock.next_need_tick = world.sim_tick+_ticks(content.balance.amenity_flow.cooldown_seconds)
-	clock.next_purpose = "water" if need.purpose=="toilet" else "toilet"
 	need.phase = "returning"
 	need.remaining_ticks = 0
 	visit.waiting_reason = "生活服务结束，返回当前合法候诊区域"
 	_dispatch_need(world,visit,need)
 
-# Each automatic selection is read-only until its eventual reservation. Keep this
-# index local to that selection, so the next visitor sees current actors and seats.
-func _condition_actor_index(world: WorldState) -> Dictionary:
-	var size: float = maxf(1.0,float(content.balance.patient_behavior.crowd_radius_cells))
-	var floors: Dictionary = {}
-	var order: int = 0
-	for actor: Dictionary in world.facts.actors.values():
-		order += 1
-		if world.facts.staff.has(actor.id) or actor.location.kind!="floor": continue
-		var floor_id: int = int(actor.location.floor_id)
-		if not floors.has(floor_id): floors[floor_id] = {}
-		var point: Vector2 = Vector2(float(actor.location.cell[0]),float(actor.location.cell[1]))
-		var bucket: Vector2i = Vector2i(floori(point.x/size),floori(point.y/size))
-		if not floors[floor_id].has(bucket): floors[floor_id][bucket] = []
-		floors[floor_id][bucket].append({"order":order,"actor":actor})
-	return {"bucket_size":size,"floors":floors}
-
-func _condition_actors(world: WorldState, floor_id: int, cell: Array, actor_index: Variant) -> Array:
-	if actor_index==null: return world.facts.actors.values()
-	if actor_index.is_empty(): actor_index.merge(_condition_actor_index(world))
-	var buckets: Dictionary = actor_index.floors.get(floor_id,{})
-	var radius: float = float(content.balance.patient_behavior.crowd_radius_cells)
-	var size: float = float(actor_index.bucket_size)
+# Standing and lying bodies, and the convoy index, cover the point half a
+# clearance square from each member's anchor. Exact distance uses the anchor.
+func _condition_actors(world: WorldState, floor_id: int, cell: Array) -> Array:
+	space._ensure_actor_index(world)
+	var max_center_offset: float = ceilf(content.max_body_width_or_depth_m/HospitalSpace.CELL_METERS)*0.5
+	var radius: float = float(content.balance.patient_behavior.crowd_radius_cells)+max_center_offset+0.001
 	var center: Vector2 = Vector2(float(cell[0]),float(cell[1]))
-	var rows: Array = []
-	# Match the Vector2 precision used by the exact distance check. Raw doubles
-	# just below a bucket edge may round onto its three-cell radius boundary.
-	for y: int in range(floori((center.y-radius)/size),floori((center.y+radius)/size)+1):
-		for x: int in range(floori((center.x-radius)/size),floori((center.x+radius)/size)+1):
-			rows.append_array(buckets.get(Vector2i(x,y),[]))
-	# Spatial bucket traversal must not change the original fact iteration order.
-	rows.sort_custom(func(a: Dictionary,b: Dictionary) -> bool: return int(a.order)<int(b.order))
+	var ids: Dictionary = {}
+	for owner: String in space._actor_index.candidates(floor_id,Rect2(center-Vector2.ONE*radius,Vector2.ONE*radius*2.0)):
+		for id: String in space._convoy_members.get(owner,[owner]): ids[id] = true
 	var actors: Array = []
-	for row: Dictionary in rows: actors.append(row.actor)
+	for id: String in ids:
+		if not world.facts.staff.has(id): actors.append(world.facts.actors[id])
 	return actors
 
 # Purpose owners distinguish a stationary patient in service from an idle body.
 # This view lives only within the existing synchronous seat-query scope.
 func _busy_friend_actors(world: WorldState) -> Dictionary:
 	var busy: Dictionary = {}
-	for patient: Dictionary in world.facts.visits.values():
+	for id: String in world.active_visit_ids(false):
+		var patient: Dictionary = world.facts.visits[id]
 		var ticket: Dictionary = world.facts.tickets.get(patient.get("ticket_id",""),{})
 		if not _waiting_ticket(world,patient) or int(ticket.get("called_tick",-1))>=0 or world.facts.preparations.has(patient.id) or world.facts.get("waiting_life",{}).get("needs",{}).has(patient.id) or (floor_guidance!=null and floor_guidance.working(world,patient.id)):
 			busy[patient.actor_id] = true
 	for stay: Dictionary in world.facts.get("visitors",{}).get("stays",{}).values():
-		if not stay.phase in ["waiting","to_waiting"] or not stay.get("life_task",{}).is_empty(): busy[stay.actor_id] = true
+		if stay.phase!="waiting" or not stay.life_task.is_empty(): busy[stay.actor_id] = true
 	return busy
 
 func _idle_public_friend(world: WorldState, actor: Dictionary) -> bool:
@@ -1348,12 +1403,12 @@ func _idle_public_friend(world: WorldState, actor: Dictionary) -> bool:
 	var point:=Vector2i(roundi(actor.location.cell[0]),roundi(actor.location.cell[1]))
 	return space.public_areas.public_point(world,int(actor.location.floor_id),point)
 
-func _conditions(world: WorldState, visit: Dictionary, facility: Dictionary, cell: Array, observation: Dictionary, actor_index: Variant = null) -> Dictionary:
+func _conditions(world: WorldState, visit: Dictionary, facility: Dictionary, cell: Array, observation: Dictionary) -> Dictionary:
 	var nearby: int = 0
 	var friendly: bool = false
 	var radius: float = float(content.balance.patient_behavior.crowd_radius_cells)
 	var crowded_at: int = int(content.balance.patient_behavior.crowded_neighbors_min)
-	for actor: Dictionary in _condition_actors(world,int(facility.floor_id),cell,actor_index):
+	for actor: Dictionary in _condition_actors(world,int(facility.floor_id),cell):
 		if actor.id==visit.actor_id or world.facts.staff.has(actor.id) or actor.location.kind!="floor" or int(actor.location.floor_id)!=int(facility.floor_id): continue
 		if Vector2(float(actor.location.cell[0]),float(actor.location.cell[1])).distance_to(Vector2(float(cell[0]),float(cell[1])))>radius: continue
 		var pair: Array = [visit.actor_id,actor.id]
@@ -1372,8 +1427,8 @@ func _conditions(world: WorldState, visit: Dictionary, facility: Dictionary, cel
 
 func _seat_observation_conditions(visit: Dictionary, facility: Dictionary, observation: Dictionary) -> Dictionary:
 	return {"quiet":float(observation.noise)<=0,
-		"calm_available":facility.definition_id=="FUR49" and float(visit.anger)>=float(content.balance.seat_choice.calm_minimum_anger) and not visit.get("chair_calm_claimed",false),
-		"noise_reduction":facility.definition_id=="FUR50" and float(observation.noise)>0,"clean_ground":bool(observation.clean),
+		"calm_available":facility.definition_id=="core:FUR49" and float(visit.anger)>=float(content.balance.seat_choice.calm_minimum_anger) and not visit.get("chair_calm_claimed",false),
+		"noise_reduction":facility.definition_id=="core:FUR50" and float(observation.noise)>0,"clean_ground":bool(observation.clean),
 		"decor_nearby":observation.get("decor_nearby",false),"casual_scene_nearby":observation.get("casual_scene_nearby",false)}
 
 func _preferred(_world: WorldState, visit: Dictionary, facility: Dictionary, observation: Dictionary) -> bool:
@@ -1381,10 +1436,11 @@ func _preferred(_world: WorldState, visit: Dictionary, facility: Dictionary, obs
 	if preferences.is_empty(): return true
 	var function: String = str(content.facility_definition(facility.definition_id).get("environment_function",""))
 	for preference: String in preferences:
-		var matches: bool = bool(observation.get(preference,false))
-		if function=="seat_shade" and preference in ["light","shade"]: matches = preference=="shade"
-		elif function in ["seat_moist","seat_dry"] and preference in ["moist","dry"]: matches = function=="seat_"+preference
-		elif function=="seat_cool" and preference=="cool": matches = true
+		var sample: String = PREFERENCE_SAMPLES.get(preference,"")
+		var matches: bool = bool(observation.get(sample,false))
+		if function=="seat_shade" and sample in ["light","shade"]: matches = sample=="shade"
+		elif function in ["seat_moist","seat_dry"] and sample in ["moist","dry"]: matches = function=="seat_"+sample
+		elif function=="seat_cool" and sample=="cool": matches = true
 		if preference in facility.get("preferences",[]) or matches: return true
 	return false
 
@@ -1392,7 +1448,7 @@ func _environment(world: WorldState, actor_id: String, floor_id: int, cell: Arra
 	# Seat consumers use values and preferences. Their reachable crowd/friend
 	# conditions are computed separately, so do not acquire unused people detail.
 	if environment!=null:
-		return environment.sample_at(world,floor_id,cell,actor_id) if environment.has_method("sample_at") else environment.environment_at(world,floor_id,cell,actor_id)
+		return environment.sample_at(world,floor_id,cell,actor_id)
 	return {"value":float(content.balance.environment.base)+float(content.balance.environment.clean_bonus),"noise":0.0,"dirt":false,"clean":true,"water":false}
 
 func _chair(definition_id: String) -> Dictionary:
@@ -1401,17 +1457,10 @@ func _chair(definition_id: String) -> Dictionary:
 	return {}
 
 func _amenity(purpose: String) -> Dictionary:
-	for service: Dictionary in content.catalog.amenity_services:
-		if service.purpose==purpose: return service
-	return {}
+	return content.amenity_service(purpose)
 
 func _scene(purpose: String, personality_id: String) -> String:
-	var fallback: String = ""
-	for scene: Dictionary in content.catalog.amenity_scenes:
-		if scene.purpose!=purpose: continue
-		if scene.get("personality_id")==personality_id: return scene.id
-		if scene.get("personality_id")==null: fallback = scene.id
-	return fallback
+	return content.amenity_scene(purpose,personality_id)
 
 func _ticks(seconds: Variant) -> int:
 	return ceili(float(seconds)/WorldState.TICK_SECONDS)

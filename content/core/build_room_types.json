@@ -1,82 +1,46 @@
 [
   {
     "id": "gp",
-    "min_inner_size": [
-      1,
-      1
-    ],
     "name": "@zh:core.build_room_types.gp.name",
     "requires_research": []
   },
   {
     "id": "treatment",
-    "min_inner_size": [
-      1,
-      1
-    ],
     "name": "@zh:core.build_room_types.treatment.name",
     "requires_research": []
   },
   {
     "id": "operating_room",
-    "min_inner_size": [
-      1,
-      1
-    ],
     "name": "@zh:core.build_room_types.operating_room.name",
     "requires_research": []
   },
   {
     "id": "ward",
-    "min_inner_size": [
-      1,
-      1
-    ],
     "name": "@zh:core.build_room_types.ward.name",
     "requires_research": []
   },
   {
     "id": "doctor_office",
-    "min_inner_size": [
-      1,
-      1
-    ],
     "name": "@zh:core.build_room_types.doctor_office.name",
     "requires_research": []
   },
   {
     "id": "research",
-    "min_inner_size": [
-      1,
-      1
-    ],
     "name": "@zh:core.build_room_types.research.name",
     "requires_research": []
   },
   {
     "id": "rest",
-    "min_inner_size": [
-      1,
-      1
-    ],
     "name": "@zh:core.build_room_types.rest.name",
     "requires_research": []
   },
   {
     "id": "dormitory",
-    "min_inner_size": [
-      1,
-      1
-    ],
     "name": "@zh:core.build_room_types.dormitory.name",
     "requires_research": []
   },
   {
     "id": "toilet",
-    "min_inner_size": [
-      1,
-      1
-    ],
     "name": "@zh:core.build_room_types.toilet.name",
     "requires_research": []
   }

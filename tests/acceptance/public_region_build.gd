@@ -19,14 +19,14 @@ class ReferenceAreas extends HospitalPublicAreas:
 		_regions.clear()
 		_by_facility.clear()
 		by_floor.clear()
-		var allowed: Array = ["FUR06","FUR07","FUR09","FUR10","FUR11","FUR12","FUR13","FUR14","FUR15","FUR16","FUR17","FUR49","FUR50","FUR51","FUR52","AE01","AE02","AE03","RC01","RC02","RC03"]
+		var allowed: Array = ["core:FUR06","core:FUR07","core:FUR09","core:FUR10","core:FUR11","core:FUR12","core:FUR13","core:FUR14","core:FUR15","core:FUR16","core:FUR17","core:FUR49","core:FUR50","core:FUR51","core:FUR52","core:AE01","core:AE02","core:AE03","core:RC01","core:RC02","core:RC03"]
 		for id: String in world.ids("facilities"):
 			var facility: Dictionary = world.facts.facilities[id]
 			if facility.get("stored",false) or not facility.definition_id in allowed: continue
 			var floor: int = int(facility.floor_id)
 			var origin: Vector2i = Vector2i(facility.cell[0],facility.cell[1])
 			var room: String = _room_at(world,floor,origin)
-			if not room.is_empty() and not world.facts.rooms[room].kind in ["rest","toilet"]: continue
+			if not room.is_empty() and not world.facts.rooms[room].kind in ["core:rest","core:toilet"]: continue
 			var footprint: Rect2i = Rect2i(origin,Vector2i(facility.footprint[0],facility.footprint[1]))
 			var visited: Dictionary = {}
 			var layer: Array[Vector2i] = []
@@ -86,13 +86,14 @@ class ReferenceAreas extends HospitalPublicAreas:
 			if not connector.get("stored",false) and HospitalTransit.has_stop(connector,floor) and BuildGeometry.rectangle(connector).has_point(Vector2(point)): return true
 		return false
 
-func run_case(database: HospitalContent) -> Dictionary:
-	_content = database
+func run_case(_database: HospitalContent) -> Dictionary:
+	# The present cast needs a two-cell starting width to exercise expansion.
+	_content = preload("res://tests/acceptance/bed_passage.gd").NarrowBedContent.new()
 	var x: Dictionary = _build_fixture()
 	var validation: String = x.world.validate(_content)
 	var actual_space: HospitalSpace = HospitalSpace.new(_content)
 	var reference_space: HospitalSpace = HospitalSpace.new(_content)
-	var actual: HospitalPublicAreas = HospitalPublicAreas.new(actual_space)
+	var actual: HospitalPublicAreas = actual_space.public_areas
 	var reference: ReferenceAreas = ReferenceAreas.new(reference_space)
 	var observations: Array = [_compare_build("cold",x.world,actual,reference)]
 	var west: Dictionary = actual._by_facility.get("west_chair",{})
@@ -105,11 +106,15 @@ func run_case(database: HospitalContent) -> Dictionary:
 	observations.append(_compare_build("completed_floor_without_facilities",x.world,actual,reference,3))
 	checks.empty_upper_floor_has_no_area = actual._cell_region(3,Vector2i(32,64)).is_empty() and not actual._floor_regions.has(3)
 	var tick: int = x.world.sim_tick
-	var quote: Dictionary = _bed_expansion(x)
-	checks.real_bed_expansion_quoted = not quote.is_empty()
-	if not quote.is_empty():
-		x.world.facts.adaptations[BED] = quote
-		x.space.reservation_changed(x.world,BED)
+	var layout_revision: int = x.world.geometry_revision
+	var user: Dictionary = x.world.facts.actors[BED_USER]
+	var cached_entry: Dictionary = actual._entry_geometry_view(x.world,user,west)
+	var reserved: String = actual_space.reserve_facility(x.world,BED,BED_USER,BED_USER)
+	var expanded: Dictionary = x.world.facts.adaptations.get(BED,{})
+	checks.real_bed_expanded = reserved.is_empty() and expanded.get("footprint",[])==[3,3]
+	actual._ensure(x.world)
+	checks.entry_refreshed_after_reservation = layout_revision==x.world.geometry_revision and not is_same(cached_entry,
+		actual._entry_geometry_view(x.world,user,actual._by_facility.west_chair))
 	var cell := Vector2i(37,70)
 	checks.block_target_in_original_west_area = west.get("cells",{}).has(cell)
 	x.world.facts.floors.overrides["1"].blocked.append([cell.x,cell.y])
@@ -118,8 +123,8 @@ func run_case(database: HospitalContent) -> Dictionary:
 	checks.same_tick_geometry_rebuilt = x.world.sim_tick==tick and not is_same(west,actual._by_facility.get("west_chair",{})) and actual._cell_region(1,cell).is_empty()
 	checks.unaffected_floor_retains_its_projection = is_same(upper,actual._by_facility.get("upper_west_chair",{}))
 	checks.expanded_input_valid = x.world.validate(_content).is_empty()
-	if not quote.is_empty():
-		checks.private_bed_remains_excluded_after_expansion = not actual._by_facility.has(BED) and _footprint_excluded(actual,1,x.world.facts.facilities[BED].cell,quote.footprint)
+	if not expanded.is_empty():
+		checks.private_bed_remains_excluded_after_expansion = not actual._by_facility.has(BED) and _footprint_excluded(actual,1,x.world.facts.facilities[BED].cell,expanded.footprint)
 	var frozen: Dictionary = x.world.freeze()
 	var restored: WorldState = WorldState.new(frozen.duplicate(true))
 	var before_restore: Dictionary = actual._by_facility.get("west_chair",{})
@@ -133,21 +138,20 @@ func run_case(database: HospitalContent) -> Dictionary:
 	x.p.environment = null
 	x.e.waiting_life = null
 	x.l.environment = null
-	x.l.visitors = null
 	x.c.recruitment = null
 	return {"ok":ok,"validation":validation,"checks":checks,"observations":observations,"canonical_component_calculations":components}
 
 func _build_fixture() -> Dictionary:
 	var x: Dictionary = _fixture()
-	HospitalFactory._add_room(x.world,{"id":"west","type":"rest","anchor":[34,66],"size":[10,12],"door":{"definition_id":"DR04","offset":3}},_content)
-	HospitalFactory._add_room(x.world,{"id":"east","type":"ward","anchor":[48,66],"size":[10,12],"door":{"definition_id":"DR04","offset":3}},_content)
-	_facility(x,"west_chair","FUR06",[36,68],"west")
-	_facility(x,"east_chair","FUR09",[49,82])
-	_facility(x,BED,"EQ05",[51,69],"east")
-	_facility(x,STORED,"FUR09",[41,70],"west")
+	HospitalFactory._add_room(x.world,{"id":"west","type":"core:rest","anchor":[34,66],"size":[10,12],"door":{"definition_id":"core:DR04","offset":3}},_content)
+	HospitalFactory._add_room(x.world,{"id":"east","type":"core:ward","anchor":[48,66],"size":[10,12],"door":{"definition_id":"core:DR04","offset":3}},_content)
+	_facility(x,"west_chair","core:FUR06",[36,68],"west")
+	_facility(x,"east_chair","core:FUR09",[49,82])
+	_facility(x,BED,"core:EQ05",[51,69],"east")
+	_facility(x,STORED,"core:FUR09",[41,70],"west")
 	x.world.facts.facilities[STORED].stored = true
-	_facility(x,NONBLOCKING,"FUR23",[40,70],"west")
-	x.world.facts.actors[BED_USER] = {"id":BED_USER,"name":BED_USER,"species_id":"S49","location":{"kind":"floor","floor_id":1,"cell":[58,88],"height_m":0.0},"facing":0.0,"posture":"standing"}
+	_facility(x,NONBLOCKING,"core:FUR23",[40,70],"west")
+	x.world.facts.actors[BED_USER] = {"id":BED_USER,"name":BED_USER,"species_id":"core:S59","location":{"kind":"floor","floor_id":1,"cell":[58,88],"height_m":0.0},"facing":0.0,"posture":"standing"}
 	# Legal calculation boundary: all ground plots are owned, while completed
 	# upper modules exist only above the original plot. No movement is skipped.
 	x.world.facts.floors.overrides["1"].plots.clear()
@@ -175,16 +179,6 @@ func _build_fixture() -> Dictionary:
 	x.m.ensure(x.world)
 	x.world.touch()
 	return x
-
-func _bed_expansion(x: Dictionary) -> Dictionary:
-	for species: Dictionary in _content.catalog.species:
-		x.world.facts.actors[BED_USER].species_id = species.id
-		var quote: Dictionary = x.space.facility_geometry_quote(x.world,BED,BED_USER)
-		if not quote.ok or quote.footprint==x.world.facts.facilities[BED].footprint: continue
-		quote.erase("ok")
-		quote.owner_id = BED_USER
-		return quote
-	return {}
 
 func _compare_build(label: String, world: WorldState, actual: HospitalPublicAreas, reference: HospitalPublicAreas, requested_floor: int = 0) -> Dictionary:
 	var before: Dictionary = world.freeze()

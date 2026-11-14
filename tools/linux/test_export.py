@@ -13,17 +13,17 @@ class ExportContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);binary=root/'library.so';binary.write_bytes(b'x'*(1048576-5)+b'/workspace/private/source.c')
             with self.assertRaisesRegex(ValueError,'leaked'):e.audit_public_paths([binary],['/workspace/'])
-            binary.write_bytes(b'dependencies/scip/source.c');e.audit_public_paths([binary],['/workspace/'])
+            binary.write_bytes(b'dependencies/sqlite/source.c');e.audit_public_paths([binary],['/workspace/'])
     def test_default_state_is_isolated_sibling(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);paths=e.state_paths(None,root/'source',root/'release',root/'data')
-            self.assertEqual(paths['root'],str(root/'release.state'))
-            self.assertEqual(paths['XDG_DATA_HOME'],str(root/'data'))
+            self.assertEqual(Path(paths['root']),root/'release.state')
+            self.assertEqual(Path(paths['XDG_DATA_HOME']),root/'data')
             self.assertFalse((root/'release.state').exists())
     def test_custom_state_path(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);paths=e.state_paths(root/'custom',root/'source',root/'release',root/'data')
-            self.assertEqual(paths['HOME'],str(root/'custom/home'))
+            self.assertEqual(Path(paths['HOME']),root/'custom/home')
     def test_state_overlap_and_reuse_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
@@ -35,8 +35,8 @@ class ExportContracts(unittest.TestCase):
         e.validate_distribution_component('gmp',{'distribution':'system','requirement':'verified distribution GMP ABI'})
         with self.assertRaises(ValueError): e.validate_distribution_component('gmp',{'distribution':'system'})
     def test_bundled_lgpl_needs_corresponding_sources(self):
-        with self.assertRaisesRegex(ValueError,'source/build'): e.validate_distribution_component('mpfr',{'distribution':'bundled'})
-        e.validate_distribution_component('mpfr',{'distribution':'bundled','sources':[{'path':'checked separately'}]})
+        with self.assertRaisesRegex(ValueError,'source/build'): e.validate_distribution_component('gmp',{'distribution':'bundled'})
+        e.validate_distribution_component('gmp',{'distribution':'bundled','sources':[{'path':'checked separately'}]})
     def test_runtime_exception_requires_explicit_basis(self):
         with self.assertRaises(ValueError): e.validate_distribution_component('compiler-runtime',{'distribution':'bundled','source_obligation':'runtime-library-exception'})
         e.validate_distribution_component('compiler-runtime',{'distribution':'bundled','source_obligation':'runtime-library-exception','license_basis':'Supplied GCC Runtime Library Exception reviewed for this binary'})
@@ -64,6 +64,7 @@ class ExportContracts(unittest.TestCase):
             (root/'image.png.import').write_text('[remap]\nimporter="texture"\npath="new"\n[params]\ncompress/mode=0\n')
             (root/'script.gd.uid').write_text('uid://abc')
             (root/'.godot').mkdir();(root/'.godot/cache').write_text('ignored')
+            (root/'perf-work').mkdir();(root/'perf-work/sample.json').write_text('local measurement')
             after=e.source_identity(root)
             self.assertEqual(e.verify_sources(before,after,True),['image.png.import','script.gd.uid'])
             with self.assertRaises(ValueError): e.verify_sources(before,after)
